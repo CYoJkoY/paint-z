@@ -386,6 +386,7 @@ function selectTool(tool) {
   currentTool = tool;
   for (const button of element('tools').querySelectorAll('[data-tool]')) button.classList.toggle('active', button.dataset.tool === tool);
   element('sample-merged-label').hidden = tool !== 'clone_stamp';
+  element('clone-aligned-label').hidden = tool !== 'clone_stamp';
   element('strength-label').hidden = !['dodge', 'burn', 'liquify'].includes(tool);
   element('tone-range-label').hidden = !['dodge', 'burn'].includes(tool);
   element('liquify-mode-label').hidden = tool !== 'liquify';
@@ -512,7 +513,8 @@ overlay.addEventListener('pointerdown', (event) => {
   if (currentTool === 'clone_stamp' || currentTool === 'heal') {
     if (event.altKey) { cloneSource = start; cloneOffset = null; drawOverlay(); status('采样源已设置 · 拖动绘画'); return; }
     if (!cloneSource) { status('先 Alt+点击设置采样源', true); return; }
-    cloneOffset ||= { horizontal: Math.round(cloneSource.horizontal - start.horizontal), vertical: Math.round(cloneSource.vertical - start.vertical) };
+    if (element('clone-aligned').checked) cloneOffset ||= { horizontal: Math.round(cloneSource.horizontal - start.horizontal), vertical: Math.round(cloneSource.vertical - start.vertical) };
+    else cloneOffset = { horizontal: Math.round(cloneSource.horizontal - start.horizontal), vertical: Math.round(cloneSource.vertical - start.vertical) };
   }
   if (currentTool === 'flood' || currentTool === 'select_wand') {
     command({ op: currentTool, ...brushSettings(), horizontal: Math.floor(start.horizontal), vertical: Math.floor(start.vertical), combine: element('combine').value });

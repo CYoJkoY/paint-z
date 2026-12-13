@@ -292,11 +292,13 @@ pub fn dodgeBurn(destination: *Surface, points: []const Point, mode: DodgeBurn, 
         if (weight == 0) continue;
         const original = destination.get(horizontal, vertical);
         if (original.alpha == 0) continue;
-        const luminance = (0.2126 * @as(f64, @floatFromInt(original.red)) + 0.7152 * @as(f64, @floatFromInt(original.green)) + 0.0722 * @as(f64, @floatFromInt(original.blue))) / 255;
+        // Paint.NET classifies shadows/midtones/highlights by HSL lightness
+        // (the midpoint of the max and min channels), not perceptual luminance.
+        const lightness = (@as(f64, @floatFromInt(@max(original.red, @max(original.green, original.blue)))) + @as(f64, @floatFromInt(@min(original.red, @min(original.green, original.blue))))) / 510;
         const tonal_weight = switch (range) {
-            .shadows => 1 - smoothstep(0.18, 0.55, luminance),
-            .midtones => smoothstep(0.12, 0.42, luminance) * (1 - smoothstep(0.58, 0.88, luminance)),
-            .highlights => smoothstep(0.45, 0.82, luminance),
+            .shadows => 1 - smoothstep(0.18, 0.55, lightness),
+            .midtones => smoothstep(0.12, 0.42, lightness) * (1 - smoothstep(0.58, 0.88, lightness)),
+            .highlights => smoothstep(0.45, 0.82, lightness),
         };
         const amount = strength * @as(f64, @floatFromInt(weight)) / 255 * tonal_weight;
         var shaded = original;
@@ -529,4 +531,18 @@ test "dodge and burn tonal ranges protect pixels outside their band" {
     try std.testing.expectEqual(30, surface.get(2, 1).red);
     try std.testing.expectEqual(100, surface.get(4, 1).red);
     try std.testing.expect(surface.get(6, 1).red > 230);
+}
+
+test "dodge tonal ranges follow HSL lightness, not luminance" {
+    var shadows = try Surface.init(std.testing.allocator, 3, 1);
+    defer shadows.deinit();
+    var midtones = try Surface.init(std.testing.allocator, 3, 1);
+    defer midtones.deinit();
+    // Pure blue has low luminance but HSL lightness 0.5, so it belongs to midtones.
+    try shadows.set(1, 0, Color.rgba(0, 0, 255, 255));
+    try midtones.set(1, 0, Color.rgba(0, 0, 255, 255));
+    const point = [_]Point{.{ .horizontal = 1.5, .vertical = 0.5 }};
+    try dodgeBurn(&shadows, &point, .dodge, .shadows, 1, .{ .diameter = 3, .hardness = 1 });
+    try dodgeBurn(&midtones, &point, .dodge, .midtones, 1, .{ .diameter = 3, .hardness = 1 });
+    try std.testing.expect(midtones.get(1, 0).red > shadows.get(1, 0).red);
 }
