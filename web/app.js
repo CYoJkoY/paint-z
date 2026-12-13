@@ -1,0 +1,562 @@
+const element = (id) => document.getElementById(id);
+const canvas = element('canvas');
+const context = canvas.getContext('2d');
+const overlay = element('overlay');
+const overlayContext = overlay.getContext('2d');
+const viewport = element('viewport');
+const decoder = new TextDecoder();
+const encoder = new TextEncoder();
+let wasm;
+let state;
+let imageBytes;
+let selectionMask;
+let zoom = 1;
+let currentTool = 'stroke';
+let gesture = null;
+let spaceDown = false;
+let dirty = false;
+let documentName = '未命名';
+let importAsLayer = false;
+let cloneSource = null;
+let cloneOffset = null;
+let frame = 0;
+let previewTimer = 0;
+let textIsNew = true;
+let sizeOperation = 'new';
+
+const tools = [
+  ['stroke', '画笔', 'B', '●'], ['pencil', '铅笔', 'P', '✎'], ['erase', '橡皮', 'E', '▰'], ['picker', '取色', 'K', '◉'],
+  ['flood', '油漆桶', 'F', '▾'], ['gradient', '渐变', 'G', '◧'], ['line', '直线', '', '╱'], ['rectangle', '矩形', '', '□'],
+  ['ellipse', '椭圆', '', '○'], ['select_rectangle', '矩形选区', 'S', '▧'], ['select_ellipse', '椭圆选区', '', '◌'], ['select_lasso', '套索', 'L', '⌁'],
+  ['select_wand', '魔棒', 'W', '✧'], ['text', '文字', 'T', 'T'], ['clone_stamp', '仿制图章', 'C', '♟'], ['move_pixels', '移动像素', 'M', '↔'], ['hand', '抓手', 'H', '✋'],
+];
+const blendNames = {
+  normal: '正常', multiply: '正片叠底', additive: '相加', color_burn: '颜色加深', color_dodge: '颜色减淡', reflect: '反射', glow: '发光', overlay: '叠加',
+  difference: '差值', negation: '反色', lighten: '变亮', darken: '变暗', screen: '滤色', xor: '异或', hard_light: '强光', soft_light: '柔光', exclusion: '排除', subtract: '减去', divide: '划分', linear_burn: '线性加深',
+};
+const effectNames = {
+  invert: '反色', grayscale: '灰度', sepia: '怀旧', brightness: '亮度', contrast: '对比度', saturation: '饱和度', hue: '色相', gamma: '伽马', threshold: '阈值', posterize: '色调分离',
+  noise: '噪点', vignette: '暗角', box_blur: '方框模糊', gaussian_blur: '高斯模糊', sharpen: '锐化', emboss: '浮雕', edge: '边缘检测', pixelate: '像素化',
+};
+
+function status(message, error = false) {
+  element('status').textContent = message;
+  element('status').style.color = error ? '#ff9184' : '';
+}
+
+function resultBytes() {
+  return new Uint8Array(wasm.memory.buffer, wasm.pz_result(), wasm.pz_length()).slice();
+}
+
+function check(result) {
+  if (!result) throw new Error(decoder.decode(resultBytes()) || 'Zig 内存分配失败');
+}
+
+function withInput(bytes, callback) {
+  if (!bytes?.length) return callback(0, 0);
+  const pointer = wasm.pz_alloc(bytes.length);
+  if (!pointer) throw new Error('无法分配内存，请减小图像尺寸');
+  try {
+    new Uint8Array(wasm.memory.buffer, pointer, bytes.length).set(bytes);
+    return callback(pointer, bytes.length);
+  } finally {
+    wasm.pz_free(pointer, bytes.length);
+  }
+}
+
+function send(command, rgba, preview = false) {
+  const json = encoder.encode(JSON.stringify(command));
+  withInput(json, (pointer, length) => withInput(rgba, (rgbaPointer, rgbaLength) => check(
+    preview ? wasm.pz_preview(pointer, length, rgbaPointer, rgbaLength) : wasm.pz_apply(pointer, length, rgbaPointer, rgbaLength),
+  )));
+}
+
+function command(command, rgba, message) {
+  try {
+    send(command, rgba);
+    if (!['copy', 'new'].includes(command.op)) dirty = true;
+    cloneOffset = command.op === 'clone_stamp' ? cloneOffset : null;
+    refresh();
+    status(message || '就绪 · 拖动画布使用工具');
+    return true;
+  } catch (error) {
+    status(error.message, true);
+    restoreImage();
+    return false;
+  }
+}
+
+function refresh() {
+  check(wasm.pz_state());
+  state = JSON.parse(decoder.decode(resultBytes()));
+  check(wasm.pz_render());
+  imageBytes = resultBytes();
+  check(wasm.pz_mask());
+  selectionMask = resultBytes();
+  if (canvas.width !== state.width || canvas.height !== state.height) {
+    canvas.width = overlay.width = state.width;
+    canvas.height = overlay.height = state.height;
+    cloneSource = cloneOffset = null;
+  }
+  restoreImage();
+  layoutCanvas();
+  updateLayers();
+  element('dimensions').textContent = `${state.width} × ${state.height}`;
+  element('undo').disabled = state.undo === 0;
+  element('redo').disabled = state.redo === 0;
+  element('history-status').textContent = `${state.undo} 步操作`;
+  element('selection-info').textContent = state.selection
+    ? state.bounds ? `${state.bounds.right - state.bounds.left} × ${state.bounds.bottom - state.bounds.top} · X ${state.bounds.left} / Y ${state.bounds.top}` : '空选区 · 没有可编辑像素'
+    : '无选区 · 所有像素可编辑';
+  element('filename').textContent = `${dirty ? '● ' : ''}${documentName}.pzdoc`;
+  drawOverlay();
+}
+
+function restoreImage() {
+  if (imageBytes) context.putImageData(new ImageData(new Uint8ClampedArray(imageBytes), state.width, state.height), 0, 0);
+}
+
+function preview(command) {
+  try {
+    send(command, null, true);
+    context.putImageData(new ImageData(new Uint8ClampedArray(resultBytes()), state.width, state.height), 0, 0);
+  } catch (error) {
+    status(error.message, true);
+  }
+}
+
+function layoutCanvas() {
+  const width = state.width * zoom;
+  const height = state.height * zoom;
+  element('paper').style.width = `${width}px`;
+  element('paper').style.height = `${height}px`;
+  element('sheet').style.width = `${width + 24}px`;
+  element('sheet').style.height = `${height + 24}px`;
+  drawRuler(element('ruler-x'), state.width, false);
+  drawRuler(element('ruler-y'), state.height, true);
+}
+
+function drawRuler(ruler, length, vertical) {
+  const pixels = Math.ceil(length * zoom);
+  ruler.width = vertical ? 22 : pixels;
+  ruler.height = vertical ? pixels : 22;
+  ruler.style[vertical ? 'height' : 'width'] = `${pixels}px`;
+  const brush = ruler.getContext('2d');
+  brush.fillStyle = '#282b30';
+  brush.fillRect(0, 0, ruler.width, ruler.height);
+  brush.strokeStyle = '#767c85';
+  brush.fillStyle = '#a7adb5';
+  brush.font = '9px Consolas, monospace';
+  const step = Math.max(1, 10 ** Math.floor(Math.log10(60 / zoom)));
+  for (let mark = 0; mark <= length; mark += step) {
+    const major = mark % (step * 5) === 0;
+    const position = mark * zoom + 0.5;
+    brush.beginPath();
+    if (vertical) {
+      brush.moveTo(major ? 11 : 17, position);
+      brush.lineTo(22, position);
+    } else {
+      brush.moveTo(position, major ? 11 : 17);
+      brush.lineTo(position, 22);
+    }
+    brush.stroke();
+    if (major) {
+      brush.save();
+      if (vertical) { brush.translate(8, position + 3); brush.rotate(-Math.PI / 2); brush.fillText(mark, 0, 0); }
+      else brush.fillText(mark, position + 3, 10);
+      brush.restore();
+    }
+  }
+}
+
+function drawOverlay() {
+  overlayContext.clearRect(0, 0, overlay.width, overlay.height);
+  if (element('grid').checked && zoom >= 4) {
+    overlayContext.strokeStyle = '#0003';
+    overlayContext.lineWidth = 1 / zoom;
+    overlayContext.beginPath();
+    for (let column = 0; column <= state.width; column++) { overlayContext.moveTo(column, 0); overlayContext.lineTo(column, state.height); }
+    for (let row = 0; row <= state.height; row++) { overlayContext.moveTo(0, row); overlayContext.lineTo(state.width, row); }
+    overlayContext.stroke();
+  }
+  overlayContext.lineWidth = 1 / zoom;
+  if (selectionMask && state.selection) {
+    overlayContext.beginPath();
+    const contains = (horizontal, vertical) => horizontal >= 0 && vertical >= 0 && horizontal < state.width && vertical < state.height && selectionMask[vertical * state.width + horizontal] > 0;
+    for (let row = 0; row < state.height; row++) for (let column = 0; column < state.width; column++) {
+      if (!contains(column, row)) continue;
+      if (!contains(column, row - 1)) { overlayContext.moveTo(column, row); overlayContext.lineTo(column + 1, row); }
+      if (!contains(column, row + 1)) { overlayContext.moveTo(column, row + 1); overlayContext.lineTo(column + 1, row + 1); }
+      if (!contains(column - 1, row)) { overlayContext.moveTo(column, row); overlayContext.lineTo(column, row + 1); }
+      if (!contains(column + 1, row)) { overlayContext.moveTo(column + 1, row); overlayContext.lineTo(column + 1, row + 1); }
+    }
+    overlayContext.strokeStyle = '#fff';
+    overlayContext.stroke();
+    overlayContext.setLineDash([4 / zoom, 4 / zoom]);
+    overlayContext.strokeStyle = '#131313';
+    overlayContext.stroke();
+    overlayContext.setLineDash([]);
+  }
+  if (gesture && !gesture.pan) {
+    const operation = gestureCommand();
+    overlayContext.strokeStyle = '#d23e36';
+    overlayContext.setLineDash([5 / zoom, 3 / zoom]);
+    if (gesture.tool === 'select_lasso') {
+      overlayContext.beginPath();
+      gesture.points.forEach((point, index) => overlayContext[index ? 'lineTo' : 'moveTo'](point.horizontal, point.vertical));
+      overlayContext.closePath(); overlayContext.stroke();
+    } else if (gesture.tool.startsWith('select_')) {
+      overlayContext.beginPath();
+      if (gesture.tool === 'select_ellipse') overlayContext.ellipse((operation.horizontal + operation.right) / 2, (operation.vertical + operation.bottom) / 2, (operation.right - operation.horizontal) / 2, (operation.bottom - operation.vertical) / 2, 0, 0, Math.PI * 2);
+      else overlayContext.rect(operation.horizontal, operation.vertical, operation.right - operation.horizontal, operation.bottom - operation.vertical);
+      overlayContext.stroke();
+    }
+    overlayContext.setLineDash([]);
+  }
+  if (cloneSource) {
+    overlayContext.strokeStyle = '#d23e36';
+    overlayContext.beginPath();
+    overlayContext.moveTo(cloneSource.horizontal - 6 / zoom, cloneSource.vertical);
+    overlayContext.lineTo(cloneSource.horizontal + 6 / zoom, cloneSource.vertical);
+    overlayContext.moveTo(cloneSource.horizontal, cloneSource.vertical - 6 / zoom);
+    overlayContext.lineTo(cloneSource.horizontal, cloneSource.vertical + 6 / zoom);
+    overlayContext.stroke();
+  }
+}
+
+function updateLayers() {
+  const list = element('layers');
+  list.replaceChildren();
+  for (let index = state.layers.length - 1; index >= 0; index--) {
+    const layer = state.layers[index];
+    const row = document.createElement('div');
+    row.className = `layer-row${index === state.active ? ' active' : ''}`;
+    row.setAttribute('role', 'listitem');
+    const visibility = document.createElement('button');
+    visibility.textContent = layer.visible ? '●' : '○';
+    visibility.title = layer.visible ? '隐藏图层' : '显示图层';
+    visibility.onclick = (event) => { event.stopPropagation(); command({ op: 'layer', index, visible: !layer.visible }); };
+    const name = document.createElement('span');
+    name.textContent = layer.name;
+    const kind = document.createElement('small');
+    kind.textContent = `${layer.locked ? '锁 ' : ''}${layer.text ? 'T' : 'RGBA'}`;
+    row.append(visibility, name, kind);
+    row.tabIndex = 0;
+    row.onclick = () => command({ op: 'layer', index });
+    row.onkeydown = (event) => { if (event.key === 'Enter') row.click(); };
+    row.ondblclick = () => { if (layer.text) openText(null, false); };
+    list.append(row);
+  }
+  const layer = state.layers[state.active];
+  element('layer-name').value = layer.name;
+  element('layer-blend').value = layer.mode;
+  element('layer-opacity').value = layer.opacity;
+  element('layer-opacity-value').value = `${Math.round(layer.opacity / 255 * 100)}%`;
+  element('layer-lock').checked = layer.locked;
+  element('edit-text').disabled = !layer.text;
+}
+
+function selectTool(tool) {
+  currentTool = tool;
+  for (const button of element('tools').children) button.classList.toggle('active', button.dataset.tool === tool);
+  element('tool-name').textContent = tools.find(([value]) => value === tool)[1];
+  overlay.style.cursor = tool === 'hand' ? 'grab' : tool === 'text' ? 'text' : 'crosshair';
+  status(tool === 'clone_stamp' ? 'Alt+点击设置图章采样源' : `${element('tool-name').textContent} · 拖动画布使用工具`);
+}
+
+function point(event) {
+  const bounds = overlay.getBoundingClientRect();
+  return { horizontal: (event.clientX - bounds.left) / zoom, vertical: (event.clientY - bounds.top) / zoom };
+}
+
+function brushSettings() {
+  return { color: element('color').value, secondary: element('secondary').value, diameter: +element('diameter').value, hardness: +element('hardness').value / 100,
+    opacity: Math.round(+element('brush-opacity').value * 2.55), filled: element('filled').checked, tolerance: +element('tolerance').value, contiguous: element('contiguous').checked };
+}
+
+function gestureCommand() {
+  const start = gesture.points[0];
+  const end = gesture.points.at(-1);
+  const operation = { ...gesture.settings, op: gesture.tool, points: gesture.points, combine: gesture.combine, pressure: gesture.pressures.length ? gesture.pressures.reduce((total, pressure) => total + pressure, 0) / gesture.pressures.length : 1 };
+  if (gesture.tool === 'gradient') Object.assign(operation, { horizontal: Math.round(start.horizontal), vertical: Math.round(start.vertical), right: Math.round(end.horizontal), bottom: Math.round(end.vertical) });
+  else if (gesture.tool === 'move_pixels') Object.assign(operation, { horizontal: Math.round(end.horizontal - start.horizontal), vertical: Math.round(end.vertical - start.vertical) });
+  else if (gesture.tool === 'clone_stamp') Object.assign(operation, cloneOffset);
+  else Object.assign(operation, { horizontal: Math.floor(Math.min(start.horizontal, end.horizontal)), vertical: Math.floor(Math.min(start.vertical, end.vertical)), right: Math.ceil(Math.max(start.horizontal, end.horizontal)) + 1, bottom: Math.ceil(Math.max(start.vertical, end.vertical)) + 1 });
+  if (gesture.tool === 'line') operation.points = [start, end];
+  return operation;
+}
+
+function queuePreview() {
+  if (frame) return;
+  frame = requestAnimationFrame(() => {
+    frame = 0;
+    if (!gesture || gesture.pan) return;
+    if (!gesture.tool.startsWith('select_')) preview(gestureCommand());
+    drawOverlay();
+  });
+}
+
+overlay.addEventListener('pointerdown', (event) => {
+  if (!wasm || event.button !== 0 || gesture) return;
+  const start = point(event);
+  if (spaceDown || currentTool === 'hand') {
+    overlay.setPointerCapture(event.pointerId);
+    gesture = { pan: true, pointer: event.pointerId, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+    overlay.style.cursor = 'grabbing';
+    return;
+  }
+  if (currentTool === 'picker') {
+    const horizontal = Math.floor(start.horizontal);
+    const vertical = Math.floor(start.vertical);
+    const offset = (vertical * state.width + horizontal) * 4;
+    if (horizontal < 0 || vertical < 0 || horizontal >= state.width || vertical >= state.height) return;
+    element('color').value = `#${Array.from(imageBytes.slice(offset, offset + 3), (value) => value.toString(16).padStart(2, '0')).join('')}`;
+    element('brush-opacity').value = Math.round(imageBytes[offset + 3] / 255 * 100);
+    status(`取色 ${element('color').value} · Alpha ${imageBytes[offset + 3]}`);
+    return;
+  }
+  if (currentTool === 'text') { openText(start, true); return; }
+  if (currentTool === 'clone_stamp') {
+    if (event.altKey) { cloneSource = start; cloneOffset = null; drawOverlay(); status('采样源已设置 · 拖动绘画'); return; }
+    if (!cloneSource) { status('先 Alt+点击设置采样源', true); return; }
+    cloneOffset ||= { horizontal: Math.round(cloneSource.horizontal - start.horizontal), vertical: Math.round(cloneSource.vertical - start.vertical) };
+  }
+  if (currentTool === 'flood' || currentTool === 'select_wand') {
+    command({ op: currentTool, ...brushSettings(), horizontal: Math.floor(start.horizontal), vertical: Math.floor(start.vertical), combine: element('combine').value });
+    return;
+  }
+  overlay.setPointerCapture(event.pointerId);
+  gesture = { pointer: event.pointerId, tool: currentTool, points: [start], pressures: event.pointerType === 'pen' ? [event.pressure] : [], settings: brushSettings(), combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey ? 'subtract' : event.shiftKey ? 'add' : element('combine').value };
+  queuePreview();
+});
+
+overlay.addEventListener('pointermove', (event) => {
+  if (!state) return;
+  const position = point(event);
+  element('position').textContent = `X ${Math.floor(position.horizontal)}　Y ${Math.floor(position.vertical)}`;
+  if (!gesture || gesture.pointer !== event.pointerId) return;
+  if (gesture.pan) { viewport.scrollLeft = gesture.left - (event.clientX - gesture.x); viewport.scrollTop = gesture.top - (event.clientY - gesture.y); return; }
+  const events = event.getCoalescedEvents?.() || [event];
+  for (const sample of events.length ? events : [event]) {
+    const next = point(sample);
+    const previous = gesture.points.at(-1);
+    if (Math.hypot(next.horizontal - previous.horizontal, next.vertical - previous.vertical) < 0.5) continue;
+    if (['stroke', 'pencil', 'erase', 'clone_stamp', 'select_lasso'].includes(gesture.tool)) gesture.points.push(next);
+    else gesture.points = [gesture.points[0], next];
+    if (sample.pointerType === 'pen') gesture.pressures.push(sample.pressure);
+  }
+  queuePreview();
+});
+
+function endGesture(event, cancel = false) {
+  if (!gesture || (event && event.pointerId !== gesture.pointer)) return;
+  if (frame) { cancelAnimationFrame(frame); frame = 0; }
+  const operation = gesture.pan ? null : gestureCommand();
+  if (overlay.hasPointerCapture(gesture.pointer)) overlay.releasePointerCapture(gesture.pointer);
+  gesture = null;
+  overlay.style.cursor = currentTool === 'hand' ? 'grab' : currentTool === 'text' ? 'text' : 'crosshair';
+  if (operation && !cancel) command(operation);
+  else { restoreImage(); drawOverlay(); }
+}
+overlay.addEventListener('pointerup', (event) => endGesture(event));
+overlay.addEventListener('pointercancel', (event) => endGesture(event, true));
+overlay.addEventListener('lostpointercapture', (event) => endGesture(event, true));
+
+function openSize(operation) {
+  sizeOperation = operation;
+  element('size-title').textContent = operation === 'new' ? '新建图像' : '调整图像尺寸';
+  element('new-width').value = state.width;
+  element('new-height').value = state.height;
+  element('filter-label').hidden = operation === 'new';
+  element('new-dialog').showModal();
+}
+
+function openText(position, create) {
+  const text = state.layers[state.active].text;
+  textIsNew = create;
+  element('text-content').value = create ? '' : text.content;
+  element('text-size').value = create ? 28 : text.size;
+  element('text-x').value = create ? Math.round(position.horizontal) : text.horizontal;
+  element('text-y').value = create ? Math.round(position.vertical) : text.vertical;
+  if (!create) element('color').value = `#${[text.color.red, text.color.green, text.color.blue].map((value) => value.toString(16).padStart(2, '0')).join('')}`;
+  element('text-dialog').showModal();
+  element('text-content').focus();
+}
+
+function textRgba(operation) {
+  const buffer = document.createElement('canvas');
+  buffer.width = state.width; buffer.height = state.height;
+  const brush = buffer.getContext('2d');
+  brush.font = `${operation.size}px sans-serif`;
+  brush.textBaseline = 'top';
+  brush.fillStyle = operation.color;
+  operation.content.split('\n').forEach((line, index) => brush.fillText(line, operation.horizontal, operation.vertical + index * operation.size * 1.25));
+  return brush.getImageData(0, 0, buffer.width, buffer.height).data;
+}
+
+function effectCommand() {
+  return { op: 'effect', effect: element('effect-kind').value, amount: +element('effect-amount').value, radius: +element('effect-radius').value, seed: +element('effect-seed').value };
+}
+
+function effectsPreview() {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => { if (element('effects-dialog').open) preview(effectCommand()); }, 120);
+}
+
+function download(bytes, name, type = 'application/octet-stream') {
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  const anchor = document.createElement('a'); anchor.href = url; anchor.download = name; anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function save() {
+  try {
+    check(wasm.pz_encode(0));
+    download(resultBytes(), `${documentName}.pzdoc`);
+    dirty = false; element('filename').textContent = `${documentName}.pzdoc`;
+    status('工程已下载 · 图层、文字和选区已保存（不含撤销历史）');
+  } catch (error) { status(error.message, true); }
+}
+
+async function exportImage() {
+  const format = element('export-format').value;
+  const name = element('export-name').value.replace(/[<>:"/\\|?*]/g, '_') || 'painting';
+  try {
+    if (['jpeg', 'webp'].includes(format)) {
+      const buffer = document.createElement('canvas'); buffer.width = state.width; buffer.height = state.height;
+      const brush = buffer.getContext('2d');
+      if (format === 'jpeg') { brush.fillStyle = '#fff'; brush.fillRect(0, 0, buffer.width, buffer.height); }
+      brush.drawImage(canvas, 0, 0);
+      const blob = await new Promise((resolve) => buffer.toBlob(resolve, `image/${format}`, 0.92));
+      if (!blob || blob.type !== `image/${format}`) throw new Error('当前浏览器不支持此编码格式');
+      download(await blob.arrayBuffer(), `${name}.${format === 'jpeg' ? 'jpg' : format}`, blob.type);
+    } else {
+      check(wasm.pz_encode({ png: 1, bmp: 2, tga: 3, ppm: 4 }[format]));
+      download(resultBytes(), `${name}.${format}`);
+    }
+    status(`已导出 ${format.toUpperCase()} 合成图像`);
+  } catch (error) { status(error.message, true); }
+}
+
+async function openFile(file) {
+  try {
+    if (!file) return;
+    if (!importAsLayer && dirty && !confirm('当前修改尚未保存，仍要打开新文件吗？')) return;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (file.size > 256 * 1024 * 1024) throw new Error('文件超过 256 MB 限制');
+    const native = /\.(pzdoc|png|bmp|tga|ppm)$/i.test(file.name);
+    if (native && !importAsLayer) {
+      try { withInput(bytes, (pointer, length) => check(wasm.pz_open(pointer, length))); }
+      catch (error) { if (/\.pzdoc$/i.test(file.name) || /\.(tga|ppm)$/i.test(file.name)) throw error; await browserImport(file); }
+    } else await browserImport(file);
+    if (!importAsLayer) { documentName = file.name.replace(/\.[^.]+$/, ''); dirty = false; }
+    else dirty = true;
+    refresh(); status(`已${importAsLayer ? '导入图层' : '打开'} ${file.name}`);
+  } catch (error) { status(error.message, true); }
+}
+
+async function browserImport(file) {
+  if (/\.(tga|ppm|pzdoc)$/i.test(file.name)) throw new Error('导入图层暂不支持此格式；请使用 CLI 转换为 PNG');
+  const bitmap = await createImageBitmap(file);
+  try {
+    if (bitmap.width > 32768 || bitmap.height > 32768 || bitmap.width * bitmap.height > 64 * 1024 * 1024) throw new Error('图像尺寸过大');
+    const buffer = document.createElement('canvas'); buffer.width = bitmap.width; buffer.height = bitmap.height;
+    const brush = buffer.getContext('2d'); brush.drawImage(bitmap, 0, 0);
+    send({ op: 'image', width: bitmap.width, height: bitmap.height, as_layer: importAsLayer, name: file.name }, brush.getImageData(0, 0, bitmap.width, bitmap.height).data);
+  } finally { bitmap.close(); }
+}
+
+function setZoom(value) {
+  zoom = Math.min(16, Math.max(0.125, value));
+  const select = element('zoom');
+  if (![...select.options].some((option) => +option.value === zoom)) select.add(new Option(`${Math.round(zoom * 100)}%`, zoom));
+  select.value = zoom;
+  layoutCanvas(); drawOverlay();
+}
+
+for (const [tool, name, shortcut, icon] of tools) {
+  const button = document.createElement('button');
+  button.dataset.tool = tool; button.title = `${name}${shortcut ? ` (${shortcut})` : ''}`; button.setAttribute('aria-label', name); button.textContent = icon;
+  button.onclick = () => selectTool(tool); element('tools').append(button);
+}
+for (const [value, name] of Object.entries(blendNames)) element('layer-blend').add(new Option(name, value));
+for (const [value, name] of Object.entries(effectNames)) element('effect-kind').add(new Option(name, value));
+for (const button of document.querySelectorAll('[data-action]')) button.onclick = () => command({ op: button.dataset.action });
+for (const button of document.querySelectorAll('[data-select]')) button.onclick = () => command({ op: `select_${button.dataset.select}`, radius: 2 });
+element('new').onclick = () => openSize('new');
+element('resize').onclick = () => openSize('resize');
+element('new-dialog').addEventListener('close', () => {
+  if (element('new-dialog').returnValue !== 'ok') return;
+  if (sizeOperation === 'new' && dirty && !confirm('当前修改尚未保存，仍要新建吗？')) return;
+  if (command({ op: sizeOperation, width: +element('new-width').value, height: +element('new-height').value, filter: element('filter').value })) {
+    if (sizeOperation === 'new') { dirty = false; documentName = '未命名'; refresh(); }
+  }
+});
+element('open').onclick = () => { importAsLayer = false; element('file-input').click(); };
+element('import').onclick = () => { importAsLayer = true; element('file-input').click(); };
+element('file-input').onchange = async () => { await openFile(element('file-input').files[0]); element('file-input').value = ''; };
+element('save').onclick = save;
+element('export').onclick = () => element('export-dialog').showModal();
+element('export-dialog').addEventListener('close', () => { if (element('export-dialog').returnValue === 'ok') exportImage(); });
+element('undo').onclick = () => command({ op: 'undo' });
+element('redo').onclick = () => command({ op: 'redo' });
+element('help').onclick = () => element('help-dialog').showModal();
+element('crop').onclick = () => command({ op: 'crop_selection' });
+element('layer-up').onclick = () => command({ op: 'move_layer', destination: Math.min(state.layers.length - 1, state.active + 1) });
+element('layer-down').onclick = () => command({ op: 'move_layer', destination: Math.max(0, state.active - 1) });
+element('layer-name').onchange = () => command({ op: 'layer', name: element('layer-name').value });
+element('layer-blend').onchange = () => command({ op: 'layer', mode: element('layer-blend').value });
+element('layer-opacity').oninput = () => { element('layer-opacity-value').value = `${Math.round(+element('layer-opacity').value / 255 * 100)}%`; };
+element('layer-opacity').onchange = () => command({ op: 'layer', opacity: +element('layer-opacity').value });
+element('layer-lock').onchange = () => command({ op: 'layer', locked: element('layer-lock').checked });
+element('edit-text').onclick = () => openText(null, false);
+element('text-dialog').addEventListener('close', () => {
+  if (element('text-dialog').returnValue !== 'ok') return;
+  const operation = { op: 'text', as_layer: textIsNew, name: '文字', content: element('text-content').value, size: +element('text-size').value, horizontal: +element('text-x').value, vertical: +element('text-y').value, color: element('color').value };
+  command(operation, textRgba(operation));
+});
+element('effects').onclick = () => { element('effects-dialog').showModal(); effectsPreview(); };
+element('effect-kind').onchange = () => {
+  const defaults = { gamma: 1, posterize: 6, threshold: 128, saturation: 1, brightness: 20, contrast: 0.25, noise: 20, vignette: 0.5, sharpen: 0.3, hue: 45 };
+  element('effect-amount').value = defaults[element('effect-kind').value] ?? 0;
+  effectsPreview();
+};
+for (const id of ['effect-amount', 'effect-radius', 'effect-seed']) element(id).oninput = effectsPreview;
+element('effects-dialog').addEventListener('close', () => {
+  clearTimeout(previewTimer); restoreImage();
+  if (element('effects-dialog').returnValue === 'ok') command(effectCommand());
+});
+element('swap').onclick = () => { const previous = element('color').value; element('color').value = element('secondary').value; element('secondary').value = previous; };
+element('zoom').onchange = () => setZoom(+element('zoom').value);
+element('grid').onchange = drawOverlay;
+element('fit').onclick = () => setZoom(Math.min((viewport.clientWidth - 120) / state.width, (viewport.clientHeight - 120) / state.height, 1));
+viewport.addEventListener('wheel', (event) => { if (event.ctrlKey && state) { event.preventDefault(); setZoom(zoom * (event.deltaY < 0 ? 1.25 : 0.8)); } }, { passive: false });
+viewport.addEventListener('dragover', (event) => event.preventDefault());
+viewport.addEventListener('drop', (event) => { event.preventDefault(); importAsLayer = event.shiftKey; openFile(event.dataTransfer.files[0]); });
+window.addEventListener('beforeunload', (event) => { if (dirty) { event.preventDefault(); event.returnValue = ''; } });
+window.addEventListener('blur', () => { spaceDown = false; endGesture(null, true); });
+window.addEventListener('keydown', (event) => {
+  if (!wasm || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName) || document.querySelector('dialog[open]')) return;
+  if (event.key === 'Escape') { endGesture(null, true); return; }
+  if (event.code === 'Space') { event.preventDefault(); spaceDown = true; return; }
+  const key = event.key.toLowerCase();
+  if (event.ctrlKey || event.metaKey) {
+    const actions = { z: () => command({ op: event.shiftKey ? 'redo' : 'undo' }), y: () => command({ op: 'redo' }), a: () => command({ op: 'select_all' }), d: () => command({ op: 'select_none' }), i: () => command({ op: 'select_invert' }), c: () => command({ op: 'copy' }), x: () => command({ op: 'cut' }), v: () => command({ op: 'paste' }), s: save, o: () => element('open').click(), n: () => openSize('new') };
+    if (actions[key]) { event.preventDefault(); actions[key](); }
+    return;
+  }
+  if (key === 'delete' || key === 'backspace') { event.preventDefault(); command({ op: 'clear' }); }
+  else if (key === 'x') element('swap').click();
+  else if (key === '[' || key === ']') element('diameter').value = Math.min(1024, Math.max(1, +element('diameter').value + (key === '[' ? -1 : 1)));
+  else { const tool = tools.find((entry) => entry[2].toLowerCase() === key); if (tool) selectTool(tool[0]); }
+});
+window.addEventListener('keyup', (event) => { if (event.code === 'Space') spaceDown = false; });
+
+try {
+  const response = await fetch('paint-z.wasm');
+  if (!response.ok) throw new Error(`无法加载 paint-z.wasm (${response.status})；先运行 zig build web`);
+  const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
+  wasm = instance.exports;
+  refresh(); selectTool('stroke');
+  window.paintZ = { command, getState: () => structuredClone(state), getTool: () => currentTool };
+} catch (error) { status(`${error.message} · 请通过 HTTP 打开，而不是双击 HTML`, true); }

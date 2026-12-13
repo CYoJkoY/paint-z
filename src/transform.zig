@@ -90,6 +90,13 @@ pub fn document(source: *Document, operation: Operation) !void {
         layer.pixels = replacement;
         working.width = replacement.width;
         working.height = replacement.height;
+        if (layer.text) |*text| text.deinit(working.allocator);
+        layer.text = null;
+    }
+    if (working.selection) |*selection| {
+        const replacement = try surface(selection.mask, operation);
+        selection.mask.deinit();
+        selection.mask = replacement;
     }
     source.deinit();
     source.* = working;

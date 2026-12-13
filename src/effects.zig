@@ -1,0 +1,160 @@
+const std = @import("std");
+const Surface = @import("surface.zig").Surface;
+const Color = @import("color.zig").Color;
+const Selection = @import("selection.zig").Selection;
+
+pub const Kind = enum { invert, grayscale, sepia, brightness, contrast, saturation, hue, gamma, threshold, posterize, noise, vignette, box_blur, gaussian_blur, sharpen, emboss, edge, pixelate };
+pub const Options = struct { amount: f64 = 0, radius: u8 = 2, seed: u64 = 1 };
+pub const Stage = struct { kind: Kind, options: Options = .{} };
+
+pub fn pipeline(source: Surface, stages: []const Stage, selection: ?*const Selection) !Surface {
+    if (stages.len > 64) return error.TooManyEffects;
+    var result = try source.clone();
+    errdefer result.deinit();
+    for (stages) |stage| {
+        const replacement = try apply(result, stage.kind, stage.options, selection);
+        result.deinit();
+        result = replacement;
+    }
+    return result;
+}
+
+fn byte(value: f64) u8 {
+    return @intFromFloat(@round(std.math.clamp(value, 0, 255)));
+}
+
+fn mix(first: Color, second: Color, weight: u8) Color {
+    const fraction = @as(f64, @floatFromInt(weight)) / 255;
+    const alpha = @as(f64, @floatFromInt(first.alpha)) * (1 - fraction) + @as(f64, @floatFromInt(second.alpha)) * fraction;
+    if (alpha == 0) return .transparent;
+    var result: Color = .{ .alpha = byte(alpha) };
+    inline for (.{ "red", "green", "blue" }) |field| @field(result, field) = byte((@as(f64, @floatFromInt(@as(u32, @field(first, field)) * first.alpha)) * (1 - fraction) + @as(f64, @floatFromInt(@as(u32, @field(second, field)) * second.alpha)) * fraction) / alpha);
+    return result;
+}
+
+fn convolve(source: Surface, horizontal: i32, vertical: i32, kind: Kind, radius: u8, amount: f64) Color {
+    const reach: i32 = if (kind == .box_blur or kind == .gaussian_blur) radius else 1;
+    var alpha: f64 = 0;
+    var channels: [3]f64 = @splat(0);
+    var total: f64 = 0;
+    var offset_vertical: i32 = -reach;
+    while (offset_vertical <= reach) : (offset_vertical += 1) {
+        var offset_horizontal: i32 = -reach;
+        while (offset_horizontal <= reach) : (offset_horizontal += 1) {
+            const sample = source.get(std.math.clamp(horizontal + offset_horizontal, 0, @as(i32, @intCast(source.width)) - 1), std.math.clamp(vertical + offset_vertical, 0, @as(i32, @intCast(source.height)) - 1));
+            const center = offset_horizontal == 0 and offset_vertical == 0;
+            const weight: f64 = switch (kind) {
+                .gaussian_blur => @exp(-@as(f64, @floatFromInt(offset_horizontal * offset_horizontal + offset_vertical * offset_vertical)) / @max(0.5, @as(f64, @floatFromInt(radius)) * @as(f64, @floatFromInt(radius)) / 2)),
+                .sharpen => if (center) 1 + 8 * amount else -amount,
+                .edge => if (center) 8 else -1,
+                .emboss => @floatFromInt(offset_horizontal + offset_vertical),
+                else => 1,
+            };
+            alpha += @as(f64, @floatFromInt(sample.alpha)) * weight;
+            inline for (.{ "red", "green", "blue" }, 0..) |field, index| channels[index] += @as(f64, @floatFromInt(@as(u32, @field(sample, field)) * sample.alpha)) * weight;
+            total += weight;
+        }
+    }
+    const original = source.get(horizontal, vertical);
+    if (kind == .edge or kind == .emboss) {
+        var result = original;
+        inline for (.{ "red", "green", "blue" }, 0..) |field, index| @field(result, field) = byte(channels[index] / 255 + (if (kind == .emboss) @as(f64, 128) else 0));
+        return result;
+    }
+    if (alpha <= 0) return .transparent;
+    var result: Color = .{ .alpha = if (kind == .sharpen) original.alpha else byte(alpha / total) };
+    inline for (.{ "red", "green", "blue" }, 0..) |field, index| @field(result, field) = byte(channels[index] / alpha);
+    return result;
+}
+
+pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const Selection) !Surface {
+    if (!std.math.isFinite(options.amount) or @abs(options.amount) > 1000 or options.radius == 0 or options.radius > 32) return error.InvalidEffectOptions;
+    if (kind == .gamma and (options.amount <= 0 or options.amount > 10)) return error.InvalidEffectOptions;
+    if (kind == .posterize and (options.amount < 2 or options.amount > 256)) return error.InvalidEffectOptions;
+    if (selection) |mask| if (mask.mask.width != source.width or mask.mask.height != source.height) return error.DimensionMismatch;
+    var result = try source.clone();
+    errdefer result.deinit();
+    var generator: std.Random.DefaultPrng = .init(options.seed);
+    const random = generator.random();
+    for (0..source.height) |row| for (0..source.width) |column| {
+        const horizontal: i32 = @intCast(column);
+        const vertical: i32 = @intCast(row);
+        const coverage = if (selection) |mask| mask.coverage(horizontal, vertical) else 255;
+        if (coverage == 0) continue;
+        const original = source.get(horizontal, vertical);
+        var value = original;
+        const red: f64 = @floatFromInt(original.red);
+        const green: f64 = @floatFromInt(original.green);
+        const blue: f64 = @floatFromInt(original.blue);
+        const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+        switch (kind) {
+            .invert => {
+                value.red = 255 - original.red;
+                value.green = 255 - original.green;
+                value.blue = 255 - original.blue;
+            },
+            .grayscale => {
+                value.red = byte(luminance);
+                value.green = value.red;
+                value.blue = value.red;
+            },
+            .sepia => {
+                value.red = byte(0.393 * red + 0.769 * green + 0.189 * blue);
+                value.green = byte(0.349 * red + 0.686 * green + 0.168 * blue);
+                value.blue = byte(0.272 * red + 0.534 * green + 0.131 * blue);
+            },
+            .hue => {
+                const angle = options.amount * std.math.pi / 180;
+                const cosine = @cos(angle);
+                const sine = @sin(angle);
+                value.red = byte((0.213 + cosine * 0.787 - sine * 0.213) * red + (0.715 - cosine * 0.715 - sine * 0.715) * green + (0.072 - cosine * 0.072 + sine * 0.928) * blue);
+                value.green = byte((0.213 - cosine * 0.213 + sine * 0.143) * red + (0.715 + cosine * 0.285 + sine * 0.140) * green + (0.072 - cosine * 0.072 - sine * 0.283) * blue);
+                value.blue = byte((0.213 - cosine * 0.213 - sine * 0.787) * red + (0.715 - cosine * 0.715 + sine * 0.715) * green + (0.072 + cosine * 0.928 + sine * 0.072) * blue);
+            },
+            .box_blur, .gaussian_blur, .sharpen, .edge, .emboss => value = convolve(source, horizontal, vertical, kind, options.radius, options.amount),
+            .pixelate => value = source.get(@intCast(column / options.radius * options.radius), @intCast(row / options.radius * options.radius)),
+            else => inline for (.{ "red", "green", "blue" }) |field| {
+                const channel: f64 = @floatFromInt(@field(original, field));
+                @field(value, field) = byte(switch (kind) {
+                    .brightness => channel + options.amount,
+                    .contrast => (channel - 127.5) * @max(0, 1 + options.amount / 100) + 127.5,
+                    .saturation => luminance + (channel - luminance) * @max(0, options.amount),
+                    .gamma => 255 * std.math.pow(f64, channel / 255, 1 / options.amount),
+                    .threshold => if (luminance >= options.amount) @as(f64, 255) else 0,
+                    .posterize => @round(channel / 255 * (options.amount - 1)) * 255 / (options.amount - 1),
+                    .noise => channel + (random.float(f64) * 2 - 1) * options.amount,
+                    .vignette => channel * @max(0, 1 - options.amount * (std.math.pow(f64, (@as(f64, @floatFromInt(column)) + 0.5) / @as(f64, @floatFromInt(source.width)) * 2 - 1, 2) + std.math.pow(f64, (@as(f64, @floatFromInt(row)) + 0.5) / @as(f64, @floatFromInt(source.height)) * 2 - 1, 2))),
+                    else => unreachable,
+                });
+            },
+        }
+        try result.set(horizontal, vertical, mix(original, value, coverage));
+    };
+    return result;
+}
+
+test "effect pipeline preserves source, selection and alpha; seeded noise repeats" {
+    var source = try Surface.init(std.testing.allocator, 3, 1);
+    defer source.deinit();
+    try source.set(0, 0, Color.rgba(255, 0, 0, 128));
+    var selection = try Selection.init(std.testing.allocator, 3, 1);
+    defer selection.deinit();
+    try selection.mask.set(0, 0, .white);
+    var inverted = try apply(source, .invert, .{}, &selection);
+    defer inverted.deinit();
+    try std.testing.expect(inverted.get(0, 0).eql(Color.rgba(0, 255, 255, 128)));
+    try std.testing.expect(source.get(0, 0).eql(Color.rgba(255, 0, 0, 128)));
+    try std.testing.expect(inverted.get(1, 0).eql(.transparent));
+    var blurred = try apply(source, .gaussian_blur, .{ .radius = 1 }, null);
+    defer blurred.deinit();
+    try std.testing.expectEqual(255, blurred.get(1, 0).red);
+    for (std.enums.values(Kind)) |kind| {
+        var output = try apply(source, kind, .{ .amount = 2, .radius = 1 }, null);
+        defer output.deinit();
+    }
+    var first = try apply(source, .noise, .{ .amount = 20 }, null);
+    defer first.deinit();
+    var second = try apply(source, .noise, .{ .amount = 20 }, null);
+    defer second.deinit();
+    try std.testing.expect(first.get(0, 0).eql(second.get(0, 0)));
+}

@@ -1,0 +1,211 @@
+const std = @import("std");
+const Surface = @import("surface.zig").Surface;
+const Color = @import("color.zig").Color;
+const tools = @import("tools.zig");
+
+pub const Combine = enum { replace, add, subtract, intersect, xor };
+
+pub const Selection = struct {
+    mask: Surface,
+
+    pub fn init(allocator: std.mem.Allocator, width: u32, height: u32) !Selection {
+        return .{ .mask = try Surface.init(allocator, width, height) };
+    }
+
+    pub fn deinit(self: *Selection) void {
+        self.mask.deinit();
+    }
+
+    pub fn clone(self: Selection) !Selection {
+        return .{ .mask = try self.mask.clone() };
+    }
+
+    pub fn coverage(self: Selection, horizontal: i32, vertical: i32) u8 {
+        return self.mask.get(horizontal, vertical).alpha;
+    }
+
+    pub fn contains(self: Selection, horizontal: i32, vertical: i32) bool {
+        return self.coverage(horizontal, vertical) != 0;
+    }
+
+    pub fn rectangle(self: *Selection, area: tools.Rect, ellipse: bool) !void {
+        try tools.shape(&self.mask, area, if (ellipse) .ellipse else .rectangle, true, .{ .color = .white });
+    }
+
+    pub fn polygon(self: *Selection, points: []const tools.Point) !void {
+        if (points.len < 3 or points.len > 100000) return error.InvalidPolygon;
+        for (points) |point| if (!std.math.isFinite(point.horizontal) or !std.math.isFinite(point.vertical) or @abs(point.horizontal) > 1000000 or @abs(point.vertical) > 1000000) return error.InvalidCoordinate;
+        for (0..self.mask.height) |row| for (0..self.mask.width) |column| {
+            const horizontal = @as(f64, @floatFromInt(column)) + 0.5;
+            const vertical = @as(f64, @floatFromInt(row)) + 0.5;
+            var inside = false;
+            var previous = points[points.len - 1];
+            for (points) |point| {
+                if ((point.vertical > vertical) != (previous.vertical > vertical) and horizontal < (previous.horizontal - point.horizontal) * (vertical - point.vertical) / (previous.vertical - point.vertical) + point.horizontal) inside = !inside;
+                previous = point;
+            }
+            if (inside) try self.mask.set(@intCast(column), @intCast(row), .white);
+        };
+    }
+
+    pub fn wand(self: *Selection, source: Surface, horizontal: i32, vertical: i32, tolerance: u8, contiguous: bool) !void {
+        if (source.width != self.mask.width or source.height != self.mask.height) return error.DimensionMismatch;
+        if (horizontal < 0 or vertical < 0 or horizontal >= source.width or vertical >= source.height) return error.InvalidCoordinate;
+        const target = source.get(horizontal, vertical);
+        if (!contiguous) {
+            for (0..source.height) |row| for (0..source.width) |column| {
+                if (similar(source.get(@intCast(column), @intCast(row)), target, tolerance)) try self.mask.set(@intCast(column), @intCast(row), .white);
+            };
+            return;
+        }
+        const visited = try source.allocator.alloc(bool, @as(usize, source.width) * source.height);
+        defer source.allocator.free(visited);
+        @memset(visited, false);
+        var queue: std.ArrayList(usize) = .empty;
+        defer queue.deinit(source.allocator);
+        const seed = @as(usize, @intCast(vertical)) * source.width + @as(usize, @intCast(horizontal));
+        try queue.append(source.allocator, seed);
+        visited[seed] = true;
+        var cursor: usize = 0;
+        while (cursor < queue.items.len) : (cursor += 1) {
+            const index = queue.items[cursor];
+            const column: i32 = @intCast(index % source.width);
+            const row: i32 = @intCast(index / source.width);
+            if (!similar(source.get(column, row), target, tolerance)) continue;
+            try self.mask.set(column, row, .white);
+            const neighbors = [_][2]i32{ .{ column - 1, row }, .{ column + 1, row }, .{ column, row - 1 }, .{ column, row + 1 } };
+            for (neighbors) |neighbor| {
+                if (neighbor[0] < 0 or neighbor[1] < 0 or neighbor[0] >= source.width or neighbor[1] >= source.height) continue;
+                const next = @as(usize, @intCast(neighbor[1])) * source.width + @as(usize, @intCast(neighbor[0]));
+                if (visited[next]) continue;
+                try queue.append(source.allocator, next);
+                visited[next] = true;
+            }
+        }
+    }
+
+    pub fn invert(self: *Selection) !void {
+        for (0..self.mask.height) |row| for (0..self.mask.width) |column| {
+            try self.mask.set(@intCast(column), @intCast(row), .{ .alpha = 255 - self.coverage(@intCast(column), @intCast(row)) });
+        };
+    }
+
+    pub fn grow(self: *Selection, radius: u8) !void {
+        if (radius == 0) return;
+        var source = try self.mask.clone();
+        defer source.deinit();
+        const limit: i32 = radius;
+        for (0..self.mask.height) |row| for (0..self.mask.width) |column| {
+            const horizontal: i32 = @intCast(column);
+            const vertical: i32 = @intCast(row);
+            if (source.get(horizontal, vertical).alpha == 255) continue;
+            var best: u8 = 0;
+            var offset_vertical: i32 = -limit;
+            while (offset_vertical <= limit) : (offset_vertical += 1) {
+                var offset_horizontal: i32 = -limit;
+                while (offset_horizontal <= limit) : (offset_horizontal += 1) {
+                    if (offset_horizontal * offset_horizontal + offset_vertical * offset_vertical > limit * limit) continue;
+                    best = @max(best, source.get(horizontal + offset_horizontal, vertical + offset_vertical).alpha);
+                }
+            }
+            if (best != 0) try self.mask.set(horizontal, vertical, .{ .alpha = best });
+        };
+    }
+
+    pub fn feather(self: *Selection, radius: u8) !void {
+        if (radius == 0) return;
+        var source = try self.mask.clone();
+        defer source.deinit();
+        const limit: i32 = radius;
+        const diameter: i32 = limit * 2 + 1;
+        const area: u32 = @intCast(diameter * diameter);
+        for (0..self.mask.height) |row| for (0..self.mask.width) |column| {
+            const horizontal: i32 = @intCast(column);
+            const vertical: i32 = @intCast(row);
+            var total: u32 = 0;
+            var offset_vertical: i32 = -limit;
+            while (offset_vertical <= limit) : (offset_vertical += 1) {
+                var offset_horizontal: i32 = -limit;
+                while (offset_horizontal <= limit) : (offset_horizontal += 1) {
+                    total += source.get(horizontal + offset_horizontal, vertical + offset_vertical).alpha;
+                }
+            }
+            try self.mask.set(horizontal, vertical, .{ .alpha = @intCast(total / area) });
+        };
+    }
+
+    pub fn combine(self: *Selection, other: Selection, mode: Combine) !void {
+        if (self.mask.width != other.mask.width or self.mask.height != other.mask.height) return error.DimensionMismatch;
+        for (0..self.mask.height) |row| for (0..self.mask.width) |column| {
+            const horizontal: i32 = @intCast(column);
+            const vertical: i32 = @intCast(row);
+            const first = self.coverage(horizontal, vertical);
+            const second = other.coverage(horizontal, vertical);
+            const value = switch (mode) {
+                .replace => second,
+                .add => @max(first, second),
+                .subtract => @import("color.zig").scale(first, 255 - @as(u32, second)),
+                .intersect => @min(first, second),
+                .xor => @max(first, second) - @min(first, second),
+            };
+            try self.mask.set(horizontal, vertical, .{ .alpha = value });
+        };
+    }
+
+    pub fn bounds(self: Selection) ?tools.Rect {
+        var result: tools.Rect = .{ .left = @intCast(self.mask.width), .top = @intCast(self.mask.height), .right = 0, .bottom = 0 };
+        for (0..self.mask.height) |row| for (0..self.mask.width) |column| {
+            const horizontal: i32 = @intCast(column);
+            const vertical: i32 = @intCast(row);
+            if (!self.contains(horizontal, vertical)) continue;
+            result.left = @min(result.left, horizontal);
+            result.top = @min(result.top, vertical);
+            result.right = @max(result.right, horizontal + 1);
+            result.bottom = @max(result.bottom, vertical + 1);
+        };
+        return if (result.right > result.left and result.bottom > result.top) result else null;
+    }
+};
+
+fn similar(first: Color, second: Color, tolerance: u8) bool {
+    inline for (.{ "red", "green", "blue", "alpha" }) |field| {
+        if (@abs(@as(i16, @field(first, field)) - @as(i16, @field(second, field))) > tolerance) return false;
+    }
+    return true;
+}
+
+test "wand connectivity, polygon, combination and snapshot isolation" {
+    var source = try Surface.init(std.testing.allocator, 5, 3);
+    defer source.deinit();
+    for (0..3) |row| try source.set(2, @intCast(row), .black);
+    var selection = try Selection.init(std.testing.allocator, 5, 3);
+    defer selection.deinit();
+    try selection.wand(source, 0, 0, 0, true);
+    try std.testing.expect(selection.contains(1, 2));
+    try std.testing.expect(!selection.contains(4, 2));
+    var snapshot = try selection.clone();
+    defer snapshot.deinit();
+    try selection.invert();
+    try std.testing.expect(snapshot.contains(0, 0));
+    try std.testing.expect(!selection.contains(0, 0));
+    try selection.combine(snapshot, .add);
+    try std.testing.expectEqual(@as(i32, 5), selection.bounds().?.right);
+    var triangle = try Selection.init(std.testing.allocator, 5, 3);
+    defer triangle.deinit();
+    try triangle.polygon(&.{ .{ .horizontal = 0, .vertical = 0 }, .{ .horizontal = 4, .vertical = 0 }, .{ .horizontal = 0, .vertical = 3 } });
+    try std.testing.expect(triangle.contains(0, 0));
+    try std.testing.expect(!triangle.contains(4, 2));
+}
+
+test "grow expands and feather softens selection edges" {
+    var selection = try Selection.init(std.testing.allocator, 9, 9);
+    defer selection.deinit();
+    try selection.mask.set(4, 4, .white);
+    try selection.grow(2);
+    try std.testing.expectEqual(255, selection.coverage(4, 6));
+    try std.testing.expectEqual(255, selection.coverage(6, 4));
+    try std.testing.expectEqual(0, selection.coverage(7, 7));
+    try selection.feather(1);
+    const edge = selection.coverage(4, 6);
+    try std.testing.expect(edge > 0 and edge < 255);
+}

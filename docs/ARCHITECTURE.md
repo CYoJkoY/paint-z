@@ -2,10 +2,12 @@
 
 ## Goals
 
-paint-z is a headless core for a paint application: everything a GUI or a
-script would need to edit a layered raster document, without the GUI. The
-design favors cheap snapshots (for history), strict bounds handling and
-explicit ownership, so the core can be embedded by any front end.
+paint-z is a core for a paint application: everything a GUI or a script would
+need to edit a layered raster document, plus two thin front ends (a CLI and a
+Wasm browser UI). The design favors cheap snapshots (for history), strict
+bounds handling and explicit ownership, so the core can be embedded by any
+front end. `src/frontend.zig` holds the JSON command interpreter shared by the
+CLI and the Wasm ABI in `src/web.zig`.
 
 ## Surfaces: sparse copy-on-write tiles
 
@@ -24,12 +26,32 @@ pixels) so every later loop can use unchecked `usize` math.
 
 `Document` (`src/document.zig`) owns an ordered list of layers. Each layer has
 a UTF-8 name, a `Surface`, a visibility flag, an opacity byte and a blend mode.
-The active index can be moved, and `composite` folds the visible layers bottom
-to top through `blend.composite`. Layer count is capped at 256.
+A layer may also be locked and carry an editable `Text` record (content,
+position, size, colour) alongside its rendered pixels. The document also owns
+an optional selection mask. The active index can be moved, and `composite`
+folds the visible layers bottom to top through `blend.composite`. Layer count
+is capped at 256.
+
+## Selection
+
+`Selection` (`src/selection.zig`) wraps an 8-bit coverage mask. Rectangles,
+ellipses, polygons and magic-wand regions are rasterised into it, then combined
+with `replace`/`add`/`subtract`/`intersect`/`xor`. `invert`, `grow` (dilated
+disc) and `feather` (box blur) refine it. Every painting tool and effect takes
+the mask as an optional clip, so a selection gates all edits without special
+cases in each tool.
+
+## Text
+
+`Text` (`src/text.zig`) stores the source string, position, size and colour; a
+layer keeps both the record and its rasterised pixels. `Document.setText`
+replaces the pixels and the record atomically, `rasterizeText` drops the record
+to make the layer ordinary, and the project format persists both so a text
+layer stays editable across save/load.
 
 ## Blending
 
-`src/blend.zig` implements the 14 separable modes of Paint.NET 3.36, ported
+`src/blend.zig` implements 20 separable modes based on Paint.NET 3.36, ported
 from the reference formulas documented in paint.c (`pc_blend.c`). Channel
 blending is integer-only; the final composite uses straight-alpha source-over
 with per-mode channel weights:
@@ -67,8 +89,18 @@ dropping the oldest entry.
   rectangular selection clip.
 - `gradient` interpolates in premultiplied space so transparent stops do not
   bleed dark fringes.
+- `cloneStamp` copies from a snapshot of the surface so overlapping source and
+  destination regions do not smear.
 
-Every tool takes an optional selection rectangle and respects layer bounds.
+Every tool takes an optional selection mask and respects layer bounds.
+
+## Effects
+
+`src/effects.zig` implements 18 adjustments and filters (colour adjustments,
+threshold/posterize, noise, vignette, box/gaussian blur, sharpen, emboss, edge
+detection, pixelate). `apply` runs one effect and `pipeline` chains up to 64 in
+a single transaction, each stage honouring the selection and preserving alpha
+and the source surface.
 
 ## Transforms
 
@@ -81,16 +113,31 @@ untouched.
 ## Codecs
 
 `src/codec.zig` contains a hand-written PNG encoder (RGBA8, single IDAT,
-zlib-wrapped stored deflate blocks) and decoder (all five filters, RGBA8/RGB8,
-strict CRC, trailing-data and truncation checks) plus an opaque PPM writer.
-`src/project.zig` defines the native `PZDOC001` format with a CRC32 trailer and
-length validation on decode.
+zlib-wrapped stored deflate blocks) and decoder (all five filters, 8/16-bit
+grayscale, gray+alpha, RGB, RGBA, palette at 1/2/4/8 bits, `tRNS` transparency,
+strict CRC, trailing-data and truncation checks), plus BMP (24/32-bit,
+`BI_BITFIELDS` alpha masks), TGA (true-colour, RLE, both origins) and PPM P6
+codecs. `src/project.zig` defines the native `PZDOC001`-`PZDOC003` formats with
+a CRC32 trailer and length validation on decode.
+
+## Front ends
+
+- `src/main.zig` is the scriptable CLI: `info`, `export`, `convert`, `demo`,
+  `effects` and a line-oriented `script` language, each editing command run as
+  a history transaction.
+- `src/frontend.zig` turns a JSON `Command` into an `Operation` on a `Session`
+  (editor plus clipboard), which keeps the browser and tests on the same code
+  paths as the CLI.
+- `src/web.zig` exports a small C ABI (`pz_alloc`, `pz_apply`, `pz_open`,
+  `pz_preview`, `pz_state`, `pz_render`, `pz_mask`, `pz_encode`, ...) built for
+  `wasm32-freestanding`; `web/app.js` drives it from a Canvas UI.
 
 ## Error handling and testing
 
 Fallible functions return error unions and use `errdefer` for partial
-ownership. Tests cover the sparse-tile copy-on-write behaviour, blend
-reference values for all modes, layer operations, transaction rollback/branch
-invalidation, tool geometry, transforms, PNG round trips spanning several
-deflate blocks, corrupt project data, and `checkAllAllocationFailures` for the
-history and project codecs.
+ownership. Zig tests cover the sparse-tile copy-on-write behaviour, blend
+reference values, layer operations, transaction rollback/branch invalidation,
+tool geometry, selections, text, effects, transforms, codec round trips,
+corrupt project data, and `checkAllAllocationFailures` for the history and
+project codecs. `tests/wasm.mjs` checks the WebAssembly ABI and
+`tests/browser.mjs` drives the UI end to end with Playwright.

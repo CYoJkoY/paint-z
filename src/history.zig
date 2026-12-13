@@ -24,6 +24,12 @@ pub const Editor = struct {
         self.document.deinit();
     }
 
+    pub fn replaceDocument(self: *Editor, document: Document) !void {
+        if (self.editing) return error.EditInProgress;
+        self.deinit();
+        self.* = .{ .document = document };
+    }
+
     fn clearStack(self: *Editor, stack: *std.ArrayList(Entry)) void {
         for (stack.items) |*entry| {
             entry.document.deinit();

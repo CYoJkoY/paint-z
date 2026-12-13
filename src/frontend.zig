@@ -1,0 +1,442 @@
+const std = @import("std");
+const core = @import("root.zig");
+const Allocator = std.mem.Allocator;
+
+pub const Operation = enum {
+    new,
+    undo,
+    redo,
+    stroke,
+    pencil,
+    erase,
+    line,
+    rectangle,
+    ellipse,
+    flood,
+    gradient,
+    clone_stamp,
+    select_rectangle,
+    select_ellipse,
+    select_lasso,
+    select_wand,
+    select_all,
+    select_none,
+    select_invert,
+    select_feather,
+    select_grow,
+    add_layer,
+    duplicate_layer,
+    delete_layer,
+    move_layer,
+    layer,
+    merge_down,
+    flatten,
+    rasterize,
+    text,
+    image,
+    effect,
+    resize,
+    crop,
+    crop_selection,
+    flip_horizontal,
+    flip_vertical,
+    rotate,
+    clear,
+    copy,
+    cut,
+    paste,
+    move_pixels,
+};
+
+pub const Command = struct {
+    op: Operation,
+    width: u32 = 800,
+    height: u32 = 600,
+    horizontal: i32 = 0,
+    vertical: i32 = 0,
+    right: i32 = 1,
+    bottom: i32 = 1,
+    points: []const core.tools.Point = &.{},
+    color: []const u8 = "#202020",
+    secondary: []const u8 = "#ffffff",
+    diameter: f64 = 8,
+    hardness: f64 = 1,
+    opacity: ?u8 = null,
+    pressure: f64 = 1,
+    filled: bool = false,
+    tolerance: u8 = 24,
+    contiguous: bool = true,
+    combine: core.SelectionCombine = .replace,
+    index: ?usize = null,
+    destination: usize = 0,
+    name: ?[]const u8 = null,
+    visible: ?bool = null,
+    locked: ?bool = null,
+    mode: ?core.blend.Mode = null,
+    content: []const u8 = "",
+    size: u16 = 28,
+    effect: core.effects.Kind = .invert,
+    amount: f64 = 0,
+    radius: u8 = 2,
+    seed: u64 = 1,
+    filter: core.transform.Filter = .bilinear,
+    as_layer: bool = false,
+    stages: []const core.effects.Stage = &.{},
+};
+
+pub const Session = struct {
+    editor: core.Editor,
+    clipboard: ?core.Surface = null,
+
+    pub fn init(allocator: Allocator, width: u32, height: u32) !Session {
+        return .{ .editor = try core.Editor.init(allocator, width, height) };
+    }
+
+    pub fn deinit(self: *Session) void {
+        if (self.clipboard) |*clipboard| clipboard.deinit();
+        self.editor.deinit();
+    }
+
+    pub fn applyJson(self: *Session, json: []const u8, rgba: []const u8) !void {
+        const parsed = try std.json.parseFromSlice(Command, self.editor.document.allocator, json, .{});
+        defer parsed.deinit();
+        try self.apply(parsed.value, rgba);
+    }
+
+    pub fn open(self: *Session, bytes: []const u8) !void {
+        const allocator = self.editor.document.allocator;
+        var replacement = if (std.mem.startsWith(u8, bytes, "PZDOC")) try core.project.decode(allocator, bytes) else replacement: {
+            var pixels = try core.codec.decode(allocator, bytes);
+            errdefer pixels.deinit();
+            var document = try core.Document.init(allocator, pixels.width, pixels.height);
+            document.activePixels().deinit();
+            document.layers.items[0].pixels = pixels;
+            break :replacement document;
+        };
+        errdefer replacement.deinit();
+        self.editor.deinit();
+        self.editor = .{ .document = replacement };
+    }
+
+    pub fn apply(self: *Session, command: Command, rgba: []const u8) !void {
+        const allocator = self.editor.document.allocator;
+        if (command.op == .new) {
+            const replacement = try core.Editor.init(allocator, command.width, command.height);
+            self.editor.deinit();
+            self.editor = replacement;
+            return;
+        }
+        if (command.op == .undo) {
+            if (!try self.editor.undo()) return error.NothingToUndo;
+            return;
+        }
+        if (command.op == .redo) {
+            if (!try self.editor.redo()) return error.NothingToRedo;
+            return;
+        }
+        if (command.op == .copy) return self.copy();
+        if (command.op == .image and !command.as_layer) {
+            var pixels = try surfaceFromRgba(allocator, command.width, command.height, rgba);
+            errdefer pixels.deinit();
+            var replacement = try core.Editor.init(allocator, command.width, command.height);
+            replacement.document.activePixels().deinit();
+            replacement.document.layers.items[0].pixels = pixels;
+            self.editor.deinit();
+            self.editor = replacement;
+            return;
+        }
+        var edit = try self.editor.begin(@tagName(command.op));
+        defer edit.deinit();
+        const document = &edit.document;
+        const mask: ?*const core.Selection = if (document.selection) |*selection| selection else null;
+        if (!std.math.isFinite(command.pressure) or command.pressure < 0 or command.pressure > 1) return error.InvalidPressure;
+        const brush: core.tools.Brush = .{
+            .color = try core.Color.parse(command.color),
+            .diameter = command.diameter * @max(0.05, command.pressure),
+            .hardness = command.hardness,
+            .opacity = command.opacity orelse 255,
+            .erase = command.op == .erase or command.op == .clear or command.op == .cut,
+            .pixelated = command.op == .pencil,
+            .mask = mask,
+        };
+        const bounds: core.tools.Rect = .{ .left = command.horizontal, .top = command.vertical, .right = command.right, .bottom = command.bottom };
+        switch (command.op) {
+            .new, .undo, .redo, .copy => unreachable,
+            .stroke, .pencil, .erase, .line => try core.tools.stroke(try document.editablePixels(), command.points, brush),
+            .rectangle, .ellipse => try core.tools.shape(try document.editablePixels(), bounds, if (command.op == .rectangle) .rectangle else .ellipse, command.filled, brush),
+            .flood => _ = try core.tools.floodFill(try document.editablePixels(), command.horizontal, command.vertical, brush, command.tolerance),
+            .gradient => try core.tools.gradientMasked(try document.editablePixels(), .{ .horizontal = @floatFromInt(command.horizontal), .vertical = @floatFromInt(command.vertical) }, .{ .horizontal = @floatFromInt(command.right), .vertical = @floatFromInt(command.bottom) }, brush.color, try core.Color.parse(command.secondary), null, mask),
+            .clone_stamp => {
+                var source = try document.activePixels().clone();
+                defer source.deinit();
+                try core.tools.cloneStamp(try document.editablePixels(), source, command.points, command.horizontal, command.vertical, brush);
+            },
+            .select_rectangle, .select_ellipse, .select_lasso, .select_wand, .select_all => {
+                var selection = try core.Selection.init(allocator, document.width, document.height);
+                defer selection.deinit();
+                switch (command.op) {
+                    .select_rectangle, .select_ellipse => try selection.rectangle(bounds, command.op == .select_ellipse),
+                    .select_lasso => try selection.polygon(command.points),
+                    .select_wand => try selection.wand(document.activePixels().*, command.horizontal, command.vertical, command.tolerance, command.contiguous),
+                    .select_all => try selection.mask.fill(.white),
+                    else => unreachable,
+                }
+                if (document.selection) |*existing| try existing.combine(selection, command.combine) else {
+                    var empty = try core.Selection.init(allocator, document.width, document.height);
+                    defer empty.deinit();
+                    try empty.combine(selection, command.combine);
+                    try document.setSelection(empty);
+                }
+            },
+            .select_none => document.clearSelection(),
+            .select_invert => {
+                if (document.selection) |*selection| try selection.invert() else {
+                    var selection = try core.Selection.init(allocator, document.width, document.height);
+                    defer selection.deinit();
+                    try document.setSelection(selection);
+                }
+            },
+            .select_feather, .select_grow => {
+                if (document.selection) |*selection| {
+                    if (command.op == .select_feather) try selection.feather(command.radius) else try selection.grow(command.radius);
+                } else return error.NoSelection;
+            },
+            .add_layer => try document.addLayer(command.name orelse "Layer"),
+            .duplicate_layer => try document.duplicateLayer(command.index orelse document.active),
+            .delete_layer => try document.removeLayer(command.index orelse document.active),
+            .move_layer => try document.moveLayer(command.index orelse document.active, command.destination),
+            .layer => {
+                const index = command.index orelse document.active;
+                if (index >= document.layers.items.len) return error.InvalidLayer;
+                document.active = index;
+                if (command.name) |name| try document.renameLayer(index, name);
+                const layer = &document.layers.items[index];
+                if (command.opacity) |opacity| layer.opacity = opacity;
+                if (command.visible) |visible| layer.visible = visible;
+                if (command.locked) |locked| layer.locked = locked;
+                if (command.mode) |mode| layer.mode = mode;
+            },
+            .merge_down => try document.mergeDown(),
+            .flatten => try document.flatten(),
+            .rasterize => try document.rasterizeText(),
+            .text => {
+                if (command.as_layer) try document.addLayer(command.name orelse "Text");
+                var text = try core.Text.init(allocator, command.content, command.horizontal, command.vertical, command.size, brush.color);
+                defer text.deinit(allocator);
+                if (rgba.len > 0) {
+                    var rendered = try surfaceFromRgba(allocator, document.width, document.height, rgba);
+                    defer rendered.deinit();
+                    try document.setText(text, rendered);
+                } else try document.setText(text, null);
+            },
+            .image => {
+                var source = try surfaceFromRgba(allocator, command.width, command.height, rgba);
+                defer source.deinit();
+                try document.addLayer(command.name orelse "Imported image");
+                try blit(document.activePixels(), source, command.horizontal, command.vertical);
+            },
+            .effect => {
+                const pixels = try document.editablePixels();
+                const replacement = if (command.stages.len > 0)
+                    try core.effects.pipeline(pixels.*, command.stages, mask)
+                else
+                    try core.effects.apply(pixels.*, command.effect, .{ .amount = command.amount, .radius = command.radius, .seed = command.seed }, mask);
+                pixels.deinit();
+                pixels.* = replacement;
+            },
+            .resize => try core.transform.document(document, .{ .resize = .{ .width = command.width, .height = command.height, .filter = command.filter } }),
+            .crop => try core.transform.document(document, .{ .crop = bounds }),
+            .crop_selection => {
+                const selection = document.selection orelse return error.NoSelection;
+                try core.transform.document(document, .{ .crop = selection.bounds() orelse return error.EmptySelection });
+                document.clearSelection();
+            },
+            .flip_horizontal => try core.transform.document(document, .flip_horizontal),
+            .flip_vertical => try core.transform.document(document, .flip_vertical),
+            .rotate => try core.transform.document(document, .rotate_clockwise),
+            .clear, .cut => {
+                const pixels = try document.editablePixels();
+                if (command.op == .cut) try self.copy();
+                var eraser = brush;
+                eraser.color = .black;
+                eraser.opacity = 255;
+                try core.tools.fill(pixels, eraser);
+            },
+            .paste => {
+                const clipboard = self.clipboard orelse return error.EmptyClipboard;
+                try document.addLayer("Pasted selection");
+                try blit(document.activePixels(), clipboard, command.horizontal, command.vertical);
+                document.clearSelection();
+            },
+            .move_pixels => try movePixels(document, command.horizontal, command.vertical),
+        }
+        try edit.commit();
+    }
+
+    fn copy(self: *Session) !void {
+        const document = &self.editor.document;
+        const bounds = if (document.selection) |selection| selection.bounds() orelse return error.EmptySelection else core.tools.Rect{ .left = 0, .top = 0, .right = @intCast(document.width), .bottom = @intCast(document.height) };
+        var clipboard = try core.Surface.init(document.allocator, @intCast(bounds.right - bounds.left), @intCast(bounds.bottom - bounds.top));
+        errdefer clipboard.deinit();
+        for (0..clipboard.height) |row| for (0..clipboard.width) |column| {
+            const horizontal = bounds.left + @as(i32, @intCast(column));
+            const vertical = bounds.top + @as(i32, @intCast(row));
+            var value = document.activePixels().get(horizontal, vertical);
+            if (document.selection) |selection| value.alpha = @import("color.zig").scale(value.alpha, selection.coverage(horizontal, vertical));
+            try clipboard.set(@intCast(column), @intCast(row), value);
+        };
+        if (self.clipboard) |*old| old.deinit();
+        self.clipboard = clipboard;
+    }
+
+    pub fn state(self: Session, allocator: Allocator) ![]u8 {
+        const LayerState = struct { name: []const u8, visible: bool, locked: bool, opacity: u8, mode: core.blend.Mode, text: ?core.Text };
+        const document = self.editor.document;
+        const layers = try allocator.alloc(LayerState, document.layers.items.len);
+        defer allocator.free(layers);
+        for (layers, document.layers.items) |*output, layer| output.* = .{ .name = layer.name, .visible = layer.visible, .locked = layer.locked, .opacity = layer.opacity, .mode = layer.mode, .text = layer.text };
+        return std.json.Stringify.valueAlloc(allocator, .{
+            .width = document.width,
+            .height = document.height,
+            .active = document.active,
+            .layers = layers,
+            .undo = self.editor.undo_stack.items.len,
+            .redo = self.editor.redo_stack.items.len,
+            .selection = document.selection != null,
+            .bounds = if (document.selection) |selection| selection.bounds() else null,
+        }, .{});
+    }
+
+    pub fn render(self: Session, allocator: Allocator) ![]u8 {
+        var pixels = try self.editor.document.composite();
+        defer pixels.deinit();
+        return surfaceToRgba(allocator, pixels);
+    }
+};
+
+pub fn surfaceFromRgba(allocator: Allocator, width: u32, height: u32, bytes: []const u8) !core.Surface {
+    try @import("surface.zig").validateDimensions(width, height);
+    if (bytes.len != @as(usize, width) * height * 4) return error.InvalidRgbaLength;
+    var result = try core.Surface.init(allocator, width, height);
+    errdefer result.deinit();
+    for (0..height) |row| for (0..width) |column| {
+        const offset = (row * width + column) * 4;
+        try result.set(@intCast(column), @intCast(row), core.Color.rgba(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]));
+    };
+    return result;
+}
+
+pub fn surfaceToRgba(allocator: Allocator, pixels: core.Surface) ![]u8 {
+    const bytes = try allocator.alloc(u8, @as(usize, pixels.width) * pixels.height * 4);
+    for (0..pixels.height) |row| for (0..pixels.width) |column| {
+        const value = pixels.get(@intCast(column), @intCast(row));
+        bytes[(row * pixels.width + column) * 4 ..][0..4].* = .{ value.red, value.green, value.blue, value.alpha };
+    };
+    return bytes;
+}
+
+fn blit(destination: *core.Surface, source: core.Surface, offset_horizontal: i32, offset_vertical: i32) !void {
+    if (@abs(@as(i64, offset_horizontal)) > 1000000 or @abs(@as(i64, offset_vertical)) > 1000000) return error.InvalidCoordinate;
+    for (0..source.height) |row| for (0..source.width) |column| {
+        const horizontal = @as(i32, @intCast(column)) + offset_horizontal;
+        const vertical = @as(i32, @intCast(row)) + offset_vertical;
+        try destination.set(horizontal, vertical, core.blend.composite(destination.get(horizontal, vertical), source.get(@intCast(column), @intCast(row)), .normal, 255));
+    };
+}
+
+fn movePixels(document: *core.Document, horizontal: i32, vertical: i32) !void {
+    const pixels = try document.editablePixels();
+    var source = try pixels.clone();
+    defer source.deinit();
+    var moved = try core.Surface.init(document.allocator, document.width, document.height);
+    defer moved.deinit();
+    var next_selection = try core.Selection.init(document.allocator, document.width, document.height);
+    defer next_selection.deinit();
+    for (0..document.height) |row| for (0..document.width) |column| {
+        const original = source.get(@intCast(column), @intCast(row));
+        const coverage = if (document.selection) |selection| selection.coverage(@intCast(column), @intCast(row)) else 255;
+        var retained = original;
+        retained.alpha = @import("color.zig").scale(original.alpha, 255 - @as(u32, coverage));
+        try pixels.set(@intCast(column), @intCast(row), retained);
+        var selected = original;
+        selected.alpha = @import("color.zig").scale(original.alpha, coverage);
+        try moved.set(@intCast(column), @intCast(row), selected);
+        const destination_horizontal = @as(i64, @intCast(column)) + horizontal;
+        const destination_vertical = @as(i64, @intCast(row)) + vertical;
+        if (destination_horizontal >= 0 and destination_horizontal < document.width and destination_vertical >= 0 and destination_vertical < document.height) try next_selection.mask.set(@intCast(destination_horizontal), @intCast(destination_vertical), .{ .alpha = coverage });
+    };
+    try blit(pixels, moved, horizontal, vertical);
+    if (document.selection != null) try document.setSelection(next_selection);
+}
+
+test "frontend selection, clipboard, history, locked layer and atomic errors" {
+    var session = try Session.init(std.testing.allocator, 8, 6);
+    defer session.deinit();
+    try session.apply(.{ .op = .rectangle, .right = 8, .bottom = 6, .filled = true, .color = "#ff0000" }, &.{});
+    try session.applyJson("{\"op\":\"select_rectangle\",\"horizontal\":1,\"vertical\":1,\"right\":4,\"bottom\":4}", &.{});
+    try session.apply(.{ .op = .cut }, &.{});
+    try std.testing.expectEqual(0, session.editor.document.activePixels().get(2, 2).alpha);
+    try session.apply(.{ .op = .paste, .horizontal = 4, .vertical = 2 }, &.{});
+    try std.testing.expectEqual(2, session.editor.document.layers.items.len);
+    try std.testing.expectEqual(255, session.editor.document.activePixels().get(5, 3).red);
+    try session.apply(.{ .op = .undo }, &.{});
+    try std.testing.expectEqual(1, session.editor.document.layers.items.len);
+    try session.apply(.{ .op = .redo }, &.{});
+    try session.apply(.{ .op = .layer, .locked = true }, &.{});
+    try std.testing.expectError(error.LayerLocked, session.apply(.{ .op = .clear }, &.{}));
+    try std.testing.expectEqual(255, session.editor.document.activePixels().get(5, 3).red);
+    try std.testing.expectError(error.InvalidLayer, session.apply(.{ .op = .layer, .index = 99 }, &.{}));
+    const json = try session.state(std.testing.allocator);
+    defer std.testing.allocator.free(json);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"locked\":true") != null);
+    const rgba = try session.render(std.testing.allocator);
+    defer std.testing.allocator.free(rgba);
+    try std.testing.expectEqual(8 * 6 * 4, rgba.len);
+}
+
+test "editable text, selection and lock survive project round trip" {
+    var session = try Session.init(std.testing.allocator, 16, 16);
+    defer session.deinit();
+    try session.apply(.{ .op = .text, .content = "A", .size = 7 }, &.{});
+    try session.apply(.{ .op = .select_all }, &.{});
+    try session.apply(.{ .op = .layer, .locked = true }, &.{});
+    const bytes = try core.project.encode(std.testing.allocator, session.editor.document);
+    defer std.testing.allocator.free(bytes);
+    try session.open(bytes);
+    try std.testing.expectEqualStrings("A", session.editor.document.layers.items[0].text.?.content);
+    try std.testing.expect(session.editor.document.layers.items[0].locked);
+    try std.testing.expectEqual(255, session.editor.document.selection.?.coverage(15, 15));
+    try std.testing.expectEqual(0, session.editor.undo_stack.items.len);
+    try std.testing.expectError(error.InvalidProject, session.open("PZDOCinvalid"));
+    try std.testing.expect(session.editor.document.layers.items[0].locked);
+}
+
+test "move overlapping pixels uses snapshot and selection follows crop" {
+    var session = try Session.init(std.testing.allocator, 8, 6);
+    defer session.deinit();
+    try session.editor.document.activePixels().set(1, 1, .white);
+    try session.apply(.{ .op = .select_rectangle, .horizontal = 1, .vertical = 1, .right = 3, .bottom = 3 }, &.{});
+    try session.apply(.{ .op = .move_pixels, .horizontal = 1 }, &.{});
+    try std.testing.expectEqual(0, session.editor.document.activePixels().get(1, 1).alpha);
+    try std.testing.expectEqual(255, session.editor.document.activePixels().get(2, 1).alpha);
+    try session.apply(.{ .op = .crop_selection }, &.{});
+    try std.testing.expectEqual(2, session.editor.document.width);
+    try std.testing.expectEqual(2, session.editor.document.height);
+    try std.testing.expectEqual(255, session.editor.document.activePixels().get(0, 0).alpha);
+}
+
+test "selection feather, grow and effect pipeline" {
+    var session = try Session.init(std.testing.allocator, 12, 12);
+    defer session.deinit();
+    try std.testing.expectError(error.NoSelection, session.apply(.{ .op = .select_grow, .radius = 1 }, &.{}));
+    try session.apply(.{ .op = .select_rectangle, .horizontal = 4, .vertical = 4, .right = 8, .bottom = 8 }, &.{});
+    try session.apply(.{ .op = .select_grow, .radius = 1 }, &.{});
+    try std.testing.expectEqual(255, session.editor.document.selection.?.coverage(3, 4));
+    try session.apply(.{ .op = .select_feather, .radius = 1 }, &.{});
+    const edge = session.editor.document.selection.?.coverage(3, 4);
+    try std.testing.expect(edge > 0 and edge < 255);
+    try session.apply(.{ .op = .rectangle, .right = 12, .bottom = 12, .filled = true, .color = "#336699" }, &.{});
+    try session.apply(.{ .op = .effect, .stages = &.{ .{ .kind = .grayscale }, .{ .kind = .invert } } }, &.{});
+    const pixel = session.editor.document.activePixels().get(6, 6);
+    try std.testing.expect(pixel.red > 0x90 and pixel.red == pixel.green and pixel.green == pixel.blue);
+}

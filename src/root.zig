@@ -7,6 +7,10 @@ pub const tools = @import("tools.zig");
 pub const codec = @import("codec.zig");
 pub const project = @import("project.zig");
 pub const transform = @import("transform.zig");
+pub const Selection = @import("selection.zig").Selection;
+pub const SelectionCombine = @import("selection.zig").Combine;
+pub const Text = @import("text.zig").Text;
+pub const effects = @import("effects.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());

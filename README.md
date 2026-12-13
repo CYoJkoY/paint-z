@@ -1,10 +1,12 @@
 # paint-z
 
-A small layered raster editor written from scratch in Zig 0.17.1: sparse
-copy-on-write surfaces, a layer document model with Paint.NET-style blend
-modes, transactional undo/redo, painting tools, transforms, a PNG/PPM codec and
-a checksummed project format. It ships as a library (`paintz`) plus a
-scriptable command line front end (`paint-z`).
+A layered raster editor written from scratch in Zig 0.17.1, aiming at the
+feature range of a desktop paint program: sparse copy-on-write surfaces, a
+layer document model with Paint.NET-style blend modes, transactional
+undo/redo, selection masks, editable text layers, an effect pipeline,
+transforms, a multi-format codec and a checksummed project format. It ships as
+a library (`paintz`), a scriptable command line front end (`paint-z`) and a
+browser editor compiled to WebAssembly (`zig build web`).
 
 Inspired by the architecture of [daijro/paint.rs](https://github.com/daijro/paint.rs),
 [LabyStudio/paintdotjs](https://github.com/LabyStudio/paintdotjs) and
@@ -21,19 +23,32 @@ zig build              # build the CLI into zig-out/bin/paint-z
 zig build test         # run every unit test (core library + CLI)
 zig build run -- help  # run without installing
 zig build -Doptimize=ReleaseSafe
+zig build web          # compile the Wasm core and copy the browser UI to zig-out/web
+```
+
+The browser editor is served over HTTP (module scripts and WebAssembly cannot
+be loaded from `file://`):
+
+```sh
+zig build web
+node web/serve.mjs 8080
+# open http://127.0.0.1:8080
 ```
 
 ## CLI
 
 ```
 paint-z info <file.pzdoc>
-paint-z export <file.pzdoc> <output.png|output.ppm>
+paint-z export <file.pzdoc> <output.png|ppm|bmp|tga>
 paint-z script <commands.txt> [output.png]
 paint-z demo [output.png]
+paint-z convert <input.png|ppm|bmp|tga> <output.png|ppm|bmp|tga>
+paint-z effects
 ```
 
 `info` prints document size, layer stack and blend settings. `export` flattens
-the document and writes a PNG (RGBA) or PPM (opaque, composited over white).
+the document and writes a PNG (RGBA), PPM (opaque, composited over white), BMP
+or TGA.
 
 ## Scripting
 
@@ -49,16 +64,38 @@ committed to the undo history. See `examples/poster.txt`.
 | `rename-layer <i> <name>`, `layer-opacity <i> <0-255>`, `layer-blend <i> <mode>`, `layer-visible <i> <true\|false>` | Layer properties |
 | `fill <color>` | Fill the active layer |
 | `stroke <color> <diameter> <x1> <y1> [<x2> <y2> ...]` | Soft round brush along a polyline |
+| `pencil` / `erase <color> <diameter> <x1> <y1> [...]` | Hard-edged pencil and eraser strokes |
 | `rect` / `ellipse <color> <l> <t> <r> <b> [filled]` | Shape outlines or fills |
 | `flood <x> <y> <color> [tolerance]` | Flood fill |
 | `gradient <c0> <c1> <x0> <y0> <x1> <y1>` | Premultiplied-alpha linear gradient |
 | `resize <w> <h> [nearest\|bilinear]`, `crop <l> <t> <r> <b>`, `flip-h`, `flip-v`, `rotate` | Canvas transforms |
 | `flatten` | Merge all layers |
+| `select-rect <l> <t> <r> <b> [ellipse] [mode]`, `select-lasso <x> <y> ... [mode]`, `select-wand <x> <y> [tolerance] [global]` | Build a selection mask (`replace`, `add`, `subtract`, `intersect`, `xor`) |
+| `select-invert`, `select-clear`, `select-grow <radius>`, `select-feather <radius>` | Modify the selection |
+| `text <x> <y> <size> <color> <content...>` / `edit-text ...` | Create or edit an editable text layer |
+| `rasterize-text`, `merge-down`, `lock-layer <true\|false>` | Layer operations |
+| `effect <name> [amount=<n>] [radius=<n>] [seed=<n>]` | Apply one effect to the active layer |
+| `effect-pipeline <name> ... ; <name> ...` | Chain several effects in one transaction |
+| `clone-stamp <x> <y> ... <offset-x> <offset-y> <diameter>` | Clone-stamp strokes |
 | `undo`, `redo` | History navigation |
 
 Colors are `#rrggbb` or `#rrggbbaa`. Blend modes: `normal`, `multiply`,
 `additive`, `color_burn`, `color_dodge`, `reflect`, `glow`, `overlay`,
-`difference`, `negation`, `lighten`, `darken`, `screen`, `xor`.
+`difference`, `negation`, `lighten`, `darken`, `screen`, `xor`, `hard_light`,
+`soft_light`, `exclusion`, `subtract`, `divide`, `linear_burn`. Effects are
+listed by `paint-z effects`.
+
+## Browser editor
+
+`zig build web` produces `zig-out/web`: the Zig core as `paint-z.wasm`, a
+Paint.NET-flavoured dark UI (`index.html`, `style.css`, `app.js`) and a small
+static server. The UI exposes brush, pencil, eraser, colour picker, bucket,
+gradient, line, rectangle, ellipse, rectangular/elliptical/lasso/magic-wand
+selection, text, clone stamp, move-pixels and hand tools; layer visibility,
+name, blend mode, opacity and lock; ruler, pixel grid, zoom and pan; and
+dialogs for new/resize, text, effects (with live preview), export and
+shortcuts. It accepts drag-and-drop files and averages pen pressure over a
+stroke.
 
 ## Architecture
 
@@ -67,30 +104,58 @@ See `docs/ARCHITECTURE.md`. In short:
 - `src/surface.zig` - 32x32 sparse tiles with reference counting; a clone is a
   cheap snapshot and a write copies only the touched tile.
 - `src/document.zig` - layers (name, pixels, visibility, opacity, blend mode)
-  and compositing.
+  and compositing, plus selection state and editable text layers.
 - `src/history.zig` - transactional editing: `begin` clones, `commit` pushes a
   memento, dropping the edit rolls back; a new commit clears redo.
-- `src/blend.zig` / `src/color.zig` - 14 separable blend modes and
+- `src/blend.zig` / `src/color.zig` - 20 separable blend modes and
   Paint.NET-style 8-bit alpha compositing.
-- `src/tools.zig` - brush strokes, shapes, flood fill, gradients.
+- `src/tools.zig` - brush strokes, shapes, flood fill, gradients, clone stamp.
+- `src/selection.zig` - rectangle/ellipse/polygon/wand masks, boolean
+  combination, invert, grow and feather.
+- `src/text.zig` - editable text layers with a built-in bitmap font.
+- `src/effects.zig` - 18 adjustments and filters, single or chained.
 - `src/transform.zig` - resize (nearest/bilinear), crop, flip, rotate.
-- `src/codec.zig` - hand-written PNG encoder/decoder and PPM writer.
-- `src/project.zig` - `PZDOC001` project format with CRC32 integrity check.
+- `src/codec.zig` - hand-written PNG encoder/decoder and BMP/TGA/PPM codecs.
+- `src/project.zig` - `PZDOC001`-`PZDOC003` project format with CRC32 integrity check.
+- `src/frontend.zig` - the shared JSON command layer used by the CLI and Wasm.
+- `src/web.zig` - the Wasm C ABI consumed by the browser UI.
 
 ## Project format
 
 `PZDOC001` stores width, height, active layer, then per layer: name length,
 visibility/opacity/blend byte, UTF-8 name and straight RGBA8 pixels, followed
-by a little-endian CRC32 of everything before it. Files are capped at 256 MiB
-and documents at 256 layers / 64 million pixels.
+by a little-endian CRC32 of everything before it. `PZDOC002` adds the
+selection mask; `PZDOC003` adds layer lock flags and editable text records.
+Files are capped at 256 MiB and documents at 256 layers / 64 million pixels.
 
 ## Tests
 
 `zig build test` runs the library suite (sparse tiles, blend reference values,
-layer compositing, transaction rollback and branching, tools, transforms, PNG
-round trips with multi-block deflate, project corruption handling, plus
-`checkAllAllocationFailures` for the history and project codecs) and the CLI
-helpers.
+layer compositing, transaction rollback and branching, tools, selections, text,
+effects, transforms, PNG/BMP/TGA/PPM round trips, project corruption handling,
+plus `checkAllAllocationFailures` for the history and project codecs), the CLI
+helpers and the JSON front-end command layer.
+
+The browser stack has two additional Node checks (they need Node and a
+Playwright-compatible browser):
+
+```sh
+zig build web
+node tests/wasm.mjs      # WebAssembly ABI and codecs, no browser needed
+node tests/browser.mjs   # full UI flow via Playwright
+```
+
+`tests/browser.mjs` honours `PAINTZ_PLAYWRIGHT` (module path) and
+`PAINTZ_BROWSER` (browser executable).
+
+## Limits
+
+- The native text renderer uses a built-in bitmap font limited to printable
+  ASCII; the browser UI renders any browser font (including Chinese) and stores
+  the rendered pixels alongside the editable text.
+- JPEG, WebP, GIF and AVIF are decoded/encoded by the browser, not the Zig core.
+- The browser editor and the CLI share the same core, but the UI is intentionally
+  a single document with no plugin system.
 
 ## License
 

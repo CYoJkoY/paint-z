@@ -4,13 +4,15 @@ const Color = paintz.Color;
 const Io = std.Io;
 
 const usage =
-    \\paint-z - a small raster editor core
+    \\paint-z - a layered raster editor
     \\
     \\Usage:
     \\  paint-z info <file.pzdoc>
-    \\  paint-z export <file.pzdoc> <output.png|output.ppm>
+    \\  paint-z export <file.pzdoc> <output.png|ppm|bmp|tga>
     \\  paint-z script <commands.txt> [output.png]
     \\  paint-z demo [output.png]
+    \\  paint-z convert <input.png|ppm|bmp|tga> <output.png|ppm|bmp|tga>
+    \\  paint-z effects
     \\
     \\Script commands (one per line, a line starting with '#' is a comment):
     \\  new <width> <height>
@@ -27,6 +29,7 @@ const usage =
     \\  layer-visible <index> <true|false>
     \\  fill <#rrggbb[aa]>
     \\  stroke <#rrggbb[aa]> <diameter> <x1> <y1> [<x2> <y2> ...]
+    \\  pencil | erase <#rrggbb[aa]> <diameter> <x1> <y1> [<x2> <y2> ...]
     \\  rect <#rrggbb[aa]> <left> <top> <right> <bottom> [filled]
     \\  ellipse <#rrggbb[aa]> <left> <top> <right> <bottom> [filled]
     \\  flood <x> <y> <#rrggbb[aa]> [tolerance]
@@ -36,8 +39,20 @@ const usage =
     \\  flip-h | flip-v | rotate
     \\  undo | redo
     \\  flatten
+    \\  select-rect <l> <t> <r> <b> [ellipse] [replace|add|subtract|intersect|xor]
+    \\  select-lasso <x1> <y1> <x2> <y2> ... [replace|add|subtract|intersect|xor]
+    \\  select-wand <x> <y> [tolerance] [global]
+    \\  select-invert | select-clear
+    \\  select-feather <radius> | select-grow <radius>
+    \\  text <x> <y> <size> <#rrggbb[aa]> <content...>
+    \\  edit-text <x> <y> <size> <#rrggbb[aa]> <content...>
+    \\  rasterize-text | merge-down | lock-layer <true|false>
+    \\  effect <name> [amount=<n>] [radius=<n>] [seed=<n>]
+    \\  effect-pipeline <name> [amount=<n>] [radius=<n>] [seed=<n>] ; <name> ...
+    \\  clone-stamp <x1> <y1> [<x2> <y2> ...] <offset-x> <offset-y> <diameter>
     \\
 ;
+const effect_names = "invert grayscale sepia brightness contrast saturation hue gamma threshold posterize noise vignette box_blur gaussian_blur sharpen emboss edge pixelate";
 
 fn fail(writer: *Io.Writer, comptime format: []const u8, arguments: anytype) !void {
     try writer.print("error: " ++ format ++ "\n", arguments);
@@ -54,13 +69,8 @@ fn writeFile(init: std.process.Init, path: []const u8, bytes: []const u8) !void 
 }
 
 fn exportSurface(init: std.process.Init, output: []const u8, surface: *const paintz.Surface) !void {
-    if (std.mem.endsWith(u8, output, ".ppm")) {
-        const bytes = try paintz.codec.encodePpm(init.gpa, surface.*);
-        defer init.gpa.free(bytes);
-        return writeFile(init, output, bytes);
-    }
-    if (!std.mem.endsWith(u8, output, ".png")) return error.UnsupportedOutput;
-    const bytes = try paintz.codec.encodePng(init.gpa, surface.*);
+    const format = paintz.codec.Format.fromPath(output) orelse return error.UnsupportedOutput;
+    const bytes = try paintz.codec.encode(init.gpa, surface.*, format);
     defer init.gpa.free(bytes);
     return writeFile(init, output, bytes);
 }
@@ -99,6 +109,32 @@ fn parseIndex(text: []const u8, count: usize) !usize {
     return index;
 }
 
+fn parseCombine(text: []const u8) !paintz.SelectionCombine {
+    return std.meta.stringToEnum(paintz.SelectionCombine, text) orelse error.InvalidCombine;
+}
+
+fn parseEffect(text: []const u8) !paintz.effects.Kind {
+    return std.meta.stringToEnum(paintz.effects.Kind, text) orelse error.InvalidEffect;
+}
+
+fn effectOptions(arguments: []const []const u8, start: usize) !paintz.effects.Options {
+    var options: paintz.effects.Options = .{};
+    for (arguments[start..]) |argument| {
+        const separator = std.mem.indexOfScalar(u8, argument, '=') orelse return error.InvalidEffectOption;
+        const key = argument[0..separator];
+        const value = argument[separator + 1 ..];
+        if (std.mem.eql(u8, key, "amount")) options.amount = try parseFloat(value) else if (std.mem.eql(u8, key, "radius")) options.radius = try parseNumber(u8, value) else if (std.mem.eql(u8, key, "seed")) options.seed = try parseNumber(u64, value) else return error.InvalidEffectOption;
+    }
+    return options;
+}
+
+fn combineSelection(document: *paintz.Document, next: paintz.Selection, mode: paintz.SelectionCombine) !void {
+    var combined = if (document.selection) |existing| try existing.clone() else try paintz.Selection.init(document.allocator, document.width, document.height);
+    defer combined.deinit();
+    try combined.combine(next, mode);
+    try document.setSelection(combined);
+}
+
 fn runScript(init: std.process.Init, editor: *paintz.Editor, commands: []const u8, errors: *Io.Writer) !void {
     var lines = std.mem.splitScalar(u8, commands, '\n');
     var line_number: usize = 0;
@@ -128,16 +164,14 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
         try requireArguments(2, count);
         var document = try paintz.Document.init(editor.document.allocator, try parseNumber(u32, arguments[1]), try parseNumber(u32, arguments[2]));
         errdefer document.deinit();
-        editor.document.deinit();
-        editor.document = document;
+        try editor.replaceDocument(document);
         return;
     }
     if (std.mem.eql(u8, command, "open")) {
         try requireArguments(1, count);
         var document = try openProject(init, arguments[1]);
         errdefer document.deinit();
-        editor.document.deinit();
-        editor.document = document;
+        try editor.replaceDocument(document);
         return;
     }
     if (std.mem.eql(u8, command, "save")) {
@@ -188,9 +222,9 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
         document.layers.items[index].visible = std.mem.eql(u8, arguments[2], "true");
     } else if (std.mem.eql(u8, command, "fill")) {
         try requireArguments(1, count);
-        try document.activePixels().fill(try parseColor(arguments[1]));
-    } else if (std.mem.eql(u8, command, "stroke") or std.mem.eql(u8, command, "brush")) {
-        try requireArguments(3, count);
+        try paintz.tools.fill(try document.editablePixels(), .{ .color = try parseColor(arguments[1]), .mask = if (document.selection) |*selection| selection else null });
+    } else if (std.mem.eql(u8, command, "stroke") or std.mem.eql(u8, command, "brush") or std.mem.eql(u8, command, "pencil") or std.mem.eql(u8, command, "erase")) {
+        try requireArguments(4, count);
         if ((count - 2) % 2 != 0) return error.MissingArgument;
         const points = try init.gpa.alloc(paintz.tools.Point, (count - 2) / 2);
         defer init.gpa.free(points);
@@ -198,28 +232,28 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
             .horizontal = try parseFloat(arguments[3 + index * 2]),
             .vertical = try parseFloat(arguments[4 + index * 2]),
         };
-        try paintz.tools.stroke(document.activePixels(), points, .{ .color = try parseColor(arguments[1]), .diameter = try parseFloat(arguments[2]) });
+        try paintz.tools.stroke(try document.editablePixels(), points, .{ .color = try parseColor(arguments[1]), .diameter = try parseFloat(arguments[2]), .erase = std.mem.eql(u8, command, "erase"), .pixelated = std.mem.eql(u8, command, "pencil"), .mask = if (document.selection) |*selection| selection else null });
     } else if (std.mem.eql(u8, command, "rect") or std.mem.eql(u8, command, "ellipse")) {
         try requireArguments(5, count);
         const filled = count >= 6 and std.mem.eql(u8, arguments[6], "filled");
-        try paintz.tools.shape(document.activePixels(), .{
+        try paintz.tools.shape(try document.editablePixels(), .{
             .left = try parseNumber(i32, arguments[2]),
             .top = try parseNumber(i32, arguments[3]),
             .right = try parseNumber(i32, arguments[4]),
             .bottom = try parseNumber(i32, arguments[5]),
-        }, if (std.mem.eql(u8, command, "rect")) .rectangle else .ellipse, filled, .{ .color = try parseColor(arguments[1]), .diameter = 1 });
+        }, if (std.mem.eql(u8, command, "rect")) .rectangle else .ellipse, filled, .{ .color = try parseColor(arguments[1]), .diameter = 1, .mask = if (document.selection) |*selection| selection else null });
     } else if (std.mem.eql(u8, command, "flood")) {
         try requireArguments(3, count);
-        _ = try paintz.tools.floodFill(document.activePixels(), try parseNumber(i32, arguments[1]), try parseNumber(i32, arguments[2]), .{ .color = try parseColor(arguments[3]) }, if (count >= 4) try parseNumber(u8, arguments[4]) else 0);
+        _ = try paintz.tools.floodFill(try document.editablePixels(), try parseNumber(i32, arguments[1]), try parseNumber(i32, arguments[2]), .{ .color = try parseColor(arguments[3]), .mask = if (document.selection) |*selection| selection else null }, if (count >= 4) try parseNumber(u8, arguments[4]) else 0);
     } else if (std.mem.eql(u8, command, "gradient")) {
         try requireArguments(6, count);
-        try paintz.tools.gradient(document.activePixels(), .{
+        try paintz.tools.gradientMasked(try document.editablePixels(), .{
             .horizontal = try parseFloat(arguments[3]),
             .vertical = try parseFloat(arguments[4]),
         }, .{
             .horizontal = try parseFloat(arguments[5]),
             .vertical = try parseFloat(arguments[6]),
-        }, try parseColor(arguments[1]), try parseColor(arguments[2]), null);
+        }, try parseColor(arguments[1]), try parseColor(arguments[2]), null, if (document.selection) |*selection| selection else null);
     } else if (std.mem.eql(u8, command, "resize")) {
         try requireArguments(2, count);
         try paintz.transform.document(document, .{ .resize = .{
@@ -243,6 +277,97 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
         try paintz.transform.document(document, .rotate_clockwise);
     } else if (std.mem.eql(u8, command, "flatten")) {
         try document.flatten();
+    } else if (std.mem.eql(u8, command, "select-rect")) {
+        try requireArguments(4, count);
+        var next = try paintz.Selection.init(document.allocator, document.width, document.height);
+        defer next.deinit();
+        try next.rectangle(.{ .left = try parseNumber(i32, arguments[1]), .top = try parseNumber(i32, arguments[2]), .right = try parseNumber(i32, arguments[3]), .bottom = try parseNumber(i32, arguments[4]) }, count >= 5 and std.mem.eql(u8, arguments[5], "ellipse"));
+        const mode = if (count >= 6) try parseCombine(arguments[6]) else if (count >= 5 and !std.mem.eql(u8, arguments[5], "ellipse")) try parseCombine(arguments[5]) else paintz.SelectionCombine.replace;
+        try combineSelection(document, next, mode);
+    } else if (std.mem.eql(u8, command, "select-lasso")) {
+        try requireArguments(6, count);
+        const maybe_mode = std.meta.stringToEnum(paintz.SelectionCombine, arguments[count]);
+        const point_count = count - @intFromBool(maybe_mode != null);
+        if (point_count % 2 != 0 or point_count < 6) return error.MissingArgument;
+        const points = try init.gpa.alloc(paintz.tools.Point, point_count / 2);
+        defer init.gpa.free(points);
+        for (points, 0..) |*point, index| point.* = .{ .horizontal = try parseFloat(arguments[1 + index * 2]), .vertical = try parseFloat(arguments[2 + index * 2]) };
+        var next = try paintz.Selection.init(document.allocator, document.width, document.height);
+        defer next.deinit();
+        try next.polygon(points);
+        try combineSelection(document, next, maybe_mode orelse .replace);
+    } else if (std.mem.eql(u8, command, "select-wand")) {
+        try requireArguments(2, count);
+        var next = try paintz.Selection.init(document.allocator, document.width, document.height);
+        defer next.deinit();
+        try next.wand(document.layers.items[document.active].pixels, try parseNumber(i32, arguments[1]), try parseNumber(i32, arguments[2]), if (count >= 3) try parseNumber(u8, arguments[3]) else 0, !(count >= 4 and std.mem.eql(u8, arguments[4], "global")));
+        try document.setSelection(next);
+    } else if (std.mem.eql(u8, command, "select-invert")) {
+        if (document.selection) |*selection| try selection.invert();
+    } else if (std.mem.eql(u8, command, "select-feather") or std.mem.eql(u8, command, "select-grow")) {
+        try requireArguments(1, count);
+        const selection = if (document.selection) |*existing| existing else return error.NoSelection;
+        if (std.mem.eql(u8, command, "select-feather")) try selection.feather(try parseNumber(u8, arguments[1])) else try selection.grow(try parseNumber(u8, arguments[1]));
+    } else if (std.mem.eql(u8, command, "select-clear")) {
+        document.clearSelection();
+    } else if (std.mem.eql(u8, command, "text") or std.mem.eql(u8, command, "edit-text")) {
+        try requireArguments(5, count);
+        const content = std.mem.trim(u8, line[std.mem.indexOf(u8, line, arguments[5]).?..], " \t\r");
+        var text = try paintz.Text.init(document.allocator, content, try parseNumber(i32, arguments[1]), try parseNumber(i32, arguments[2]), try parseNumber(u16, arguments[3]), try parseColor(arguments[4]));
+        defer text.deinit(document.allocator);
+        try document.setText(text, null);
+    } else if (std.mem.eql(u8, command, "rasterize-text")) {
+        try document.rasterizeText();
+    } else if (std.mem.eql(u8, command, "merge-down")) {
+        try document.mergeDown();
+    } else if (std.mem.eql(u8, command, "lock-layer")) {
+        try requireArguments(1, count);
+        document.layers.items[document.active].locked = std.mem.eql(u8, arguments[1], "true");
+    } else if (std.mem.eql(u8, command, "effect")) {
+        try requireArguments(1, count);
+        const layer = &document.layers.items[document.active];
+        if (layer.locked) return error.LayerLocked;
+        const replacement = try paintz.effects.apply(layer.pixels, try parseEffect(arguments[1]), try effectOptions(arguments, 2), if (document.selection) |*selection| selection else null);
+        if (layer.text) |*text| text.deinit(document.allocator);
+        layer.text = null;
+        layer.pixels.deinit();
+        layer.pixels = replacement;
+    } else if (std.mem.eql(u8, command, "effect-pipeline")) {
+        try requireArguments(1, count);
+        const layer = &document.layers.items[document.active];
+        if (layer.locked) return error.LayerLocked;
+        var stages: std.ArrayList(paintz.effects.Stage) = .empty;
+        defer stages.deinit(init.gpa);
+        var pieces = std.mem.splitScalar(u8, line, ';');
+        while (pieces.next()) |piece| {
+            var words = std.mem.tokenizeAny(u8, piece, " \t\r");
+            const first = words.next() orelse continue;
+            const name = if (std.mem.eql(u8, first, "effect-pipeline")) words.next() orelse return error.MissingArgument else first;
+            var options: paintz.effects.Options = .{};
+            while (words.next()) |word| {
+                const separator = std.mem.indexOfScalar(u8, word, '=') orelse return error.InvalidEffectOption;
+                const key = word[0..separator];
+                const value = word[separator + 1 ..];
+                if (std.mem.eql(u8, key, "amount")) options.amount = try parseFloat(value) else if (std.mem.eql(u8, key, "radius")) options.radius = try parseNumber(u8, value) else if (std.mem.eql(u8, key, "seed")) options.seed = try parseNumber(u64, value) else return error.InvalidEffectOption;
+            }
+            try stages.append(init.gpa, .{ .kind = try parseEffect(name), .options = options });
+        }
+        if (stages.items.len == 0) return error.MissingArgument;
+        const replacement = try paintz.effects.pipeline(layer.pixels, stages.items, if (document.selection) |*selection| selection else null);
+        if (layer.text) |*text| text.deinit(document.allocator);
+        layer.text = null;
+        layer.pixels.deinit();
+        layer.pixels = replacement;
+    } else if (std.mem.eql(u8, command, "clone-stamp")) {
+        if (count < 5) return error.MissingArgument;
+        const point_count = @divTrunc(count - 3, 2);
+        if (count - 3 != point_count * 2) return error.MissingArgument;
+        const points = try init.gpa.alloc(paintz.tools.Point, point_count);
+        defer init.gpa.free(points);
+        for (points, 0..) |*point, index| point.* = .{ .horizontal = try parseFloat(arguments[1 + index * 2]), .vertical = try parseFloat(arguments[2 + index * 2]) };
+        var source = try document.activePixels().clone();
+        defer source.deinit();
+        try paintz.tools.cloneStamp(try document.editablePixels(), source, points, try parseNumber(i32, arguments[1 + point_count * 2]), try parseNumber(i32, arguments[2 + point_count * 2]), .{ .diameter = try parseFloat(arguments[3 + point_count * 2]), .mask = if (document.selection) |*selection| selection else null });
     } else {
         return error.UnknownCommand;
     }
@@ -329,6 +454,17 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, command, "demo")) {
             if (arguments.len > 3) break :result error.InvalidArguments;
             demo(init, if (arguments.len == 3) arguments[2] else null) catch |err| break :result err;
+            break :result {};
+        } else if (std.mem.eql(u8, command, "convert")) {
+            if (arguments.len != 4) break :result error.InvalidArguments;
+            const input = readFile(init, arguments[2], 300 * 1024 * 1024) catch |err| break :result err;
+            defer init.gpa.free(input);
+            var image = paintz.codec.decode(init.gpa, input) catch |err| break :result err;
+            defer image.deinit();
+            exportSurface(init, arguments[3], &image) catch |err| break :result err;
+            break :result {};
+        } else if (std.mem.eql(u8, command, "effects")) {
+            try stdout.writeAll(effect_names ++ "\n");
             break :result {};
         } else if (std.mem.eql(u8, command, "help") or std.mem.eql(u8, command, "--help") or std.mem.eql(u8, command, "-h")) {
             try stdout.writeAll(usage);

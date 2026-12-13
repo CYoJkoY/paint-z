@@ -1,8 +1,8 @@
 .{
     .name = .paint_z,
-    .version = "0.1.0",
+    .version = "0.2.0",
     .fingerprint = 0x237c5f935e4f031f,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{},
-    .paths = .{ "build.zig", "build.zig.zon", "src", "README.md", "docs", "examples", "assets" },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "web", "README.md", "docs", "examples", "assets", "tests" },
 }

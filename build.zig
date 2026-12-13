@@ -26,4 +26,27 @@ pub fn build(builder: *std.Build) void {
     const test_step = builder.step("test", "Run core and command tests with leak detection");
     test_step.dependOn(&tests.step);
     test_step.dependOn(&cli_tests.step);
+    const frontend_tests = builder.addRunArtifact(builder.addTest(.{ .root_module = builder.createModule(.{
+        .root_source_file = builder.path("src/frontend.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) }));
+    test_step.dependOn(&frontend_tests.step);
+    const wasm = builder.addExecutable(.{
+        .name = "paint-z",
+        .root_module = builder.createModule(.{
+            .root_source_file = builder.path("src/web.zig"),
+            .target = builder.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
+            .optimize = .safe,
+        }),
+    });
+    wasm.entry = .disabled;
+    wasm.rdynamic = true;
+    wasm.export_memory = true;
+    wasm.stack_size = 4 * 1024 * 1024;
+    const web_step = builder.step("web", "Build the browser editor and Zig WebAssembly core");
+    web_step.dependOn(&builder.addInstallFileWithDir(wasm.getEmittedBin(), .{ .custom = "web" }, "paint-z.wasm").step);
+    inline for (.{ "index.html", "app.js", "style.css" }) |file| {
+        web_step.dependOn(&builder.addInstallFileWithDir(builder.path("web/" ++ file), .{ .custom = "web" }, file).step);
+    }
 }

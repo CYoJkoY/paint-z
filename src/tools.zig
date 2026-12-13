@@ -23,6 +23,8 @@ pub const Brush = struct {
     opacity: u8 = 255,
     erase: bool = false,
     selection: ?Rect = null,
+    mask: ?*const @import("selection.zig").Selection = null,
+    pixelated: bool = false,
 
     fn validate(self: Brush) !void {
         if (!std.math.isFinite(self.diameter) or self.diameter <= 0 or self.diameter > 32768 or !std.math.isFinite(self.hardness) or self.hardness < 0 or self.hardness > 1) return error.InvalidBrush;
@@ -46,7 +48,8 @@ fn distanceSquared(point: Point, start: Point, end: Point) f64 {
 fn apply(surface: *Surface, horizontal: i32, vertical: i32, brush: Brush, coverage: u8) !void {
     if (coverage == 0) return;
     if (brush.selection) |selection| if (!selection.contains(horizontal, vertical)) return;
-    const opacity = scale(coverage, brush.opacity);
+    const selected = if (brush.mask) |mask| mask.coverage(horizontal, vertical) else 255;
+    const opacity = scale(scale(coverage, brush.opacity), selected);
     const original = surface.get(horizontal, vertical);
     if (brush.erase) {
         var result = original;
@@ -83,7 +86,7 @@ pub fn stroke(surface: *Surface, points: []const Point, brush: Brush) !void {
         const sample: Point = .{ .horizontal = @as(f64, @floatFromInt(column)) + 0.5, .vertical = @as(f64, @floatFromInt(row)) + 0.5 };
         var nearest = distanceSquared(sample, points[0], points[0]);
         for (points[0 .. points.len - 1], points[1..]) |start, end| nearest = @min(nearest, distanceSquared(sample, start, end));
-        const coverage = std.math.clamp((radius + 0.5 - @sqrt(nearest)) / feather, 0, 1);
+        const coverage = if (brush.pixelated) @as(f64, if (nearest <= radius * radius) 1 else 0) else std.math.clamp((radius + 0.5 - @sqrt(nearest)) / feather, 0, 1);
         try apply(surface, @intCast(column), @intCast(row), brush, @intFromFloat(@round(255 * coverage)));
     };
 }
@@ -142,6 +145,7 @@ pub fn floodFill(surface: *Surface, horizontal: i32, vertical: i32, brush: Brush
         const column: i32 = @intCast(index % surface.width);
         const row: i32 = @intCast(index / surface.width);
         if (brush.selection) |selection| if (!selection.contains(column, row)) continue;
+        if (brush.mask) |mask| if (!mask.contains(column, row)) continue;
         if (!similar(surface.get(column, row), target, tolerance)) continue;
         try apply(surface, column, row, brush, 255);
         changed += 1;
@@ -158,6 +162,10 @@ pub fn floodFill(surface: *Surface, horizontal: i32, vertical: i32, brush: Brush
 }
 
 pub fn gradient(surface: *Surface, start: Point, end: Point, first: Color, last: Color, selection: ?Rect) !void {
+    return gradientMasked(surface, start, end, first, last, selection, null);
+}
+
+pub fn gradientMasked(surface: *Surface, start: Point, end: Point, first: Color, last: Color, selection: ?Rect, mask: ?*const @import("selection.zig").Selection) !void {
     try validatePoint(start);
     try validatePoint(end);
     const delta_horizontal = end.horizontal - start.horizontal;
@@ -171,7 +179,31 @@ pub fn gradient(surface: *Surface, start: Point, end: Point, first: Color, last:
         if (alpha > 0) inline for (.{ "red", "green", "blue" }) |field| {
             @field(value, field) = @intFromFloat(@round(((1 - fraction) * @as(f64, @floatFromInt(@as(u32, @field(first, field)) * first.alpha)) + fraction * @as(f64, @floatFromInt(@as(u32, @field(last, field)) * last.alpha))) / alpha));
         };
-        try apply(surface, @intCast(column), @intCast(row), .{ .color = value, .selection = selection }, 255);
+        try apply(surface, @intCast(column), @intCast(row), .{ .color = value, .selection = selection, .mask = mask }, 255);
+    };
+}
+
+pub fn fill(surface: *Surface, brush: Brush) !void {
+    try brush.validate();
+    for (0..surface.height) |row| for (0..surface.width) |column| try apply(surface, @intCast(column), @intCast(row), brush, 255);
+}
+
+pub fn cloneStamp(destination: *Surface, source: Surface, points: []const Point, offset_horizontal: i32, offset_vertical: i32, brush: Brush) !void {
+    var snapshot = try source.clone();
+    defer snapshot.deinit();
+    var coverage = try Surface.init(destination.allocator, destination.width, destination.height);
+    defer coverage.deinit();
+    var stencil = brush;
+    stencil.color = .white;
+    stencil.erase = false;
+    try stroke(&coverage, points, stencil);
+    for (0..destination.height) |row| for (0..destination.width) |column| {
+        const horizontal: i32 = @intCast(column);
+        const vertical: i32 = @intCast(row);
+        const mapped_horizontal = @as(i64, horizontal) + offset_horizontal;
+        const mapped_vertical = @as(i64, vertical) + offset_vertical;
+        if (mapped_horizontal < 0 or mapped_vertical < 0 or mapped_horizontal >= source.width or mapped_vertical >= source.height) continue;
+        try destination.set(horizontal, vertical, blend.composite(destination.get(horizontal, vertical), snapshot.get(@intCast(mapped_horizontal), @intCast(mapped_vertical)), .normal, coverage.get(horizontal, vertical).alpha));
     };
 }
 
