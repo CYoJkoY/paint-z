@@ -1,0 +1,257 @@
+const std = @import("std");
+const Surface = @import("surface.zig").Surface;
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+
+/// Largest image the host protocol accepts, matching the .NET host's limit.
+pub const maximum_dimension: u32 = 32768;
+/// Longest accepted effect type name, matching the .NET host's limit.
+pub const maximum_type_name: usize = 256;
+/// Upper bound for the host's JSON response, twice the largest raw surface.
+pub const maximum_response_bytes: usize = 2 * 512 * 1024 * 1024;
+
+pub const default_timeout: Io.Timeout = .{ .duration = .{ .raw = .{ .nanoseconds = 120 * std.time.ns_per_s }, .clock = .awake } };
+
+pub const Options = struct {
+    /// Executable that runs the host assembly, normally `dotnet`.
+    dotnet: []const u8,
+    /// Path to `PaintZ.RealPdnHost.dll`.
+    host: []const u8,
+    /// Path to the Paint.NET effect assembly.
+    plugin: []const u8,
+    /// Paint.NET installation directory with `PaintDotNet.*.dll`.
+    paint_net_directory: []const u8,
+    /// Assembly-qualified effect type, for example `Flip.FlipHEffect`.
+    type_name: []const u8,
+    /// Deadline for the whole host call; the child is killed when it passes.
+    timeout: Io.Timeout = default_timeout,
+    /// Replaces the child environment when provided.
+    environment: ?*const std.process.Environ.Map = null,
+};
+
+fn validate(options: Options, surface: Surface) !void {
+    if (surface.width == 0 or surface.height == 0 or surface.width > maximum_dimension or surface.height > maximum_dimension) return error.InvalidDimensions;
+    if (options.type_name.len == 0 or options.type_name.len > maximum_type_name) return error.InvalidTypeName;
+    if (options.dotnet.len == 0 or options.host.len == 0 or options.plugin.len == 0 or options.paint_net_directory.len == 0) return error.InvalidHostPath;
+}
+
+const JsonRequest = struct { protocolVersion: u32, typeName: []const u8, width: u32, height: u32, pixels: []const u8 };
+const JsonResponse = struct { protocolVersion: u32, width: u32, height: u32, pixels: []const u8 };
+
+pub fn encodeRequest(allocator: Allocator, type_name: []const u8, surface: Surface, rgba: []const u8) ![]u8 {
+    var output: std.Io.Writer.Allocating = .init(allocator);
+    errdefer output.deinit();
+    try output.writer.print("{{\"protocolVersion\":1,\"typeName\":{f},\"width\":{d},\"height\":{d},\"pixels\":\"", .{
+        std.json.fmt(type_name, .{}),
+        surface.width,
+        surface.height,
+    });
+    try std.base64.standard.Encoder.encodeWriter(&output.writer, rgba);
+    try output.writer.writeAll("\"}");
+    return output.toOwnedSlice();
+}
+
+/// Parses and fully validates a host response before any pixel is returned.
+pub fn decodeResponse(allocator: Allocator, width: u32, height: u32, json: []const u8) !Surface {
+    var parsed = std.json.parseFromSlice(JsonResponse, allocator, json, .{ .ignore_unknown_fields = true }) catch return error.InvalidHostResponse;
+    defer parsed.deinit();
+    const response = parsed.value;
+    if (response.protocolVersion != 1 or response.width != width or response.height != height) return error.InvalidHostResponse;
+    const expected = std.math.mul(usize, @as(usize, width), height) catch return error.InvalidHostResponse;
+    const expected_bytes = std.math.mul(usize, expected, 4) catch return error.InvalidHostResponse;
+    const decoded_length = std.base64.standard.Decoder.calcSizeForSlice(response.pixels) catch return error.InvalidHostResponse;
+    if (decoded_length != expected_bytes) return error.InvalidHostResponse;
+    var surface = try Surface.init(allocator, width, height);
+    errdefer surface.deinit();
+    const rgba = try allocator.alloc(u8, expected_bytes);
+    defer allocator.free(rgba);
+    std.base64.standard.Decoder.decode(rgba, response.pixels) catch return error.InvalidHostResponse;
+    for (0..height) |row| for (0..width) |column| {
+        const offset = (row * width + column) * 4;
+        try surface.set(@intCast(column), @intCast(row), .{ .red = rgba[offset], .green = rgba[offset + 1], .blue = rgba[offset + 2], .alpha = rgba[offset + 3] });
+    };
+    return surface;
+}
+
+/// Renders `source` through a classic Paint.NET effect in a separate process.
+///
+/// On a non-zero exit, a timeout (the child is killed), a protocol mismatch or
+/// a malformed surface this returns an error and never a partial surface. The
+/// caller owns the returned surface. The process boundary is a lifecycle
+/// boundary, not a security sandbox.
+pub fn render(allocator: Allocator, io: Io, options: Options, source: Surface) !Surface {
+    try validate(options, source);
+    const pixel_count = std.math.mul(usize, @as(usize, source.width), source.height) catch return error.InvalidDimensions;
+    const byte_count = std.math.mul(usize, pixel_count, 4) catch return error.InvalidDimensions;
+    const rgba = try allocator.alloc(u8, byte_count);
+    defer allocator.free(rgba);
+    for (0..source.height) |row| for (0..source.width) |column| {
+        const color = source.get(@intCast(column), @intCast(row));
+        const offset = (row * source.width + column) * 4;
+        rgba[offset] = color.red;
+        rgba[offset + 1] = color.green;
+        rgba[offset + 2] = color.blue;
+        rgba[offset + 3] = color.alpha;
+    };
+    const request_json = try encodeRequest(allocator, options.type_name, source, rgba);
+    defer allocator.free(request_json);
+
+    const argv = [_][]const u8{ options.dotnet, options.host, options.paint_net_directory, options.plugin };
+    var child = try std.process.spawn(io, .{
+        .argv = &argv,
+        .environ_map = options.environment,
+        .stdin = .pipe,
+        .stdout = .pipe,
+        .stderr = .pipe,
+        .create_no_window = true,
+    });
+    defer child.kill(io);
+    const Completion = union(enum) { response: anyerror![]u8, timeout: Io.Cancelable!void };
+    var completions_buffer: [2]Completion = undefined;
+    var completions: Io.Select(Completion) = .init(io, &completions_buffer);
+    defer while (completions.cancel()) |completion| {
+        switch (completion) {
+            .response => |response| if (response) |bytes| {
+                allocator.free(bytes);
+            } else |_| {},
+            .timeout => {},
+        }
+    };
+    const deadline = options.timeout.toDeadline(io);
+    try completions.concurrent(.response, exchange, .{ allocator, io, &child, request_json, source.width, source.height, deadline });
+    if (options.timeout != .none) try completions.concurrent(.timeout, Io.Timeout.sleep, .{ deadline, io });
+    switch (try completions.await()) {
+        .timeout => |result| {
+            try result;
+            return error.HostTimedOut;
+        },
+        .response => |result| {
+            const stdout = try result;
+            defer allocator.free(stdout);
+            return decodeResponse(allocator, source.width, source.height, stdout);
+        },
+    }
+}
+
+fn writeRequest(io: Io, file: Io.File, request: []const u8) !void {
+    defer file.close(io);
+    try file.writeStreamingAll(io, request);
+}
+
+fn exchange(allocator: Allocator, io: Io, child: *std.process.Child, request: []const u8, width: u32, height: u32, deadline: Io.Timeout) ![]u8 {
+    // Write the request from a separate task: a host that never reads its input
+    // must not block the caller, and the write fails cleanly once the child is
+    // killed on timeout.
+    var writing = try io.concurrent(writeRequest, .{ io, child.stdin.?, request });
+    child.stdin = null;
+
+    var streams_buffer: Io.File.MultiReader.Buffer(2) = undefined;
+    var streams: Io.File.MultiReader = undefined;
+    streams.init(allocator, io, streams_buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
+    defer streams.deinit();
+    errdefer _ = writing.cancel(io) catch {};
+    errdefer child.kill(io);
+    const stdout_reader = streams.reader(0);
+    const pixels = std.math.mul(usize, @as(usize, width), height) catch return error.InvalidDimensions;
+    const raw = std.math.mul(usize, pixels, 4) catch return error.InvalidDimensions;
+    const response_limit = @min(maximum_response_bytes, std.base64.standard.Encoder.calcSize(raw) + 4096);
+    while (true) {
+        streams.fill(1, deadline) catch |err| switch (err) {
+            error.Timeout => return error.HostTimedOut,
+            error.EndOfStream => break,
+            else => return err,
+        };
+        if (stdout_reader.buffered().len > response_limit or streams.reader(1).buffered().len > 64 * 1024) return error.ResponseTooLarge;
+    }
+    try streams.checkAnyError();
+    const stdout = try streams.toOwnedSlice(0);
+    errdefer allocator.free(stdout);
+    // Both pipes reached EOF, so the request write can only fail with a broken
+    // pipe (the host exited early), which is already reported by the exit code.
+    writing.await(io) catch {};
+    const term = try child.wait(io);
+    if (!term.success()) return error.HostFailed;
+    if (stdout.len == 0) return error.InvalidHostResponse;
+    return stdout;
+}
+
+test "request encoding quotes type names and round-trips pixels" {
+    var surface = try Surface.init(std.testing.allocator, 2, 1);
+    defer surface.deinit();
+    try surface.set(0, 0, .{ .red = 1, .green = 2, .blue = 3, .alpha = 4 });
+    try surface.set(1, 0, .{ .red = 5, .green = 6, .blue = 7, .alpha = 8 });
+    const rgba = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    const json = try encodeRequest(std.testing.allocator, "Sample.Effect\"x", surface, &rgba);
+    defer std.testing.allocator.free(json);
+    var parsed = try std.json.parseFromSlice(JsonRequest, std.testing.allocator, json, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("Sample.Effect\"x", parsed.value.typeName);
+    try std.testing.expectEqual(@as(u32, 2), parsed.value.width);
+    const flipped = [_]u8{ 5, 6, 7, 8, 1, 2, 3, 4 };
+    var response_buffer: [64]u8 = undefined;
+    const encoded = std.base64.standard.Encoder.encode(&response_buffer, &flipped);
+    const response = try std.fmt.allocPrint(std.testing.allocator, "{{\"protocolVersion\":1,\"width\":2,\"height\":1,\"pixels\":\"{s}\"}}", .{encoded});
+    defer std.testing.allocator.free(response);
+    var decoded = try decodeResponse(std.testing.allocator, 2, 1, response);
+    defer decoded.deinit();
+    try std.testing.expect(decoded.get(0, 0).eql(.{ .red = 5, .green = 6, .blue = 7, .alpha = 8 }));
+    try std.testing.expect(decoded.get(1, 0).eql(.{ .red = 1, .green = 2, .blue = 3, .alpha = 4 }));
+}
+
+test "host responses with wrong version, size or pixel length are rejected" {
+    var pixels_buffer: [8]u8 = undefined;
+    const pixels = std.base64.standard.Encoder.encode(&pixels_buffer, &[_]u8{ 1, 2, 3, 4 });
+    const cases = [_]struct { json: []const u8, width: u32 }{
+        .{ .json = "{\"protocolVersion\":2,\"width\":1,\"height\":1,\"pixels\":\"" ++ "AQIDBA==" ++ "\"}", .width = 1 },
+        .{ .json = "{\"protocolVersion\":1,\"width\":2,\"height\":1,\"pixels\":\"" ++ "AQIDBA==" ++ "\"}", .width = 1 },
+        .{ .json = "{\"protocolVersion\":1,\"width\":1,\"height\":1,\"pixels\":\"AAAA\"}", .width = 1 },
+        .{ .json = "not json", .width = 1 },
+    };
+    try std.testing.expectEqualStrings("AQIDBA==", pixels);
+    for (cases) |case| try std.testing.expectError(error.InvalidHostResponse, decodeResponse(std.testing.allocator, case.width, 1, case.json));
+}
+
+test "process client validates success and rejects failed or malformed hosts" {
+    var source = try Surface.init(std.testing.allocator, 2, 1);
+    defer source.deinit();
+    try source.set(0, 0, .{ .red = 12, .green = 34, .blue = 56, .alpha = 128 });
+    const options: Options = .{ .dotnet = "node", .host = "tests/pdn-fixture.mjs", .paint_net_directory = "unused", .plugin = "echo", .type_name = "Fixture" };
+    var result = render(std.testing.allocator, std.testing.io, options, source) catch |err| switch (err) {
+        error.FileNotFound => return error.SkipZigTest,
+        else => return err,
+    };
+    defer result.deinit();
+    try std.testing.expect(source.get(0, 0).eql(result.get(0, 0)));
+    try std.testing.expect(source.get(1, 0).eql(result.get(1, 0)));
+    for ([_][]const u8{ "failure", "malformed", "oversized" }, [_]anyerror{ error.HostFailed, error.InvalidHostResponse, error.ResponseTooLarge }) |mode, expected| {
+        var failure_options = options;
+        failure_options.plugin = mode;
+        try std.testing.expectError(expected, render(std.testing.allocator, std.testing.io, failure_options, source));
+    }
+}
+
+test "process deadline covers blocked input and closed output before exit" {
+    var source = try Surface.init(std.testing.allocator, 256, 256);
+    defer source.deinit();
+    for ([_][]const u8{ "no-input", "closed-output" }) |mode| {
+        const options: Options = .{
+            .dotnet = "node",
+            .host = "tests/pdn-fixture.mjs",
+            .paint_net_directory = "unused",
+            .plugin = mode,
+            .type_name = "Fixture",
+            .timeout = .{ .duration = .{ .clock = .awake, .raw = .{ .nanoseconds = 500 * std.time.ns_per_ms } } },
+        };
+        const started = Io.Clock.awake.now(std.testing.io);
+        const result = render(std.testing.allocator, std.testing.io, options, source);
+        if (result) |surface| {
+            var unexpected = surface;
+            unexpected.deinit();
+            return error.ExpectedTimeout;
+        } else |err| {
+            if (err == error.FileNotFound) return error.SkipZigTest;
+            try std.testing.expectEqual(error.HostTimedOut, err);
+        }
+        try std.testing.expect(started.untilNow(std.testing.io, .awake).nanoseconds < 5 * std.time.ns_per_s);
+    }
+}

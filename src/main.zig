@@ -13,6 +13,7 @@ const usage =
     \\  paint-z script <commands.txt> [output.png]
     \\  paint-z demo [output.png]
     \\  paint-z convert <input.pzdoc|ora|png|ppm|bmp|tga> <output.pzdoc|ora|png|ppm|bmp|tga>
+    \\  paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
     \\  paint-z effects
     \\
     \\Script commands (one per line, a line starting with '#' is a comment):
@@ -452,6 +453,19 @@ fn editorFromProject(init: std.process.Init, path: []const u8) !paintz.Editor {
     return editor;
 }
 
+fn applyPdnEffect(init: std.process.Init, editor: *paintz.Editor, options: paintz.pdn.Options) !void {
+    var edit = try editor.begin("Paint.NET classic effect");
+    defer edit.deinit();
+    const layer = &edit.document.layers.items[edit.document.active];
+    if (layer.locked) return error.LayerLocked;
+    const replacement = try paintz.pdn.render(init.gpa, init.io, options, layer.pixels);
+    if (layer.text) |*text| text.deinit(edit.document.allocator);
+    layer.text = null;
+    layer.pixels.deinit();
+    layer.pixels = replacement;
+    try edit.commit();
+}
+
 fn demo(init: std.process.Init, output: ?[]const u8) !void {
     var editor = try paintz.Editor.init(init.gpa, 256, 160);
     defer editor.deinit();
@@ -527,6 +541,19 @@ pub fn main(init: std.process.Init) !void {
             defer document.deinit();
             exportDocument(init, arguments[3], document) catch |err| break :result err;
             break :result {};
+        } else if (std.mem.eql(u8, command, "pdn-effect")) {
+            if (arguments.len != 9) break :result error.InvalidArguments;
+            var editor = editorFromProject(init, arguments[2]) catch |err| break :result err;
+            defer editor.deinit();
+            applyPdnEffect(init, &editor, .{
+                .dotnet = arguments[4],
+                .host = arguments[5],
+                .paint_net_directory = arguments[6],
+                .plugin = arguments[7],
+                .type_name = arguments[8],
+            }) catch |err| break :result err;
+            exportDocument(init, arguments[3], editor.document) catch |err| break :result err;
+            break :result {};
         } else if (std.mem.eql(u8, command, "effects")) {
             try stdout.writeAll(effect_names ++ "\n");
             break :result {};
@@ -544,7 +571,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 test "usage text lists every implemented subcommand" {
-    inline for (.{ "info", "export", "script", "demo" }) |command| {
+    inline for (.{ "info", "export", "script", "demo", "pdn-effect" }) |command| {
         try std.testing.expect(std.mem.indexOf(u8, usage, command) != null);
     }
 }

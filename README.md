@@ -53,12 +53,13 @@ node web/serve.mjs 8080
   host with `DOTNET_ReadyToRun=0` because Paint.NET's ReadyToRun assemblies are
   not compatible with every JIT.
 
-Neither host is a full Paint.NET compatibility layer: property/IndirectUI
-surfaces, `EffectConfigDialog`, FileType and GPU effects, plug-in dependencies,
-region rendering, cancellation and non-Windows platforms are still open, and
-the process boundary is a lifecycle boundary, not a security sandbox. See
-[`docs/decisions/proposed/architecture/2026-12-13-plugin-compatibility-boundary.md`](docs/decisions/proposed/architecture/2026-12-13-plugin-compatibility-boundary.md)
-for the compatibility gaps and next stages.
+The Zig CLI can invoke the real classic effect host with `pdn-effect`. This is
+not full Paint.NET plugin compatibility: property/IndirectUI surfaces,
+`EffectConfigDialog`, FileType and GPU effects, plug-in dependencies, selection
+and region rendering, and non-Windows platforms remain unsupported. The process
+boundary manages lifecycle and timeouts but is not a security sandbox. See
+[`docs/decisions/implemented/architecture/2026-12-13-plugin-compatibility-boundary.md`](docs/decisions/implemented/architecture/2026-12-13-plugin-compatibility-boundary.md)
+for the verified scope and remaining compatibility gaps.
 
 ## CLI
 
@@ -68,6 +69,7 @@ paint-z export <input.pzdoc|ora|png|ppm|bmp|tga> <output.pzdoc|ora|png|ppm|bmp|t
 paint-z script <commands.txt> [output.png]
 paint-z demo [output.png]
 paint-z convert <input.pzdoc|ora|png|ppm|bmp|tga> <output.pzdoc|ora|png|ppm|bmp|tga>
+paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
 paint-z effects
 ```
 
@@ -75,6 +77,15 @@ paint-z effects
 the document for single-image outputs (PNG RGBA, PPM opaque over white, BMP or
 TGA) and keeps the layer stack for `.pzdoc` and OpenRaster `.ora` outputs.
 `convert` decodes any supported input into a layered document first.
+`pdn-effect` applies a Paint.NET classic `Effect` to the active layer and saves
+the result. It commits the change as one editor history transaction and accepts
+paths with spaces through normal process argument quoting. For example, pass
+`Flip.FlipHEffect` with Paint.NET's `Effects/Flip.dll`. The host requires the
+matching .NET 11 SDK/runtime and a built `PaintZ.RealPdnHost.dll`; build it with
+`dotnet build pdn-host/PaintZ.RealPdnHost/PaintZ.RealPdnHost.csproj`. Set
+`DOTNET_ReadyToRun=0` in the CLI process environment for Paint.NET's ReadyToRun
+assemblies. The command processes the full active layer; document selections
+and effect properties are not passed to the host yet.
 
 ## Scripting
 

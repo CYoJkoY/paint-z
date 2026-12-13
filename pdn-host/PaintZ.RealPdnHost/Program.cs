@@ -60,6 +60,8 @@ try
     var render = effectType.GetMethods(BindingFlags.Instance | BindingFlags.Public).Single(method => method.Name == "Render" && method.GetParameters().Length == 6);
     var rois = new[] { new Rectangle(0, 0, request.Width, request.Height) };
     render.Invoke(effect, [null, destinationArgs, sourceArgs, rois, 0, rois.Length]);
+    if (renderArgsType.GetProperty("Surface")?.GetValue(destinationArgs) is null)
+        throw new InvalidDataException("The effect did not produce a destination surface.");
 
     var output = new byte[sourcePixels.Length];
     for (var y = 0; y < request.Height; y++)
