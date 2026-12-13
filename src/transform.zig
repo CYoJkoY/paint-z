@@ -497,6 +497,40 @@ test "three by three grid warp moves pixels when its center handle moves" {
     try std.testing.expect(changed > 0);
 }
 
+test "three by three grid warp preserves unselected pixels and handles layer offsets" {
+    var canvas = try Document.init(std.testing.allocator, 8, 8);
+    defer canvas.deinit();
+    canvas.layers.items[0].offset_x = 2;
+    canvas.layers.items[0].offset_y = 1;
+    for (0..8) |row| for (0..8) |column| try canvas.activePixels().set(@intCast(column), @intCast(row), Color.rgba(@intCast(column * 30), @intCast(row * 30), 0, 255));
+    var before = try canvas.clone();
+    defer before.deinit();
+    var selection = try @import("selection.zig").Selection.init(std.testing.allocator, 8, 8);
+    defer selection.deinit();
+    try selection.rectangle(.{ .left = 3, .top = 2, .right = 7, .bottom = 6 }, false);
+    try canvas.setSelection(selection);
+    var points = [9]Point{
+        .{ .horizontal = 2, .vertical = 1 }, .{ .horizontal = 6, .vertical = 1 }, .{ .horizontal = 10, .vertical = 1 },
+        .{ .horizontal = 2, .vertical = 5 }, .{ .horizontal = 6, .vertical = 5 }, .{ .horizontal = 10, .vertical = 5 },
+        .{ .horizontal = 2, .vertical = 9 }, .{ .horizontal = 6, .vertical = 9 }, .{ .horizontal = 10, .vertical = 9 },
+    };
+    points[4].horizontal = 7;
+    try gridWarp(&canvas, .{ .points = points, .filter = .nearest });
+    var changed_inside: usize = 0;
+    for (0..8) |row| for (0..8) |column| {
+        const previous = before.activePixels().get(@intCast(column), @intCast(row));
+        const current = canvas.activePixels().get(@intCast(column), @intCast(row));
+        const global_x: i32 = @intCast(column + 2);
+        const global_y: i32 = @intCast(row + 1);
+        if (canvas.selection.?.coverage(global_x, global_y) == 0) {
+            try std.testing.expect(current.eql(previous));
+        } else if (!current.eql(previous)) {
+            changed_inside += 1;
+        }
+    };
+    try std.testing.expect(changed_inside > 0);
+}
+
 test "bicubic stays in range and nearest preserves hard edges" {
     var source = try Surface.init(std.testing.allocator, 2, 2);
     defer source.deinit();
