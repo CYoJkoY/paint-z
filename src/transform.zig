@@ -3,6 +3,7 @@ const Surface = @import("surface.zig").Surface;
 const Document = @import("document.zig").Document;
 const Color = @import("color.zig").Color;
 const Rect = @import("tools.zig").Rect;
+const Point = @import("tools.zig").Point;
 
 pub const Filter = enum { nearest, bilinear, bicubic };
 const Edge = enum { clamp, transparent };
@@ -20,6 +21,84 @@ pub const Affine = struct {
         }
         if (@abs(self.horizontal) > 1000000 or @abs(self.vertical) > 1000000 or @abs(self.angle) > 360000 or
             @abs(self.scale_x) < 0.001 or @abs(self.scale_y) < 0.001 or @abs(self.scale_x) > 1000 or @abs(self.scale_y) > 1000) return error.InvalidTransform;
+    }
+};
+
+pub const Perspective = struct {
+    corners: [4]Point,
+    filter: Filter = .bilinear,
+
+    pub fn fromBounds(bounds: Rect) Perspective {
+        return .{ .corners = .{
+            .{ .horizontal = @floatFromInt(bounds.left), .vertical = @floatFromInt(bounds.top) },
+            .{ .horizontal = @floatFromInt(bounds.right), .vertical = @floatFromInt(bounds.top) },
+            .{ .horizontal = @floatFromInt(bounds.right), .vertical = @floatFromInt(bounds.bottom) },
+            .{ .horizontal = @floatFromInt(bounds.left), .vertical = @floatFromInt(bounds.bottom) },
+        } };
+    }
+
+    fn inverse(self: Perspective) !Mapping {
+        for (self.corners) |point| {
+            if (!std.math.isFinite(point.horizontal) or !std.math.isFinite(point.vertical) or
+                @abs(point.horizontal) > 1000000 or @abs(point.vertical) > 1000000) return error.InvalidTransform;
+        }
+        var orientation: f64 = 0;
+        for (0..4) |index| {
+            const first = self.corners[index];
+            const second = self.corners[(index + 1) % 4];
+            const third = self.corners[(index + 2) % 4];
+            const cross = (second.horizontal - first.horizontal) * (third.vertical - second.vertical) - (second.vertical - first.vertical) * (third.horizontal - second.horizontal);
+            if (@abs(cross) < 0.000001 or (index > 0 and cross * orientation <= 0)) return error.InvalidTransform;
+            orientation = cross;
+        }
+        var equations: [8][9]f64 = undefined;
+        const unit = [4][2]f64{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } };
+        for (self.corners, unit, 0..) |point, coordinate, index| {
+            const horizontal = coordinate[0];
+            const vertical = coordinate[1];
+            equations[index * 2] = .{ horizontal, vertical, 1, 0, 0, 0, -point.horizontal * horizontal, -point.horizontal * vertical, point.horizontal };
+            equations[index * 2 + 1] = .{ 0, 0, 0, horizontal, vertical, 1, -point.vertical * horizontal, -point.vertical * vertical, point.vertical };
+        }
+        for (0..8) |column| {
+            var pivot = column;
+            for (column + 1..8) |row| {
+                if (@abs(equations[row][column]) > @abs(equations[pivot][column])) pivot = row;
+            }
+            if (@abs(equations[pivot][column]) < 0.000000000001) return error.InvalidTransform;
+            std.mem.swap([9]f64, &equations[pivot], &equations[column]);
+            const divisor = equations[column][column];
+            for (column..9) |entry| equations[column][entry] /= divisor;
+            for (0..8) |row| {
+                if (row == column) continue;
+                const factor = equations[row][column];
+                for (column..9) |entry| equations[row][entry] -= factor * equations[column][entry];
+            }
+        }
+        const forward: [9]f64 = .{ equations[0][8], equations[1][8], equations[2][8], equations[3][8], equations[4][8], equations[5][8], equations[6][8], equations[7][8], 1 };
+        for (unit) |coordinate| {
+            if (forward[6] * coordinate[0] + forward[7] * coordinate[1] + 1 <= 0.000000000001) return error.InvalidTransform;
+        }
+        return .{ .matrix = .{
+            forward[4] - forward[5] * forward[7],              forward[2] * forward[7] - forward[1],              forward[1] * forward[5] - forward[2] * forward[4],
+            forward[5] * forward[6] - forward[3],              forward[0] - forward[2] * forward[6],              forward[2] * forward[3] - forward[0] * forward[5],
+            forward[3] * forward[7] - forward[4] * forward[6], forward[1] * forward[6] - forward[0] * forward[7], forward[0] * forward[4] - forward[1] * forward[3],
+        } };
+    }
+};
+
+const Mapping = struct {
+    matrix: [9]f64,
+
+    fn at(self: Mapping, horizontal: f64, vertical: f64) ?Point {
+        const matrix = self.matrix;
+        const denominator = matrix[6] * horizontal + matrix[7] * vertical + matrix[8];
+        if (@abs(denominator) < 0.000000000001) return null;
+        const result: Point = .{
+            .horizontal = (matrix[0] * horizontal + matrix[1] * vertical + matrix[2]) / denominator,
+            .vertical = (matrix[3] * horizontal + matrix[4] * vertical + matrix[5]) / denominator,
+        };
+        if (!std.math.isFinite(result.horizontal) or !std.math.isFinite(result.vertical)) return null;
+        return result;
     }
 };
 pub const Operation = union(enum) {
@@ -214,6 +293,29 @@ pub fn selected(source: *Document, operation: Affine, selection_only: bool) !voi
     const bounds = if (source.selection) |selection| selection.bounds() orelse return error.EmptySelection else Rect{ .left = 0, .top = 0, .right = @intCast(source.width), .bottom = @intCast(source.height) };
     if (!selection_only) _ = try source.editablePixels();
     if (operation.horizontal == 0 and operation.vertical == 0 and operation.scale_x == 1 and operation.scale_y == 1 and @mod(operation.angle, 360) == 0) return;
+    const width: f64 = @floatFromInt(bounds.right - bounds.left);
+    const height: f64 = @floatFromInt(bounds.bottom - bounds.top);
+    const center_x = @as(f64, @floatFromInt(bounds.left)) + width / 2 + operation.horizontal;
+    const center_y = @as(f64, @floatFromInt(bounds.top)) + height / 2 + operation.vertical;
+    const radians = @mod(operation.angle, 360) * std.math.pi / 180;
+    const cosine = @cos(radians);
+    const sine = @sin(radians);
+    try selectedMapped(source, bounds, .{ .matrix = .{
+        cosine / operation.scale_x / width, sine / operation.scale_x / width,    0.5 - (center_x * cosine + center_y * sine) / operation.scale_x / width,
+        -sine / operation.scale_y / height, cosine / operation.scale_y / height, 0.5 + (center_x * sine - center_y * cosine) / operation.scale_y / height,
+        0,                                  0,                                   1,
+    } }, operation.filter, selection_only);
+}
+
+pub fn perspective(source: *Document, operation: Perspective, selection_only: bool) !void {
+    const mapping = try operation.inverse();
+    if (selection_only and source.selection == null) return error.NoSelection;
+    const bounds = if (source.selection) |selection| selection.bounds() orelse return error.EmptySelection else Rect{ .left = 0, .top = 0, .right = @intCast(source.width), .bottom = @intCast(source.height) };
+    if (!selection_only) _ = try source.editablePixels();
+    try selectedMapped(source, bounds, mapping, operation.filter, selection_only);
+}
+
+fn selectedMapped(source: *Document, bounds: Rect, mapping: Mapping, filter: Filter, selection_only: bool) !void {
     var working = try source.clone();
     errdefer working.deinit();
     const width: u32 = @intCast(bounds.right - bounds.left);
@@ -222,16 +324,17 @@ pub fn selected(source: *Document, operation: Affine, selection_only: bool) !voi
     defer cutout.deinit();
     var mask = try Surface.init(source.allocator, width, height);
     defer mask.deinit();
+    const offset = source.offset(source.active);
     for (0..height) |row| for (0..width) |column| {
         const horizontal = bounds.left + @as(i32, @intCast(column));
         const vertical = bounds.top + @as(i32, @intCast(row));
         const coverage = if (source.selection) |selection| selection.coverage(horizontal, vertical) else 255;
         try mask.set(@intCast(column), @intCast(row), .{ .alpha = coverage });
         if (!selection_only) {
-            const original = source.activePixels().get(horizontal, vertical);
+            const original = source.activePixels().get(horizontal - offset.horizontal, vertical - offset.vertical);
             var retained = original;
             retained.alpha = @import("color.zig").scale(original.alpha, 255 - @as(u32, coverage));
-            try working.activePixels().set(horizontal, vertical, if (retained.alpha == 0) .transparent else retained);
+            try working.activePixels().set(horizontal - offset.horizontal, vertical - offset.vertical, if (retained.alpha == 0) .transparent else retained);
             var moved = original;
             moved.alpha = @import("color.zig").scale(original.alpha, coverage);
             try cutout.set(@intCast(column), @intCast(row), if (moved.alpha == 0) .transparent else moved);
@@ -239,22 +342,18 @@ pub fn selected(source: *Document, operation: Affine, selection_only: bool) !voi
     };
     var next_selection = try @import("selection.zig").Selection.init(source.allocator, source.width, source.height);
     defer next_selection.deinit();
-    const center_x = @as(f64, @floatFromInt(bounds.left)) + @as(f64, @floatFromInt(width)) / 2;
-    const center_y = @as(f64, @floatFromInt(bounds.top)) + @as(f64, @floatFromInt(height)) / 2;
-    const radians = @mod(operation.angle, 360) * std.math.pi / 180;
-    const cosine = @cos(radians);
-    const sine = @sin(radians);
     for (0..source.height) |row| for (0..source.width) |column| {
-        const delta_x = @as(f64, @floatFromInt(column)) + 0.5 - center_x - operation.horizontal;
-        const delta_y = @as(f64, @floatFromInt(row)) + 0.5 - center_y - operation.vertical;
-        const mapped_x = (delta_x * cosine + delta_y * sine) / operation.scale_x + @as(f64, @floatFromInt(width)) / 2 - 0.5;
-        const mapped_y = (-delta_x * sine + delta_y * cosine) / operation.scale_y + @as(f64, @floatFromInt(height)) / 2 - 0.5;
+        const coordinate = mapping.at(@as(f64, @floatFromInt(column)) + 0.5, @as(f64, @floatFromInt(row)) + 0.5) orelse continue;
+        const mapped_x = coordinate.horizontal * @as(f64, @floatFromInt(width)) - 0.5;
+        const mapped_y = coordinate.vertical * @as(f64, @floatFromInt(height)) - 0.5;
         const horizontal: i32 = @intCast(column);
         const vertical: i32 = @intCast(row);
-        if (source.selection != null) try next_selection.mask.set(horizontal, vertical, .{ .alpha = sample(mask, mapped_x, mapped_y, operation.filter, .transparent).alpha });
+        if (source.selection != null) try next_selection.mask.set(horizontal, vertical, .{ .alpha = sample(mask, mapped_x, mapped_y, filter, .transparent).alpha });
         if (!selection_only) {
-            const value = sample(cutout, mapped_x, mapped_y, operation.filter, .transparent);
-            if (value.alpha != 0) try working.activePixels().set(horizontal, vertical, @import("blend.zig").composite(working.activePixels().get(horizontal, vertical), value, .normal, 255));
+            const value = sample(cutout, mapped_x, mapped_y, filter, .transparent);
+            const local_x = horizontal - offset.horizontal;
+            const local_y = vertical - offset.vertical;
+            if (value.alpha != 0) try working.activePixels().set(local_x, local_y, @import("blend.zig").composite(working.activePixels().get(local_x, local_y), value, .normal, 255));
         }
     };
     if (source.selection != null) try working.setSelection(next_selection);
@@ -343,4 +442,40 @@ test "corner edge and rotation grips share affine geometry" {
     try std.testing.expectEqual(2, stretched.scale_y);
     const rotated = dragAffine(bounds, .{ .rotation = .{ .horizontal = 4, .vertical = 0 } }, 8, 4);
     try std.testing.expectApproxEqAbs(90, rotated.angle, 0.0001);
+}
+
+test "perspective maps a rectangle and rejects folded quads" {
+    var canvas = try Document.init(std.testing.allocator, 8, 8);
+    defer canvas.deinit();
+    try canvas.activePixels().set(2, 2, .white);
+    try perspective(&canvas, .{ .corners = .{
+        .{ .horizontal = 1, .vertical = 0 }, .{ .horizontal = 9, .vertical = 0 },
+        .{ .horizontal = 9, .vertical = 8 }, .{ .horizontal = 1, .vertical = 8 },
+    }, .filter = .nearest }, false);
+    try std.testing.expectEqual(@as(u8, 0), canvas.activePixels().get(2, 2).alpha);
+    try std.testing.expectEqual(@as(u8, 255), canvas.activePixels().get(3, 2).alpha);
+    try std.testing.expectError(error.InvalidTransform, perspective(&canvas, .{ .corners = .{
+        .{ .horizontal = 0, .vertical = 0 }, .{ .horizontal = 8, .vertical = 8 },
+        .{ .horizontal = 8, .vertical = 0 }, .{ .horizontal = 0, .vertical = 8 },
+    } }, false));
+}
+
+test "perspective can transform only a selected mask and validates selection" {
+    var canvas = try Document.init(std.testing.allocator, 8, 8);
+    defer canvas.deinit();
+    var selection = try @import("selection.zig").Selection.init(std.testing.allocator, 8, 8);
+    defer selection.deinit();
+    try selection.rectangle(.{ .left = 2, .top = 2, .right = 6, .bottom = 6 }, false);
+    try canvas.setSelection(selection);
+    const corners = [4]Point{
+        .{ .horizontal = 1, .vertical = 1 }, .{ .horizontal = 7, .vertical = 1 },
+        .{ .horizontal = 7, .vertical = 7 }, .{ .horizontal = 1, .vertical = 7 },
+    };
+    try perspective(&canvas, .{ .corners = corners, .filter = .nearest }, true);
+    try std.testing.expect(canvas.selection.?.bounds() != null);
+    try std.testing.expectEqual(@as(u8, 0), canvas.activePixels().get(3, 3).alpha);
+    try std.testing.expectError(error.NoSelection, blk: {
+        canvas.clearSelection();
+        break :blk perspective(&canvas, .{ .corners = corners }, true);
+    });
 }

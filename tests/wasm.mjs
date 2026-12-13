@@ -48,6 +48,13 @@ assert.equal(render()[0], 128);
 assert.equal(render()[3], 255);
 command({ op: 'effect', effect: 'curves', channel: 'red', curve: [{ input: 0, output: 0 }, { input: 128, output: 160 }, { input: 255, output: 255 }] });
 assert.equal(render()[0], 160);
+command({ op: 'perspective', filter: 'nearest', perspective_corners: [
+  { horizontal: 1, vertical: 0 }, { horizontal: 33, vertical: 0 },
+  { horizontal: 33, vertical: 24 }, { horizontal: 1, vertical: 24 },
+] });
+assert.equal(render()[3], 0, 'perspective moves pixels beyond the source edge transparently');
+assert.equal(render()[7], 255, 'Wasm perspective command applies the quadrilateral mapping');
+command({ op: 'undo' });
 command({ op: 'add_group', name: 'Group' });
 const group = state().layers.at(-1);
 assert.equal(group.group, true);

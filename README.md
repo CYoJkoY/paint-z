@@ -81,6 +81,7 @@ committed to the undo history. See `examples/poster.txt`.
 | `gradient <c0> <c1> <x0> <y0> <x1> <y1>` | Premultiplied-alpha linear gradient |
 | `resize <w> <h> [nearest\|bilinear\|bicubic]`, `crop <l> <t> <r> <b>`, `flip-h`, `flip-v`, `rotate` | Canvas transforms |
 | `move-pixels <dx> <dy> [scale-x scale-y angle filter]`, `move-selection <dx> <dy> [scale-x scale-y angle filter]` | Transform selected pixels or only the selection mask; negative scales mirror |
+| `perspective x1 y1 x2 y2 x3 y3 x4 y4 [filter]` | Apply a four-corner perspective transform to the active selection or canvas |
 | `flatten` | Merge all layers |
 | `select-rect <l> <t> <r> <b> [ellipse] [mode]`, `select-lasso <x> <y> ... [mode]`, `select-wand <x> <y> [tolerance] [global]` | Build a selection mask (`replace`, `add`, `subtract`, `intersect`, `xor`) |
 | `select-invert`, `select-clear`, `select-grow <radius>`, `select-feather <radius>` | Modify the selection |
@@ -108,7 +109,7 @@ healing brush, and smudge. A dedicated **明暗** group in the left toolbox hold
 the `变亮` and `变暗` brush tools: drag across existing pixels to lighten or
 darken them while retaining their alpha, with adjustable strength and
 shadow/midtone/highlight targeting; move-pixels,
-move-selection and hand tools; layer visibility, name, blend mode, opacity,
+move-selection, four-corner perspective and hand tools; layer visibility, name, blend mode, opacity,
 lock and grouping (nest/unnest into groups); ruler, pixel grid, zoom and pan;
 and dialogs for new/resize, text, effects (with a cancellable background
 preview, levels black/white/gamma fields and curves control points), a

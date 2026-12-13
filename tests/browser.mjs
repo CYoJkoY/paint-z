@@ -21,6 +21,16 @@ try {
   assert.equal((await state()).width, 800);
   await command({ op: 'new', width: 320, height: 240 });
   const bounds = await page.locator('#overlay').boundingBox();
+  await page.locator('[data-tool="perspective"]').click();
+  assert.equal(await page.locator('[data-tool="perspective"]').getAttribute('aria-label'), '透视变形');
+  await page.mouse.move(bounds.x + 1, bounds.y + 1);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 18, bounds.y + 12, { steps: 4 });
+  await page.mouse.up();
+  assert.equal((await state()).undo, 1, 'dragging a perspective corner commits one undoable transform');
+  await command({ op: 'undo' });
+  assert.equal((await state()).undo, 0);
+  await page.locator('[data-tool="stroke"]').click();
   await page.mouse.move(bounds.x + 30, bounds.y + 40);
   await page.mouse.down();
   await page.mouse.move(bounds.x + 120, bounds.y + 80, { steps: 10 });

@@ -53,6 +53,8 @@ pub const Operation = enum {
     paste,
     move_pixels,
     move_selection,
+    perspective,
+    perspective_selection,
     history_jump,
 };
 
@@ -111,6 +113,7 @@ pub const Command = struct {
     sample_merged: bool = false,
     strength: f64 = 0.5,
     tone_range: core.tools.DodgeBurnRange = .midtones,
+    perspective_corners: ?[4]core.tools.Point = null,
 };
 
 pub const Session = struct {
@@ -368,6 +371,10 @@ pub const Session = struct {
                 .angle = command.angle,
                 .filter = command.filter,
             }, command.op == .move_selection),
+            .perspective, .perspective_selection => try core.transform.perspective(document, .{
+                .corners = command.perspective_corners orelse return error.InvalidTransform,
+                .filter = command.filter,
+            }, command.op == .perspective_selection),
             .history_jump => unreachable,
         }
         try edit.commit();

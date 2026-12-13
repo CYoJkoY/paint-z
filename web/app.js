@@ -30,7 +30,7 @@ const tools = [
   ['stroke', '画笔', 'B', '●'], ['pencil', '铅笔', 'P', '✎'], ['erase', '橡皮', 'E', '▰'], ['picker', '取色', 'K', '◉'],
   ['flood', '油漆桶', 'F', '▾'], ['gradient', '渐变', 'G', '◧'], ['line', '直线', '', '╱'], ['rectangle', '矩形', '', '□'],
   ['ellipse', '椭圆', '', '○'], ['select_rectangle', '矩形选区', 'S', '▧'], ['select_ellipse', '椭圆选区', '', '◌'], ['select_lasso', '套索', 'L', '⌁'],
-  ['select_wand', '魔棒', 'W', '✧'], ['text', '文字', 'T', 'T'], ['clone_stamp', '仿制图章', 'C', '♟'], ['heal', '修复画笔', '', '✚'], ['smudge', '涂抹', '', '≈'], ['dodge', '变亮', 'O', '☼'], ['burn', '变暗', 'U', '☾'], ['move_pixels', '移动像素', 'M', '↔'], ['move_selection', '移动选区', 'V', '⬚'], ['hand', '抓手', 'H', '✋'],
+  ['select_wand', '魔棒', 'W', '✧'], ['text', '文字', 'T', 'T'], ['clone_stamp', '仿制图章', 'C', '♟'], ['heal', '修复画笔', '', '✚'], ['smudge', '涂抹', '', '≈'], ['dodge', '变亮', 'O', '☼'], ['burn', '变暗', 'U', '☾'], ['move_pixels', '移动像素', 'M', '↔'], ['move_selection', '移动选区', 'V', '⬚'], ['perspective', '透视变形', '', '◇'], ['hand', '抓手', 'H', '✋'],
 ];
 const blendNames = {
   normal: '正常', multiply: '正片叠底', additive: '相加', color_burn: '颜色加深', color_dodge: '颜色减淡', reflect: '反射', glow: '发光', overlay: '叠加',
@@ -276,15 +276,23 @@ function drawOverlay() {
     }
     overlayContext.setLineDash([]);
   }
-  if (['move_pixels', 'move_selection'].includes(currentTool) && state.bounds) {
+  if (['move_pixels', 'move_selection', 'perspective'].includes(currentTool)) {
     overlayContext.strokeStyle = '#d23e36';
     overlayContext.fillStyle = '#fff';
     overlayContext.lineWidth = 1.5 / zoom;
-    const { left, top, right, bottom } = state.bounds;
-    overlayContext.strokeRect(left, top, right - left, bottom - top);
-    for (const { horizontal, vertical } of selectionHandles(state.bounds)) {
+    const bounds = state.bounds || { left: 0, top: 0, right: state.width, bottom: state.height };
+    const { left, top, right, bottom } = bounds;
+    const corners = currentTool === 'perspective' ? livePerspectiveCorners(bounds) : null;
+    if (corners) {
       overlayContext.beginPath();
-      overlayContext.arc(horizontal, vertical, 4 / zoom, 0, Math.PI * 2);
+      corners.forEach(([horizontal, vertical], index) => overlayContext[index ? 'lineTo' : 'moveTo'](horizontal, vertical));
+      overlayContext.closePath();
+      overlayContext.stroke();
+    } else overlayContext.strokeRect(left, top, right - left, bottom - top);
+    const handles = corners ? corners.map(([horizontal, vertical]) => ({ horizontal, vertical })) : selectionHandles(bounds);
+    for (const { horizontal, vertical } of handles) {
+      overlayContext.beginPath();
+      overlayContext.arc(horizontal, vertical, (currentTool === 'perspective' ? 5 : 4) / zoom, 0, Math.PI * 2);
       overlayContext.fill();
       overlayContext.stroke();
     }
@@ -350,7 +358,7 @@ function selectTool(tool) {
   element('tone-range-label').hidden = !['dodge', 'burn'].includes(tool);
   element('tool-name').textContent = tools.find(([value]) => value === tool)[1];
   overlay.style.cursor = tool === 'hand' ? 'grab' : tool === 'text' ? 'text' : 'crosshair';
-  status(tool === 'clone_stamp' ? 'Alt+点击设置图章采样源' : `${element('tool-name').textContent} · 拖动画布使用工具`);
+  status(tool === 'clone_stamp' ? 'Alt+点击设置图章采样源' : tool === 'perspective' ? '拖动角点进行四点透视变形 · 释放应用' : `${element('tool-name').textContent} · 拖动画布使用工具`);
   drawOverlay();
 }
 
@@ -362,6 +370,17 @@ function selectionHandles({ left, top, right, bottom }) {
     ...[[left, centerY, 'left'], [right, centerY, 'right'], [centerX, top, 'top'], [centerX, bottom, 'bottom']].map(([horizontal, vertical, side]) => ({ horizontal, vertical, grip: { edge: { side, position: horizontal } } })),
     { horizontal: centerX, vertical: top - 24 / zoom, grip: { rotation: { horizontal: centerX, vertical: top - 24 / zoom } } },
   ];
+}
+
+function rectangleCorners({ left, top, right, bottom }) {
+  return [[left, top], [right, top], [right, bottom], [left, bottom]];
+}
+
+function livePerspectiveCorners(bounds) {
+  const corners = (gesture?.perspectiveCorners || rectangleCorners(bounds)).map((corner) => [...corner]);
+  const end = gesture?.points.at(-1);
+  if (gesture?.perspectiveHandle != null && end) corners[gesture.perspectiveHandle] = [end.horizontal, end.vertical];
+  return corners;
 }
 
 function point(event) {
@@ -385,6 +404,10 @@ function gestureCommand() {
     if (transformCorner && gesture.bounds) {
       Object.assign(operation, { grip: transformCorner, drag: end });
     }
+  }
+  else if (gesture.tool === 'perspective') {
+    operation.perspective_corners = livePerspectiveCorners(gesture.bounds || { left: 0, top: 0, right: state.width, bottom: state.height })
+      .map(([horizontal, vertical]) => ({ horizontal, vertical }));
   }
   else if (gesture.tool === 'clone_stamp') Object.assign(operation, cloneOffset);
   else if (gesture.tool === 'heal') Object.assign(operation, { horizontal: Math.round(cloneSource.horizontal - start.horizontal), vertical: Math.round(cloneSource.vertical - start.vertical) });
@@ -410,6 +433,14 @@ overlay.addEventListener('pointerdown', (event) => {
     const reach = 6 / zoom;
     transformCorner = selectionHandles(state.bounds).find(({ horizontal, vertical }) => Math.abs(start.horizontal - horizontal) <= reach && Math.abs(start.vertical - vertical) <= reach)?.grip || null;
   } else transformCorner = null;
+  let perspectiveHandle = null;
+  const transformBounds = state.bounds || { left: 0, top: 0, right: state.width, bottom: state.height };
+  if (currentTool === 'perspective') {
+    const reach = 7 / zoom;
+    perspectiveHandle = rectangleCorners(transformBounds).findIndex(([horizontal, vertical]) => Math.abs(start.horizontal - horizontal) <= reach && Math.abs(start.vertical - vertical) <= reach);
+    if (perspectiveHandle < 0) perspectiveHandle = null;
+    if (perspectiveHandle == null) { status('拖动透视框的角点进行变形'); return; }
+  }
   if (spaceDown || currentTool === 'hand') {
     overlay.setPointerCapture(event.pointerId);
     gesture = { pan: true, pointer: event.pointerId, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
@@ -438,7 +469,7 @@ overlay.addEventListener('pointerdown', (event) => {
   }
   overlay.setPointerCapture(event.pointerId);
   start.pressure = event.pointerType === 'pen' ? event.pressure : 1;
-  gesture = { pointer: event.pointerId, tool: currentTool, points: [start], settings: brushSettings(), bounds: state.bounds, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey ? 'subtract' : event.shiftKey ? 'add' : element('combine').value };
+  gesture = { pointer: event.pointerId, tool: currentTool, points: [start], settings: brushSettings(), bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey ? 'subtract' : event.shiftKey ? 'add' : element('combine').value };
   queuePreview();
 });
 

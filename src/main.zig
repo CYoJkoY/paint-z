@@ -41,6 +41,7 @@ const usage =
     \\  undo | redo | history <position>
     \\  move-pixels <dx> <dy> [scale-x scale-y angle filter]
     \\  move-selection <dx> <dy> [scale-x scale-y angle filter]
+    \\  perspective <x1> <y1> <x2> <y2> <x3> <y3> <x4> <y4> [filter]
     \\  flatten
     \\  select-rect <l> <t> <r> <b> [ellipse] [replace|add|subtract|intersect|xor]
     \\  select-lasso <x1> <y1> <x2> <y2> ... [replace|add|subtract|intersect|xor]
@@ -331,6 +332,18 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
             .angle = if (count >= 5) try parseFloat(arguments[5]) else 0,
             .filter = if (count >= 6) std.meta.stringToEnum(paintz.transform.Filter, arguments[6]) orelse return error.InvalidFilter else .bilinear,
         }, std.mem.eql(u8, command, "move-selection"));
+    } else if (std.mem.eql(u8, command, "perspective")) {
+        if (count != 9 and count != 10) return error.MissingArgument;
+        const corners: [4]paintz.tools.Point = .{
+            .{ .horizontal = try parseFloat(arguments[1]), .vertical = try parseFloat(arguments[2]) },
+            .{ .horizontal = try parseFloat(arguments[3]), .vertical = try parseFloat(arguments[4]) },
+            .{ .horizontal = try parseFloat(arguments[5]), .vertical = try parseFloat(arguments[6]) },
+            .{ .horizontal = try parseFloat(arguments[7]), .vertical = try parseFloat(arguments[8]) },
+        };
+        try paintz.transform.perspective(document, .{
+            .corners = corners,
+            .filter = if (count == 10) std.meta.stringToEnum(paintz.transform.Filter, arguments[9]) orelse return error.InvalidFilter else .bilinear,
+        }, false);
     } else if (std.mem.eql(u8, command, "flatten")) {
         try document.flatten();
     } else if (std.mem.eql(u8, command, "select-rect")) {
