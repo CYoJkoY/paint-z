@@ -38,17 +38,18 @@ node web/serve.mjs 8080
 ## CLI
 
 ```
-paint-z info <file.pzdoc>
-paint-z export <file.pzdoc> <output.png|ppm|bmp|tga>
+paint-z info <file.pzdoc|ora|png|ppm|bmp|tga>
+paint-z export <input.pzdoc|ora|png|ppm|bmp|tga> <output.pzdoc|ora|png|ppm|bmp|tga>
 paint-z script <commands.txt> [output.png]
 paint-z demo [output.png]
-paint-z convert <input.png|ppm|bmp|tga> <output.png|ppm|bmp|tga>
+paint-z convert <input.pzdoc|ora|png|ppm|bmp|tga> <output.pzdoc|ora|png|ppm|bmp|tga>
 paint-z effects
 ```
 
 `info` prints document size, layer stack and blend settings. `export` flattens
-the document and writes a PNG (RGBA), PPM (opaque, composited over white), BMP
-or TGA.
+the document for single-image outputs (PNG RGBA, PPM opaque over white, BMP or
+TGA) and keeps the layer stack for `.pzdoc` and OpenRaster `.ora` outputs.
+`convert` decodes any supported input into a layered document first.
 
 ## Scripting
 
@@ -59,7 +60,7 @@ committed to the undo history. See `examples/poster.txt`.
 | Command | Description |
 | --- | --- |
 | `new <w> <h>` | Replace the document with a blank one |
-| `open <file.pzdoc>` / `save <file.pzdoc>` | Load / store a project |
+| `open <file.pzdoc\|ora\|png\|ppm\|bmp\|tga>` / `save <file.pzdoc\|ora>` | Load any supported file / store a project or OpenRaster document |
 | `add-layer <name>`, `duplicate-layer <i>`, `remove-layer <i>`, `move-layer <from> <to>`, `select-layer <i>` | Layer stack editing |
 | `rename-layer <i> <name>`, `layer-opacity <i> <0-255>`, `layer-blend <i> <mode>`, `layer-visible <i> <true\|false>` | Layer properties |
 | `fill <color>` | Fill the active layer |
@@ -96,8 +97,8 @@ selection, text, clone stamp, move-pixels and hand tools; layer visibility,
 name, blend mode, opacity and lock; ruler, pixel grid, zoom and pan; and
 dialogs for new/resize, text, effects (with live preview and levels
 black/white/gamma fields), an RGB/luminance histogram of the composite, export and
-shortcuts. It accepts drag-and-drop files and averages pen pressure over a
-stroke.
+shortcuts. It accepts drag-and-drop files (including `.ora`) and averages pen
+pressure over a stroke.
 
 ## Architecture
 
@@ -120,6 +121,9 @@ See `docs/ARCHITECTURE.md`. In short:
 - `src/transform.zig` - resize (nearest/bilinear/bicubic), crop, flip, rotate, affine selection transforms.
 - `src/codec.zig` - hand-written PNG encoder/decoder and BMP/TGA/PPM codecs.
 - `src/project.zig` - `PZDOC001`-`PZDOC003` project format with CRC32 integrity check.
+- `src/openraster.zig` - OpenRaster `.ora` layer import/export on a strict ZIP
+  reader (`src/ora_zip.zig`) and a small XML parser (`src/ora_xml.zig`).
+- `src/formats.zig` - sniffs and dispatches project, OpenRaster and image files.
 - `src/frontend.zig` - the shared JSON command layer used by the CLI and Wasm.
 - `src/web.zig` - the Wasm C ABI consumed by the browser UI.
 
@@ -131,12 +135,32 @@ by a little-endian CRC32 of everything before it. `PZDOC002` adds the
 selection mask; `PZDOC003` adds layer lock flags and editable text records.
 Files are capped at 256 MiB and documents at 256 layers / 64 million pixels.
 
+## OpenRaster
+
+`.ora` is the interchange format for layered documents (GIMP, Krita,
+MyPaint and others). Export writes the required `mimetype` entry first and
+uncompressed, a `stack.xml`, one PNG per layer under `data/`, plus
+`mergedimage.png` and `Thumbnails/thumbnail.png`. Layer names, visibility,
+opacity and the OpenRaster-compatible blend modes are preserved. Text layers
+are written as their rendered pixels, so they reopen as ordinary layers;
+selections and lock flags are not part of OpenRaster. A layer using a blend
+mode OpenRaster cannot express (`additive`, `reflect`, ...) makes the export
+fail with `UnsupportedOraBlendMode` instead of silently changing the image.
+
+Import accepts stored and deflated entries, with or without data descriptors,
+flat layer stacks with signed in-canvas offsets (offsets outside the canvas
+are clipped). Nested groups, non-PNG layers and unknown composite modes are
+rejected with an error, and a failed import leaves the open document
+unchanged. Entry names must be relative UTF-8 paths, the declared sizes are
+capped, and every entry is CRC-checked before use.
+
 ## Tests
 
 `zig build test` runs the library suite (sparse tiles, blend reference values,
 layer compositing, transaction rollback and branching, tools, selections, text,
 effects, transforms, PNG/BMP/TGA/PPM round trips, project corruption handling,
-plus `checkAllAllocationFailures` for the history and project codecs), the CLI
+OpenRaster round trips/corruption/offset clipping, plus
+`checkAllAllocationFailures` for the history, project and OpenRaster codecs), the CLI
 helpers and the JSON front-end command layer.
 
 The browser stack has two additional Node checks (they need Node and a
@@ -146,6 +170,8 @@ Playwright-compatible browser):
 zig build web
 node tests/wasm.mjs      # WebAssembly ABI and codecs, no browser needed
 node tests/browser.mjs   # full UI flow via Playwright
+python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
+                         # independent Python ZIP/XML/PNG interoperability check
 ```
 
 `tests/browser.mjs` honours `PAINTZ_PLAYWRIGHT` (module path) and

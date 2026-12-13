@@ -505,10 +505,10 @@ async function exportImage() {
       if (!blob || blob.type !== `image/${format}`) throw new Error('当前浏览器不支持此编码格式');
       download(await blob.arrayBuffer(), `${name}.${format === 'jpeg' ? 'jpg' : format}`, blob.type);
     } else {
-      check(wasm.pz_encode({ png: 1, bmp: 2, tga: 3, ppm: 4 }[format]));
-      download(resultBytes(), `${name}.${format}`);
+      check(wasm.pz_encode({ png: 1, bmp: 2, tga: 3, ppm: 4, ora: 5 }[format]));
+      download(resultBytes(), `${name}.${format}`, format === 'ora' ? 'image/openraster' : 'application/octet-stream');
     }
-    status(`已导出 ${format.toUpperCase()} 合成图像`);
+    status(format === 'ora' ? '已导出 OpenRaster 图层；文字转为像素，选区与锁定状态不保留' : `已导出 ${format.toUpperCase()} 合成图像`);
   } catch (error) { status(error.message, true); }
 }
 
@@ -518,10 +518,10 @@ async function openFile(file) {
     if (!importAsLayer && dirty && !confirm('当前修改尚未保存，仍要打开新文件吗？')) return;
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (file.size > 256 * 1024 * 1024) throw new Error('文件超过 256 MB 限制');
-    const native = /\.(pzdoc|png|bmp|tga|ppm)$/i.test(file.name);
+    const native = /\.(pzdoc|ora|png|bmp|tga|ppm)$/i.test(file.name);
     if (native && !importAsLayer) {
       try { withInput(bytes, (pointer, length) => check(wasm.pz_open(pointer, length))); }
-      catch (error) { if (/\.pzdoc$/i.test(file.name) || /\.(tga|ppm)$/i.test(file.name)) throw error; await browserImport(file); }
+      catch (error) { if (/\.(pzdoc|ora|tga|ppm)$/i.test(file.name)) throw error; await browserImport(file); }
     } else await browserImport(file);
     if (!importAsLayer) { documentName = file.name.replace(/\.[^.]+$/, ''); dirty = false; }
     else dirty = true;
@@ -530,7 +530,7 @@ async function openFile(file) {
 }
 
 async function browserImport(file) {
-  if (/\.(tga|ppm|pzdoc)$/i.test(file.name)) throw new Error('导入图层暂不支持此格式；请使用 CLI 转换为 PNG');
+  if (/\.(tga|ppm|pzdoc|ora)$/i.test(file.name)) throw new Error('导入图层暂不支持此格式；请打开文件或使用 CLI 转换为 PNG');
   const bitmap = await createImageBitmap(file);
   try {
     if (bitmap.width > 32768 || bitmap.height > 32768 || bitmap.width * bitmap.height > 64 * 1024 * 1024) throw new Error('图像尺寸过大');

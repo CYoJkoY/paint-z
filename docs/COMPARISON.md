@@ -41,7 +41,7 @@ Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不�
 | 绘制 | 软笔刷/铅笔/橡皮/形状/渐变/桶/图章；平均笔压 | 不具备逐采样笔压、曲线工具、高级笔刷、图章跨层采样或修复工具 | P1 |
 | 色彩/效果 | 19 效果（含色阶）、选区混合、最多 64 阶段 pipeline、Wasm 实时预览、alpha 加权 RGB/亮度直方图 | 缺曲线控制点、每通道直方图视图；paint.rs 的修复、液化等明显更丰富 | P1 |
 | 文字 | 原文与渲染像素保存，可继续编辑；CLI 内置 ASCII 位图字体 | 浏览器用系统 sans-serif；缺字体/样式/对齐持久化，原生中文渲染不成立 | P1 |
-| 文件 | Zig PNG/BMP/TGA/PPM；CRC 工程 PZDOC003 | JPEG/WebP 等依赖浏览器；不兼容 PDN/OpenRaster，PNG 写出未压缩 deflate；不可称专业互操作 | P1 |
+| 文件 | Zig PNG/BMP/TGA/PPM；CRC 工程 PZDOC003；OpenRaster `.ora` 图层导入/导出（严格 ZIP/XML 校验、原子失败） | JPEG/WebP 等依赖浏览器；不支持 PDN/PSD；`.ora` 不保留文字可编辑性、选区、锁定与 OpenRaster 之外的混合模式；PNG 写出未压缩 deflate | P1 |
 | 性能 | 稀疏存储及 COW 快照 | composite/preview/多数算法仍扫描全画布；主线程 Wasm；无局部重绘、任务取消、GPU 或已证实大图性能 | P1 |
 | 交互/交付 | 暗色 Web 单文档、标尺/网格/缩放、CLI | 无原生 GUI、安装包、插件、离线/自动恢复、偏好持久化；paintdotjs 是有价值的 Web 工作流参照 | P2 |
 
@@ -72,5 +72,9 @@ Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不�
 历史跳转及分支丢弃；Wasm 预览隔离和真实浏览器操作。
 
 完成后仍不能宣称与 paint.rs 等价。下一阶段推荐：色阶/曲线与直方图 →
-OpenRaster/JPEG 互操作 → 局部重绘与后台可取消预览 → 字体元数据/桌面包装。
+局部重绘与后台可取消预览 → 字体元数据/桌面包装。
 透视、修复工具和内容感知操作应另设画质样本、算法基准和性能门槛。
+
+OpenRaster 互操作已在本轮补齐（见
+`docs/decisions/implemented/feature/2026-12-13-openraster.md`）；PNG 写出仍使用
+stored deflate，JPEG/WebP 仍由浏览器编码。

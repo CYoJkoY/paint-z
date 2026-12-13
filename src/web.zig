@@ -89,6 +89,8 @@ export fn pz_encode(format: u32) u32 {
     const active = current() catch |err| return failure(err);
     if (format == 0) {
         replaceOutput(core.project.encode(allocator, active.editor.document) catch |err| return failure(err));
+    } else if (format == 5) {
+        replaceOutput(core.openraster.encode(allocator, active.editor.document) catch |err| return failure(err));
     } else {
         const selected: core.codec.Format = switch (format) {
             1 => .png,

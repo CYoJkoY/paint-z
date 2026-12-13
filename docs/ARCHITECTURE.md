@@ -128,6 +128,18 @@ strict CRC, trailing-data and truncation checks), plus BMP (24/32-bit,
 codecs. `src/project.zig` defines the native `PZDOC001`-`PZDOC003` formats with
 a CRC32 trailer and length validation on decode.
 
+`src/openraster.zig` adds OpenRaster (`.ora`) layered interchange.
+`src/ora_zip.zig` is a strict ZIP reader (stored/deflate, data descriptors,
+central-directory cross-checks, CRC32) and a stored-entry writer;
+`src/ora_xml.zig` escapes text and parses the limited, entity-decoding XML
+subset needed for `stack.xml` without accepting DTDs. Export reverses the
+layer list (OpenRaster stacks are top-first) and writes `mimetype` first,
+per-layer PNGs, a merged image and a thumbnail. Import maps signed layer
+offsets onto the canvas with clipping, accepts only flat stacks, and builds a
+new document before replacing anything, so corrupt input is atomic.
+`src/formats.zig` sniffs `PZDOC`, `PK` and image signatures so the CLI, the
+JSON front end and the browser share one dispatch.
+
 ## Front ends
 
 - `src/main.zig` is the scriptable CLI: `info`, `export`, `convert`, `demo`,

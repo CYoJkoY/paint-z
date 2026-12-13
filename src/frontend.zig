@@ -114,14 +114,7 @@ pub const Session = struct {
 
     pub fn open(self: *Session, bytes: []const u8) !void {
         const allocator = self.editor.document.allocator;
-        var replacement = if (std.mem.startsWith(u8, bytes, "PZDOC")) try core.project.decode(allocator, bytes) else replacement: {
-            var pixels = try core.codec.decode(allocator, bytes);
-            errdefer pixels.deinit();
-            var document = try core.Document.init(allocator, pixels.width, pixels.height);
-            document.activePixels().deinit();
-            document.layers.items[0].pixels = pixels;
-            break :replacement document;
-        };
+        var replacement = try core.formats.decode(allocator, bytes);
         errdefer replacement.deinit();
         self.editor.deinit();
         self.editor = .{ .document = replacement };

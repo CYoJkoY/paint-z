@@ -7,17 +7,17 @@ const usage =
     \\paint-z - a layered raster editor
     \\
     \\Usage:
-    \\  paint-z info <file.pzdoc>
-    \\  paint-z export <file.pzdoc> <output.png|ppm|bmp|tga>
+    \\  paint-z info <file.pzdoc|ora|png|ppm|bmp|tga>
+    \\  paint-z export <input.pzdoc|ora|png|ppm|bmp|tga> <output.pzdoc|ora|png|ppm|bmp|tga>
     \\  paint-z script <commands.txt> [output.png]
     \\  paint-z demo [output.png]
-    \\  paint-z convert <input.png|ppm|bmp|tga> <output.png|ppm|bmp|tga>
+    \\  paint-z convert <input.pzdoc|ora|png|ppm|bmp|tga> <output.pzdoc|ora|png|ppm|bmp|tga>
     \\  paint-z effects
     \\
     \\Script commands (one per line, a line starting with '#' is a comment):
     \\  new <width> <height>
-    \\  open <file.pzdoc>
-    \\  save <file.pzdoc>
+    \\  open <file.pzdoc|ora|png|ppm|bmp|tga>
+    \\  save <file.pzdoc|ora>
     \\  add-layer <name>
     \\  duplicate-layer <index>
     \\  remove-layer <index>
@@ -70,23 +70,15 @@ fn writeFile(init: std.process.Init, path: []const u8, bytes: []const u8) !void 
     try Io.Dir.cwd().writeFile(init.io, .{ .sub_path = path, .data = bytes });
 }
 
-fn exportSurface(init: std.process.Init, output: []const u8, surface: *const paintz.Surface) !void {
-    const format = paintz.codec.Format.fromPath(output) orelse return error.UnsupportedOutput;
-    const bytes = try paintz.codec.encode(init.gpa, surface.*, format);
+fn exportDocument(init: std.process.Init, output: []const u8, document: paintz.Document) !void {
+    const bytes = try paintz.formats.encode(init.gpa, document, output);
     defer init.gpa.free(bytes);
     return writeFile(init, output, bytes);
 }
 
-fn exportDocument(init: std.process.Init, output: []const u8, document: paintz.Document) !void {
-    var flattened = try document.composite();
-    defer flattened.deinit();
-    try exportSurface(init, output, &flattened);
-}
-
 fn saveProject(init: std.process.Init, path: []const u8, document: paintz.Document) !void {
-    const bytes = try paintz.project.encode(init.gpa, document);
-    defer init.gpa.free(bytes);
-    try writeFile(init, path, bytes);
+    if (!paintz.openraster.isPath(path) and !std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".pzdoc")) return error.UnsupportedOutput;
+    try exportDocument(init, path, document);
 }
 
 fn parseColor(text: []const u8) !Color {
@@ -393,7 +385,7 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
 fn openProject(init: std.process.Init, path: []const u8) !paintz.Document {
     const bytes = try readFile(init, path, paintz.project.max_file_size);
     defer init.gpa.free(bytes);
-    return paintz.project.decode(init.gpa, bytes);
+    return paintz.formats.decode(init.gpa, bytes);
 }
 
 fn editorFromProject(init: std.process.Init, path: []const u8) !paintz.Editor {
@@ -473,11 +465,9 @@ pub fn main(init: std.process.Init) !void {
             break :result {};
         } else if (std.mem.eql(u8, command, "convert")) {
             if (arguments.len != 4) break :result error.InvalidArguments;
-            const input = readFile(init, arguments[2], 300 * 1024 * 1024) catch |err| break :result err;
-            defer init.gpa.free(input);
-            var image = paintz.codec.decode(init.gpa, input) catch |err| break :result err;
-            defer image.deinit();
-            exportSurface(init, arguments[3], &image) catch |err| break :result err;
+            var document = openProject(init, arguments[2]) catch |err| break :result err;
+            defer document.deinit();
+            exportDocument(init, arguments[3], document) catch |err| break :result err;
             break :result {};
         } else if (std.mem.eql(u8, command, "effects")) {
             try stdout.writeAll(effect_names ++ "\n");

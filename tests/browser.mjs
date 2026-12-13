@@ -70,6 +70,28 @@ try {
   await page.locator('#file-input').setInputFiles({ name: 'roundtrip.pzdoc', mimeType: 'application/octet-stream', buffer: project });
   await page.waitForFunction(() => window.paintZ.getState().undo === 0);
   assert.equal((await state()).layers[2].text.content, '中文文字 — 第二次编辑');
+  await page.locator('#export').click();
+  await page.locator('#export-format').selectOption('ora');
+  await page.locator('#export-name').fill('layer-exchange');
+  const oraDownloadEvent = page.waitForEvent('download');
+  await page.locator('#export-dialog button[value="ok"]').click();
+  const oraDownload = await oraDownloadEvent;
+  assert.equal(oraDownload.suggestedFilename(), 'layer-exchange.ora');
+  const oraChunks = [];
+  for await (const chunk of await oraDownload.createReadStream()) oraChunks.push(chunk);
+  const ora = Buffer.concat(oraChunks);
+  const beforeOraPixels = await page.evaluate(() => [...document.getElementById('canvas').getContext('2d').getImageData(0, 0, 320, 240).data]);
+  await page.locator('#file-input').setInputFiles({ name: 'layer-exchange.ora', mimeType: 'image/openraster', buffer: ora });
+  await page.waitForFunction(() => window.paintZ.getState().layers[2].text === null);
+  assert.equal((await state()).layers.length, 3);
+  assert.equal((await state()).layers[1].name, '剪贴图层');
+  assert.equal((await state()).layers[1].mode, 'soft_light');
+  assert.deepEqual(await page.evaluate(() => [...document.getElementById('canvas').getContext('2d').getImageData(0, 0, 320, 240).data]), beforeOraPixels);
+  await page.locator('#file-input').setInputFiles({ name: 'broken.ora', mimeType: 'image/openraster', buffer: ora.subarray(0, ora.length - 1) });
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('InvalidOraZip'));
+  assert.equal((await state()).layers.length, 3);
+  await page.locator('#file-input').setInputFiles({ name: 'roundtrip.pzdoc', mimeType: 'application/octet-stream', buffer: project });
+  await page.waitForFunction(() => window.paintZ.getState().layers[2].text !== null);
   await command({ op: 'rasterize' });
   const undo = (await state()).undo;
   await page.locator('#effects').click();
@@ -103,7 +125,7 @@ try {
   await page.locator('#help-dialog button').click();
   if (process.env.PAINTZ_SCREENSHOT) await page.screenshot({ path: process.env.PAINTZ_SCREENSHOT });
   assert.deepEqual(errors, []);
-  console.log('PASS: browser brush, selection, clipboard, layers, Chinese editable text, save/open, histogram, levels preview/cancel, effect apply, crop, zoom and dialogs');
+  console.log('PASS: browser OpenRaster export/import/rendering/error rollback, brush, selection, clipboard, layers, Chinese text, project, histogram, levels preview/cancel, effects, crop and zoom');
 } finally {
   if (browser) await browser.close();
   server.kill();
