@@ -270,6 +270,15 @@ freed before the error propagates. `src/pdn_42_fixture.pdn`, an 800×600
 Paint.NET 4.21 sample, is embedded in the unit tests and its flat composite was
 verified pixel-for-pixel against pypdn.
 
+The same file exports Paint.NET 4 documents. It writes the `PDN3` header with
+the versioned XML metadata, a minimal NRBF stream (`SerializedStreamHeader`,
+`BinaryLibrary`, a layer `ArrayList` and a `Layer` class per layer with
+`properties` holding name, visibility, opacity, blend mode and offset), then
+one uncompressed `MemoryBlock` per layer in 1 MiB big-endian chunks. Blend
+modes map to Paint.NET's numeric encoding; layer offsets are baked into a
+full-document BGRA surface so the file opens in place. Groups and blend modes
+outside the Paint.NET 4 set are rejected rather than flattened.
+
 ## Front ends
 
 - `src/main.zig` is the scriptable CLI: `info`, `export`, `convert`, `demo`,

@@ -8,6 +8,7 @@ pub const max_file_size = 256 * 1024 * 1024;
 const max_objects = 1_000_000;
 const max_records = 4_000_000;
 const max_string = 1024 * 1024;
+const pdn_chunk_size: u32 = 1024 * 1024;
 
 const Value = union(enum) {
     null,
@@ -493,6 +494,298 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
         error.WriteFailed => error.OutOfMemory,
         else => err,
     };
+}
+
+const Writer = struct {
+    allocator: Allocator,
+    bytes: std.ArrayList(u8) = .empty,
+    next_id: i32 = 2,
+
+    fn deinit(self: *Writer) void {
+        self.bytes.deinit(self.allocator);
+    }
+
+    fn raw(self: *Writer, value: []const u8) !void {
+        try self.bytes.appendSlice(self.allocator, value);
+    }
+
+    fn byte(self: *Writer, value: u8) !void {
+        try self.bytes.append(self.allocator, value);
+    }
+
+    fn integer(self: *Writer, comptime T: type, value: T, endian: std.builtin.Endian) !void {
+        var encoded: [@sizeOf(T)]u8 = undefined;
+        std.mem.writeInt(T, &encoded, value, endian);
+        try self.raw(&encoded);
+    }
+
+    fn sevenBit(self: *Writer, initial: usize) !void {
+        var value = initial;
+        while (value >= 0x80) {
+            try self.byte(@as(u8, @truncate(value)) | 0x80);
+            value >>= 7;
+        }
+        try self.byte(@intCast(value));
+    }
+
+    fn stringBytes(self: *Writer, value: []const u8) !void {
+        if (value.len > max_string or !std.unicode.utf8ValidateSlice(value)) return error.InvalidPdnString;
+        try self.sevenBit(value.len);
+        try self.raw(value);
+    }
+
+    fn string(self: *Writer, value: []const u8) !void {
+        try self.byte(6);
+        const id = self.takeId();
+        try self.integer(i32, id, .little);
+        try self.stringBytes(value);
+    }
+
+    fn primitive(self: *Writer, kind: u8, value: anytype) !void {
+        try self.byte(8);
+        try self.byte(kind);
+        try self.integer(@TypeOf(value), value, .little);
+    }
+
+    fn boolean(self: *Writer, value: bool) !void {
+        try self.byte(8);
+        try self.byte(1);
+        try self.byte(@intFromBool(value));
+    }
+
+    fn reference(self: *Writer, id: i32) !void {
+        try self.byte(9);
+        try self.integer(i32, id, .little);
+    }
+
+    fn takeId(self: *Writer) i32 {
+        const result = self.next_id;
+        self.next_id += 1;
+        return result;
+    }
+
+    fn class(self: *Writer, id: i32, name: []const u8, library: i32, members: []const []const u8) !void {
+        try self.byte(3);
+        try self.integer(i32, id, .little);
+        try self.stringBytes(name);
+        try self.integer(i32, @intCast(members.len), .little);
+        for (members) |member| try self.stringBytes(member);
+        try self.integer(i32, library, .little);
+    }
+
+    fn objectArray(self: *Writer, id: i32, count: usize) !void {
+        try self.byte(16);
+        try self.integer(i32, id, .little);
+        try self.integer(i32, @intCast(count), .little);
+    }
+};
+
+fn pdnBlendMode(mode: blend.Mode) !i32 {
+    return switch (mode) {
+        .normal => 0,
+        .multiply => 1,
+        .additive => 2,
+        .color_burn => 3,
+        .color_dodge => 4,
+        .reflect => 5,
+        .glow => 6,
+        .overlay => 7,
+        .difference => 8,
+        .negation => 9,
+        .lighten => 10,
+        .darken => 11,
+        .screen => 12,
+        .xor => 13,
+        else => error.UnsupportedPdnBlendMode,
+    };
+}
+
+fn blendClassName(code: i32) []const u8 {
+    return switch (code) {
+        0 => "PaintDotNet.UserBlendOps+NormalBlendOp",
+        1 => "PaintDotNet.UserBlendOps+MultiplyBlendOp",
+        2 => "PaintDotNet.UserBlendOps+AdditiveBlendOp",
+        3 => "PaintDotNet.UserBlendOps+ColorBurnBlendOp",
+        4 => "PaintDotNet.UserBlendOps+ColorDodgeBlendOp",
+        5 => "PaintDotNet.UserBlendOps+ReflectBlendOp",
+        6 => "PaintDotNet.UserBlendOps+GlowBlendOp",
+        7 => "PaintDotNet.UserBlendOps+OverlayBlendOp",
+        8 => "PaintDotNet.UserBlendOps+DifferenceBlendOp",
+        9 => "PaintDotNet.UserBlendOps+NegationBlendOp",
+        10 => "PaintDotNet.UserBlendOps+LightenBlendOp",
+        11 => "PaintDotNet.UserBlendOps+DarkenBlendOp",
+        12 => "PaintDotNet.UserBlendOps+ScreenBlendOp",
+        13 => "PaintDotNet.UserBlendOps+XorBlendOp",
+        else => unreachable,
+    };
+}
+
+fn writePdnLayer(writer: *Writer, layer: anytype, width: u32, height: u32, id: i32, pixel_data: *std.ArrayList(u8)) !void {
+    const code = try pdnBlendMode(layer.mode);
+    const bitmap_properties = writer.takeId();
+    const surface_id = writer.takeId();
+    const memory_id = writer.takeId();
+    const layer_properties = writer.takeId();
+    try writer.class(id, "PaintDotNet.BitmapLayer", 2, &.{ "properties", "surface", "Layer+isDisposed", "Layer+width", "Layer+height", "Layer+properties" });
+    try writer.class(bitmap_properties, "PaintDotNet.BitmapLayer+BitmapLayerProperties", 2, &.{"blendOp"});
+    const blend_id = writer.takeId();
+    try writer.class(blend_id, blendClassName(code), 2, &.{});
+    try writer.class(surface_id, "PaintDotNet.Surface", 34, &.{ "width", "height", "stride", "scan0" });
+    try writer.primitive(8, @as(i32, @intCast(width)));
+    try writer.primitive(8, @as(i32, @intCast(height)));
+    const stride = std.math.mul(u32, width, 4) catch return error.PdnTooLarge;
+    try writer.primitive(8, @as(i32, @intCast(stride)));
+    try writer.class(memory_id, "PaintDotNet.MemoryBlock", 34, &.{ "length64", "hasParent", "deferred" });
+    const length = std.math.mul(usize, @as(usize, stride), height) catch return error.PdnTooLarge;
+    if (length > max_file_size) return error.PdnTooLarge;
+    try writer.primitive(9, @as(i64, @intCast(length)));
+    try writer.boolean(false);
+    try writer.boolean(true);
+    try writer.boolean(false);
+    try writer.primitive(8, @as(i32, @intCast(width)));
+    try writer.primitive(8, @as(i32, @intCast(height)));
+    try writer.class(layer_properties, "PaintDotNet.Layer+LayerProperties", 2, &.{ "name", "userMetadataItems", "visible", "isBackground", "opacity", "blendMode" });
+    try writer.string(layer.name);
+    const metadata_id = writer.takeId();
+    try writer.objectArray(metadata_id, 0);
+    try writer.boolean(layer.visible);
+    try writer.boolean(false);
+    try writer.primitive(2, layer.opacity);
+    const mode_id = writer.takeId();
+    try writer.class(mode_id, "PaintDotNet.LayerBlendMode", 2, &.{"value__"});
+    try writer.primitive(8, code);
+
+    for (0..height) |row| for (0..width) |column| {
+        const source_x: i64 = @as(i64, @intCast(column)) - layer.offset_x;
+        const source_y: i64 = @as(i64, @intCast(row)) - layer.offset_y;
+        const color = if (source_x < 0 or source_y < 0 or source_x >= layer.pixels.width or source_y >= layer.pixels.height)
+            @import("color.zig").Color.transparent
+        else
+            layer.pixels.get(@intCast(source_x), @intCast(source_y));
+        try pixel_data.appendSlice(writer.allocator, &.{ color.blue, color.green, color.red, color.alpha });
+    };
+}
+
+fn encodeInternal(allocator: Allocator, document: Document) ![]u8 {
+    if (document.width == 0 or document.height == 0 or document.layers.items.len == 0 or document.layers.items.len > 256) return error.InvalidPdnDocument;
+    const total_pixels = @as(u64, document.width) * document.height * @as(u64, @intCast(document.layers.items.len));
+    if (total_pixels > @import("surface.zig").max_pixels) return error.PdnTooLarge;
+    for (document.layers.items) |layer| {
+        if (layer.group or layer.parent != null) return error.UnsupportedPdnGroups;
+        _ = try pdnBlendMode(layer.mode);
+    }
+
+    var writer = Writer{ .allocator = allocator };
+    defer writer.deinit();
+    var pixel_data: std.ArrayList(u8) = .empty;
+    defer pixel_data.deinit(allocator);
+    const header = try std.fmt.allocPrint(allocator, "<pdnImage width=\"{d}\" height=\"{d}\" layers=\"{d}\" savedWithVersion=\"4.21.6589.7045\"></pdnImage>", .{ document.width, document.height, document.layers.items.len });
+    defer allocator.free(header);
+    if (header.len > 0x00ff_ffff) return error.PdnHeaderTooLarge;
+    try writer.raw("PDN3");
+    try writer.byte(@truncate(header.len));
+    try writer.byte(@truncate(header.len >> 8));
+    try writer.byte(@truncate(header.len >> 16));
+    try writer.raw(header);
+    try writer.raw("\x00\x01");
+    try writer.byte(0);
+    try writer.integer(i32, 1, .little);
+    try writer.integer(i32, -1, .little);
+    try writer.integer(i32, 1, .little);
+    try writer.integer(i32, 0, .little);
+    try writer.byte(12);
+    try writer.integer(i32, 2, .little);
+    try writer.stringBytes("PaintDotNet.Data, Version=4.21.6589.7045, Culture=neutral, PublicKeyToken=null");
+    try writer.byte(12);
+    try writer.integer(i32, 34, .little);
+    try writer.stringBytes("PaintDotNet.Core, Version=4.21.6589.7045, Culture=neutral, PublicKeyToken=null");
+
+    const layers_id = writer.takeId();
+    const array_id = writer.takeId();
+    const version_id = writer.takeId();
+    const metadata_id = writer.takeId();
+    try writer.class(1, "PaintDotNet.Document", 2, &.{ "isDisposed", "layers", "width", "height", "savedWith", "userMetadataItems" });
+    try writer.boolean(false);
+    try writer.class(layers_id, "PaintDotNet.LayerList", 2, &.{ "parent", "ArrayList+_items", "ArrayList+_size", "ArrayList+_version" });
+    try writer.reference(1);
+    try writer.objectArray(array_id, document.layers.items.len);
+    for (document.layers.items) |layer| try writePdnLayer(&writer, layer, document.width, document.height, writer.takeId(), &pixel_data);
+    try writer.primitive(8, @as(i32, @intCast(document.layers.items.len)));
+    try writer.primitive(8, @as(i32, @intCast(document.layers.items.len)));
+    try writer.primitive(8, @as(i32, @intCast(document.width)));
+    try writer.primitive(8, @as(i32, @intCast(document.height)));
+    try writer.class(version_id, "System.Version", 2, &.{ "Major", "Minor", "Build", "Revision" });
+    try writer.primitive(8, @as(i32, 4));
+    try writer.primitive(8, @as(i32, 21));
+    try writer.primitive(8, @as(i32, 6589));
+    try writer.primitive(8, @as(i32, 7045));
+    try writer.objectArray(metadata_id, 0);
+    try writer.byte(11);
+
+    const raw_layer_size = @as(u64, document.width) * document.height * 4;
+    if (raw_layer_size > max_file_size) return error.PdnTooLarge;
+    var pixel_offset: usize = 0;
+    for (document.layers.items) |_| {
+        try writer.byte(1);
+        try writer.integer(u32, pdn_chunk_size, .big);
+        var offset: usize = pixel_offset;
+        const layer_end = pixel_offset + @as(usize, @intCast(raw_layer_size));
+        var chunk_index: u32 = 0;
+        while (offset < layer_end) : (chunk_index += 1) {
+            const count: usize = @intCast(@min(pdn_chunk_size, layer_end - offset));
+            try writer.integer(u32, chunk_index, .big);
+            try writer.integer(u32, @intCast(count), .big);
+            try writer.raw(pixel_data.items[offset..][0..count]);
+            offset += count;
+        }
+        pixel_offset = layer_end;
+    }
+    if (writer.bytes.items.len > max_file_size) return error.PdnTooLarge;
+    return writer.bytes.toOwnedSlice(allocator);
+}
+
+pub fn encode(allocator: Allocator, document: Document) ![]u8 {
+    return encodeInternal(allocator, document);
+}
+
+test "PDN export round trips supported layer properties pixels and offsets" {
+    var document = try Document.init(std.testing.allocator, 8, 6);
+    defer document.deinit();
+    document.allocator.free(document.layers.items[0].name);
+    document.layers.items[0].name = try document.allocator.dupe(u8, "Canvas");
+    try document.layers.items[0].pixels.set(1, 2, .{ .red = 25, .green = 70, .blue = 180, .alpha = 255 });
+    try document.addLayer("Offset Color Dodge");
+    const layer = &document.layers.items[document.active];
+    layer.mode = .color_dodge;
+    layer.visible = false;
+    layer.opacity = 173;
+    layer.offset_x = 2;
+    layer.offset_y = 1;
+    try layer.pixels.set(3, 2, .{ .red = 210, .green = 120, .blue = 40, .alpha = 211 });
+
+    const bytes = try encode(std.testing.allocator, document);
+    defer std.testing.allocator.free(bytes);
+    var decoded = try decode(std.testing.allocator, bytes);
+    defer decoded.deinit();
+    try std.testing.expectEqual(document.width, decoded.width);
+    try std.testing.expectEqual(document.height, decoded.height);
+    try std.testing.expectEqual(document.layers.items.len, decoded.layers.items.len);
+    try std.testing.expectEqualStrings("Offset Color Dodge", decoded.layers.items[1].name);
+    try std.testing.expectEqual(blend.Mode.color_dodge, decoded.layers.items[1].mode);
+    try std.testing.expect(!decoded.layers.items[1].visible);
+    try std.testing.expectEqual(@as(u8, 173), decoded.layers.items[1].opacity);
+    try std.testing.expect(decoded.layers.items[1].pixels.get(5, 3).eql(.{ .red = 210, .green = 120, .blue = 40, .alpha = 211 }));
+    try std.testing.expect(decoded.layers.items[1].pixels.get(3, 2).eql(.transparent));
+}
+
+test "PDN export rejects unrepresentable groups and blend modes" {
+    var document = try Document.init(std.testing.allocator, 2, 2);
+    defer document.deinit();
+    document.layers.items[0].group = true;
+    try std.testing.expectError(error.UnsupportedPdnGroups, encode(std.testing.allocator, document));
+    document.layers.items[0].group = false;
+    document.layers.items[0].mode = .soft_light;
+    try std.testing.expectError(error.UnsupportedPdnBlendMode, encode(std.testing.allocator, document));
 }
 
 test "PDN rejects malformed headers and unsupported legacy streams" {

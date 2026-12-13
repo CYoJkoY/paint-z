@@ -20,6 +20,7 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) !Document {
 
 pub fn encode(allocator: std.mem.Allocator, document: Document, path: []const u8) ![]u8 {
     if (ora.isPath(path)) return ora.encode(allocator, document);
+    if (std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".pdn")) return pdn.encode(allocator, document);
     if (std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".pzdoc")) return project.encode(allocator, document);
     const format = codec.Format.fromPath(path) orelse return error.UnsupportedOutput;
     var pixels = try document.composite();
@@ -31,14 +32,14 @@ test "document format dispatch preserves layers and rejects unknown outputs" {
     var document = try Document.init(std.testing.allocator, 2, 3);
     defer document.deinit();
     try document.addLayer("Ink");
-    for ([_][]const u8{ "test.ORA", "test.PZDOC", "test.png", "test.bmp", "test.ppm", "test.tga" }) |path| {
+    for ([_][]const u8{ "test.ORA", "test.PZDOC", "test.PDN", "test.png", "test.bmp", "test.ppm", "test.tga" }) |path| {
         const bytes = try encode(std.testing.allocator, document, path);
         defer std.testing.allocator.free(bytes);
         var decoded = try decode(std.testing.allocator, bytes);
         defer decoded.deinit();
         try std.testing.expectEqual(2, decoded.width);
         try std.testing.expectEqual(3, decoded.height);
-        try std.testing.expectEqual(@as(usize, if (ora.isPath(path) or std.mem.endsWith(u8, path, ".PZDOC")) 2 else 1), decoded.layers.items.len);
+        try std.testing.expectEqual(@as(usize, if (ora.isPath(path) or std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".PZDOC") or std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".PDN")) 2 else 1), decoded.layers.items.len);
     }
     try std.testing.expectError(error.UnsupportedOutput, encode(std.testing.allocator, document, "test.unknown"));
 }

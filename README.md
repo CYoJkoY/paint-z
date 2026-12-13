@@ -65,17 +65,18 @@ for the verified scope and remaining compatibility gaps.
 
 ```
 paint-z info <file.pzdoc|pdn|ora|png|ppm|bmp|tga>
-paint-z export <input.pzdoc|pdn|ora|png|ppm|bmp|tga> <output.pzdoc|ora|png|ppm|bmp|tga>
+paint-z export <input.pzdoc|pdn|ora|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|png|ppm|bmp|tga>
 paint-z script <commands.txt> [output.png]
 paint-z demo [output.png]
-paint-z convert <input.pzdoc|pdn|ora|png|ppm|bmp|tga> <output.pzdoc|ora|png|ppm|bmp|tga>
+paint-z convert <input.pzdoc|pdn|ora|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|png|ppm|bmp|tga>
 paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
 paint-z effects
 ```
 
 `info` prints document size, layer stack and blend settings. `export` flattens
 the document for single-image outputs (PNG RGBA, PPM opaque over white, BMP or
-TGA) and keeps the layer stack for `.pzdoc` and OpenRaster `.ora` outputs.
+TGA) and keeps the layer stack for `.pzdoc`, OpenRaster `.ora` and Paint.NET
+`.pdn` outputs.
 `convert` decodes any supported input into a layered document first.
 `pdn-effect` applies a Paint.NET classic `Effect` to the active layer and saves
 the result. It commits the change as one editor history transaction and accepts
@@ -96,7 +97,7 @@ committed to the undo history. See `examples/poster.txt`.
 | Command | Description |
 | --- | --- |
 | `new <w> <h>` | Replace the document with a blank one |
-| `open <file.pzdoc\|ora\|png\|ppm\|bmp\|tga>` / `save <file.pzdoc\|ora>` | Load any supported file / store a project or OpenRaster document |
+| `open <file.pzdoc\|ora\|pdn\|png\|ppm\|bmp\|tga>` / `save <file.pzdoc\|ora\|pdn>` | Load any supported file / store a project, OpenRaster or Paint.NET document |
 | `add-layer <name>`, `duplicate-layer <i>`, `remove-layer <i>`, `move-layer <from> <to>`, `select-layer <i>` | Layer stack editing |
 | `rename-layer <i> <name>`, `layer-opacity <i> <0-255>`, `layer-blend <i> <mode>`, `layer-visible <i> <true\|false>` | Layer properties |
 | `fill <color>` | Fill the active layer |
@@ -170,8 +171,8 @@ See `docs/ARCHITECTURE.md`. In short:
 - `src/codec.zig` - hand-written PNG encoder/decoder and BMP/TGA/PPM codecs.
 - `src/project.zig` - `PZDOC001`-`PZDOC005` project format with CRC32 integrity check.
 - `src/profile.zig` - ICC profile validation and sRGB/Display P3 conversion.
-- `src/pdn_format.zig` - Paint.NET `.pdn` import (NRBF metadata, gzip chunked
-  BGRA surfaces, layers and blend modes).
+- `src/pdn_format.zig` - Paint.NET `.pdn` import and export (NRBF metadata,
+  gzip/raw chunked BGRA surfaces, layers and blend modes).
 - `src/openraster.zig` - OpenRaster `.ora` layer import/export on a strict ZIP
   reader (`src/ora_zip.zig`) and a small XML parser (`src/ora_xml.zig`).
 - `src/formats.zig` - sniffs and dispatches project, PDN, OpenRaster and image files.
@@ -211,12 +212,20 @@ capped, and every entry is CRC-checked before use.
 
 ## Paint.NET PDN
 
-`.pdn` documents written by Paint.NET 3/4/5 are imported read-only: the NRBF
+`.pdn` documents written by Paint.NET 3/4/5 are imported: the NRBF
 metadata stream is parsed for the layer list and each layer's gzip-compressed
 chunked BGRA surface, then mapped onto paint-z layers with their name,
 visibility, opacity and blend mode. Import is atomic; an unsupported blend
-mode or a truncated stream leaves the open document unchanged. Export to
-`.pdn` is not implemented.
+mode or a truncated stream leaves the open document unchanged.
+
+Export writes a Paint.NET 4 document (`PDN3` header, versioned XML header, an
+NRBF stream with one layer record per layer and uncompressed 1 MiB BGRA
+chunks). Layer name, visibility, opacity and blend mode are preserved and
+layer offsets are baked into a full-document surface, so the file opens at the
+right position in Paint.NET. Layer groups (or any layer with a parent) and the
+blend modes Paint.NET 4 cannot express are rejected with
+`UnsupportedPdnGroups`/`UnsupportedPdnBlendMode` instead of being flattened
+silently; text layers are written as their current raster pixels.
 
 ## Tests
 
