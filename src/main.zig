@@ -8,17 +8,17 @@ const usage =
     \\paint-z - a layered raster editor
     \\
     \\Usage:
-    \\  paint-z info <file.pzdoc|ora|pdn|png|ppm|bmp|tga>
-    \\  paint-z export <input.pzdoc|ora|pdn|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|png|ppm|bmp|tga>
+    \\  paint-z info <file.pzdoc|ora|pdn|psd|png|ppm|bmp|tga>
+    \\  paint-z export <input.pzdoc|ora|pdn|psd|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|png|ppm|bmp|tga>
     \\  paint-z script <commands.txt> [output.png]
     \\  paint-z demo [output.png]
-    \\  paint-z convert <input.pzdoc|ora|pdn|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|png|ppm|bmp|tga>
+    \\  paint-z convert <input.pzdoc|ora|pdn|psd|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|png|ppm|bmp|tga>
     \\  paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
     \\  paint-z effects
     \\
     \\Script commands (one per line, a line starting with '#' is a comment):
     \\  new <width> <height>
-    \\  open <file.pzdoc|ora|pdn|png|ppm|bmp|tga>
+    \\  open <file.pzdoc|ora|pdn|psd|png|ppm|bmp|tga>
     \\  save <file.pzdoc|ora|pdn>
     \\  add-layer <name>
     \\  duplicate-layer <index>

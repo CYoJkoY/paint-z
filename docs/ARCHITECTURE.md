@@ -270,6 +270,15 @@ freed before the error propagates. `src/pdn_42_fixture.pdn`, an 800×600
 Paint.NET 4.21 sample, is embedded in the unit tests and its flat composite was
 verified pixel-for-pixel against pypdn.
 
+`src/psd_format.zig` reads layered Photoshop PSD v1 files with 8-bit RGB
+channels. It parses the layer/mask section with bounded slices, preserves the
+bottom-to-top layer stack, signed bounds, visibility, opacity and supported
+blend keys, prefers the `luni` Unicode layer name over the Pascal name, and
+decodes raw or PackBits channel payloads (including row-length
+tables). It rejects PSB, other color modes/depths, groups, masks, clipping,
+blending ranges and unsupported blend keys rather than silently changing the
+render. The PSD exporter is not implemented.
+
 The same file exports Paint.NET 4 documents. It writes the `PDN3` header with
 the versioned XML metadata, a minimal NRBF stream (`SerializedStreamHeader`,
 `BinaryLibrary`, a layer `ArrayList` and a `Layer` class per layer with

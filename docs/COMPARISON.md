@@ -13,7 +13,7 @@ ICC 基础、逐采样笔压与修复/涂抹、图层组与偏移、后台可取
 四边形必须有限、凸且非退化。另有 .NET 8 自定义 `IPaintZEffect` 宿主，以及
 已用真实 Paint.NET 5.2.1 `Flip.dll` 逐字节验证的 .NET 11 经典 Effect 宿主；
 后者证明经典 Effect 像素兼容，但属性 UI、FileType、GPU API 等仍未覆盖。
-剩余缺口包括 PSD 文件格式、完整 Paint.NET API/FileType/GPU
+剩余缺口包括 PSD 导出、完整 Paint.NET API/FileType/GPU
 插件兼容、原生 GUI、多文档、原生中文/系统字体渲染、历史缩略图与大图性能验证。
 
 ## 依据与边界
@@ -53,7 +53,7 @@ Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不�
 | 绘制 | 软笔刷/铅笔/橡皮/形状/渐变/桶/图章/修复/涂抹；左栏独立「明暗」组含变亮与变暗笔刷，可调强度并限定阴影/中间调/高光；逐采样笔压；图章可选活动图层或合成图像；大小/硬度/不透明度可存为命名笔刷预设 | 已有跨层采样、明暗涂绘与笔刷预设；仍缺对齐/非对齐采样模式；明暗范围为基于 sRGB 亮度的平滑遮罩 | P1 |
 | 色彩/效果 | 19 效果（含色阶、曲线、通道）、选区混合、最多 64 阶段 pipeline、后台可取消 Web Worker 预览、每通道直方图、ICC 校验与 sRGB/Display P3 转换 | 曲线仅有分段线性控制点；paint.rs 在更完整的工具链和整体编辑体验上仍领先 | P1 |
 | 文字 | 浏览器支持可编辑的字体族选择、粗体/斜体、对齐与样式持久化；原文和渲染像素同时保存；CLI 内置 ASCII 位图字体 | 原生渲染仍不支持系统字体及中文，浏览器字体依赖本机安装 | P1 |
-| 文件 | Zig PNG/BMP/TGA/PPM；CRC 工程 PZDOC001–005；OpenRaster `.ora` 图层导入/导出（严格 ZIP/XML 校验、原子失败）；Paint.NET `.pdn` 导入/导出（NRBF 元数据、gzip/未压缩分块 BGRA 图层、名称/可见性/不透明度/混合模式/偏移；导入与 pypdn 扁平化逐像素一致） | JPEG/WebP 等依赖浏览器；PDN 导出不支持图层组，且仅限 Paint.NET 4 可表达的 14 种混合模式，文字层按栅格像素写出；不支持 PSD；`.ora` 不保留文字可编辑性、选区、锁定、组与偏移；PNG 使用 flate 压缩 | P1 |
+| 文件 | Zig PNG/BMP/TGA/PPM；CRC 工程 PZDOC001–005；OpenRaster `.ora` 图层导入/导出；Paint.NET `.pdn` 图层导入/导出；PSD v1 分层 RGB 8-bit 导入，支持 raw/PackBits 图层通道及基础模式 | PSD 目前只读，且拒绝组、图层蒙版、剪切图层、混合范围和未知混合模式；不支持 PSB/16-bit/CMYK；JPEG/WebP 等依赖浏览器；PDN 导出不支持图层组且仅支持 Paint.NET 4 的 14 种混合模式；`.ora` 不保留文字可编辑性、选区、锁定、组与偏移 | P1 |
 | 性能 | 稀疏存储及 COW 快照；后台可取消预览；`tests/benchmark.mjs` 记录 composite/编码基线 | composite/多数算法仍扫描全画布；无局部重绘、GPU 或已证实大图性能 | P1 |
 | 插件 | .NET 8 自定义 `IPaintZEffect` 宿主；.NET 11 真实 Paint.NET 5.2.1 经典 `Flip.dll` 逐字节通过测试；Zig CLI `pdn-effect` 可对活动图层运行外部宿主，提供全程截止时间、响应校验与失败事务回滚 | 当前真实插件路径仅覆盖无属性 UI 的经典 Effect；CLI 未传选区和效果属性；未覆盖 `EffectConfigDialog`、FileType、GPU API、插件依赖、区域渲染和非 Windows；进程边界不是安全沙箱；paint.c C API 与 paintdotjs JS API 也未实现 | P0 |
 | 交互/交付 | 暗色 Web 单文档、标尺/网格/缩放、CLI | 无原生 GUI、安装包、多文档、离线/自动恢复、偏好持久化；paintdotjs 是有价值的 Web 工作流参照 | P2 |

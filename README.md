@@ -64,11 +64,11 @@ for the verified scope and remaining compatibility gaps.
 ## CLI
 
 ```
-paint-z info <file.pzdoc|pdn|ora|png|ppm|bmp|tga>
-paint-z export <input.pzdoc|pdn|ora|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|png|ppm|bmp|tga>
+paint-z info <file.pzdoc|pdn|ora|psd|png|ppm|bmp|tga>
+paint-z export <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|png|ppm|bmp|tga>
 paint-z script <commands.txt> [output.png]
 paint-z demo [output.png]
-paint-z convert <input.pzdoc|pdn|ora|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|png|ppm|bmp|tga>
+paint-z convert <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|png|ppm|bmp|tga>
 paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
 paint-z effects
 ```
@@ -173,6 +173,8 @@ See `docs/ARCHITECTURE.md`. In short:
 - `src/profile.zig` - ICC profile validation and sRGB/Display P3 conversion.
 - `src/pdn_format.zig` - Paint.NET `.pdn` import and export (NRBF metadata,
   gzip/raw chunked BGRA surfaces, layers and blend modes).
+- `src/psd_format.zig` - layered Photoshop PSD v1 RGB 8-bit import with raw or
+  PackBits channels, layer offsets, visibility, opacity and mapped blend modes.
 - `src/openraster.zig` - OpenRaster `.ora` layer import/export on a strict ZIP
   reader (`src/ora_zip.zig`) and a small XML parser (`src/ora_xml.zig`).
 - `src/formats.zig` - sniffs and dispatches project, PDN, OpenRaster and image files.
@@ -227,11 +229,22 @@ blend modes Paint.NET 4 cannot express are rejected with
 `UnsupportedPdnGroups`/`UnsupportedPdnBlendMode` instead of being flattened
 silently; text layers are written as their current raster pixels.
 
+## Photoshop PSD
+
+PSD v1 layered RGB documents at 8 bits per channel can be opened and converted.
+Raw and PackBits channel data are supported; layer order, bounds/offsets, names,
+opacity, visibility and common normal/multiply/screen/overlay/darken/lighten/
+difference/hard-light/soft-light/color-burn/color-dodge modes are mapped into
+the editor. Unicode `luni` layer names take precedence over the legacy Pascal
+name. Import rejects PSB, non-RGB or non-8-bit documents, groups, layer
+masks, clipping layers, blending ranges and unsupported blend modes with an
+explicit error. The PSD exporter is not implemented yet.
+
 ## Tests
 
 `zig build test` runs the library suite (sparse tiles, blend reference values,
 layer compositing, transaction rollback and branching, tools, selections, text,
-effects, transforms, PNG/BMP/TGA/PPM round trips, project corruption handling,
+effects, transforms, PNG/BMP/TGA/PPM round trips, PSD/PDN parsing and corruption handling,
 OpenRaster round trips/corruption/offset clipping, plus
 `checkAllAllocationFailures` for the history, project and OpenRaster codecs), the CLI
 helpers and the JSON front-end command layer.
