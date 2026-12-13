@@ -81,6 +81,9 @@ pub const Command = struct {
     amount: f64 = 0,
     radius: u8 = 2,
     seed: u64 = 1,
+    black: u8 = 0,
+    white: u8 = 255,
+    gamma: f64 = 1,
     filter: core.transform.Filter = .bilinear,
     as_layer: bool = false,
     stages: []const core.effects.Stage = &.{},
@@ -250,7 +253,7 @@ pub const Session = struct {
                 const replacement = if (command.stages.len > 0)
                     try core.effects.pipeline(pixels.*, command.stages, mask)
                 else
-                    try core.effects.apply(pixels.*, command.effect, .{ .amount = command.amount, .radius = command.radius, .seed = command.seed }, mask);
+                    try core.effects.apply(pixels.*, command.effect, .{ .amount = command.amount, .radius = command.radius, .seed = command.seed, .black = command.black, .white = command.white, .gamma = command.gamma }, mask);
                 pixels.deinit();
                 pixels.* = replacement;
             },
@@ -333,6 +336,14 @@ pub const Session = struct {
         var pixels = try self.editor.document.composite();
         defer pixels.deinit();
         return surfaceToRgba(allocator, pixels);
+    }
+
+    pub fn histogram(self: Session, allocator: Allocator) ![]u8 {
+        var pixels = try self.editor.document.composite();
+        defer pixels.deinit();
+        const mask: ?*const core.Selection = if (self.editor.document.selection) |*selection| selection else null;
+        const bins = try core.effects.histogram(pixels, mask);
+        return std.json.Stringify.valueAlloc(allocator, bins, .{});
     }
 };
 

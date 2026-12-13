@@ -62,6 +62,12 @@ export fn pz_state() u32 {
     return 1;
 }
 
+export fn pz_histogram() u32 {
+    const active = current() catch |err| return failure(err);
+    replaceOutput(active.histogram(allocator) catch |err| return failure(err));
+    return 1;
+}
+
 export fn pz_render() u32 {
     const active = current() catch |err| return failure(err);
     replaceOutput(active.render(allocator) catch |err| return failure(err));

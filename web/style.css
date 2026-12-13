@@ -51,6 +51,9 @@ h2 span { float: right; font-size: 10px; color: #7e848c; letter-spacing: 2px; fo
 #history-list { display: flex; flex-direction: column; gap: 2px; max-height: 180px; overflow-y: auto; }
 #history-list button { text-align: left; padding: 4px 7px; font-size: 11px; background: #191c20; border-color: #34383e; }
 #history-list button.active { border-left: 3px solid var(--accent); background: #343338; opacity: 1; }
+h3 { margin: 12px 0 0; font-size: 11px; letter-spacing: 1px; color: #d8d3cb; font-weight: 600; }
+h3 small { float: right; font-size: 9px; color: #7e848c; letter-spacing: 1px; font-weight: 400; }
+#histogram { display: block; width: 100%; height: 96px; margin-top: 6px; background: #111416; border: 1px solid #34383e; image-rendering: pixelated; }
 p { color: #8e959e; font-size: 11px; line-height: 1.8; }
 .layer-actions { display: flex; gap: 4px; margin-bottom: 10px; }
 .layer-actions button { padding: 4px 7px; }

@@ -54,7 +54,7 @@ const usage =
     \\  clone-stamp <x1> <y1> [<x2> <y2> ...] <offset-x> <offset-y> <diameter>
     \\
 ;
-const effect_names = "invert grayscale sepia brightness contrast saturation hue gamma threshold posterize noise vignette box_blur gaussian_blur sharpen emboss edge pixelate";
+const effect_names = "invert grayscale sepia brightness contrast saturation hue gamma levels threshold posterize noise vignette box_blur gaussian_blur sharpen emboss edge pixelate";
 
 fn fail(writer: *Io.Writer, comptime format: []const u8, arguments: anytype) !void {
     try writer.print("error: " ++ format ++ "\n", arguments);
@@ -125,7 +125,7 @@ fn effectOptions(arguments: []const []const u8, start: usize) !paintz.effects.Op
         const separator = std.mem.indexOfScalar(u8, argument, '=') orelse return error.InvalidEffectOption;
         const key = argument[0..separator];
         const value = argument[separator + 1 ..];
-        if (std.mem.eql(u8, key, "amount")) options.amount = try parseFloat(value) else if (std.mem.eql(u8, key, "radius")) options.radius = try parseNumber(u8, value) else if (std.mem.eql(u8, key, "seed")) options.seed = try parseNumber(u64, value) else return error.InvalidEffectOption;
+        if (std.mem.eql(u8, key, "amount")) options.amount = try parseFloat(value) else if (std.mem.eql(u8, key, "radius")) options.radius = try parseNumber(u8, value) else if (std.mem.eql(u8, key, "seed")) options.seed = try parseNumber(u64, value) else if (std.mem.eql(u8, key, "black")) options.black = try parseNumber(u8, value) else if (std.mem.eql(u8, key, "white")) options.white = try parseNumber(u8, value) else if (std.mem.eql(u8, key, "gamma")) options.gamma = try parseFloat(value) else return error.InvalidEffectOption;
     }
     return options;
 }
@@ -364,7 +364,7 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
                 const separator = std.mem.indexOfScalar(u8, word, '=') orelse return error.InvalidEffectOption;
                 const key = word[0..separator];
                 const value = word[separator + 1 ..];
-                if (std.mem.eql(u8, key, "amount")) options.amount = try parseFloat(value) else if (std.mem.eql(u8, key, "radius")) options.radius = try parseNumber(u8, value) else if (std.mem.eql(u8, key, "seed")) options.seed = try parseNumber(u64, value) else return error.InvalidEffectOption;
+                if (std.mem.eql(u8, key, "amount")) options.amount = try parseFloat(value) else if (std.mem.eql(u8, key, "radius")) options.radius = try parseNumber(u8, value) else if (std.mem.eql(u8, key, "seed")) options.seed = try parseNumber(u64, value) else if (std.mem.eql(u8, key, "black")) options.black = try parseNumber(u8, value) else if (std.mem.eql(u8, key, "white")) options.white = try parseNumber(u8, value) else if (std.mem.eql(u8, key, "gamma")) options.gamma = try parseFloat(value) else return error.InvalidEffectOption;
             }
             try stages.append(init.gpa, .{ .kind = try parseEffect(name), .options = options });
         }

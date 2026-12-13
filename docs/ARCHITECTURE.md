@@ -99,11 +99,14 @@ Every tool takes an optional selection mask and respects layer bounds.
 
 ## Effects
 
-`src/effects.zig` implements 18 adjustments and filters (colour adjustments,
-threshold/posterize, noise, vignette, box/gaussian blur, sharpen, emboss, edge
-detection, pixelate). `apply` runs one effect and `pipeline` chains up to 64 in
-a single transaction, each stage honouring the selection and preserving alpha
-and the source surface.
+`src/effects.zig` implements 19 adjustments and filters (colour adjustments,
+levels, threshold/posterize, noise, vignette, box/gaussian blur, sharpen,
+emboss, edge detection, pixelate). `apply` runs one effect and `pipeline`
+chains up to 64 in a single transaction, each stage honouring the selection and
+preserving alpha and the source surface. `levels` maps the input black/white
+points to the full range and then applies gamma. `histogram` accumulates
+alpha-weighted RGB and luminance bins (multiplied by selection coverage) for
+the UI, and is exposed through the read-only `pz_histogram` Wasm entry point.
 
 ## Transforms
 
@@ -134,7 +137,7 @@ a CRC32 trailer and length validation on decode.
   (editor plus clipboard), which keeps the browser and tests on the same code
   paths as the CLI.
 - `src/web.zig` exports a small C ABI (`pz_alloc`, `pz_apply`, `pz_open`,
-  `pz_preview`, `pz_state`, `pz_render`, `pz_mask`, `pz_encode`, ...) built for
+  `pz_preview`, `pz_state`, `pz_render`, `pz_mask`, `pz_histogram`, `pz_encode`, ...) built for
   `wasm32-freestanding`; `web/app.js` drives it from a Canvas UI.
 
 ## Error handling and testing

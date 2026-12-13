@@ -78,6 +78,18 @@ try {
   await page.locator('#effects-dialog button[value="cancel"]').click();
   assert.equal((await state()).undo, undo);
   await page.locator('#effects').click();
+  await page.locator('#effect-kind').selectOption('levels');
+  await page.locator('#effect-black').fill('16');
+  await page.locator('#effect-white').fill('240');
+  await page.locator('#effect-gamma').fill('0.8');
+  await page.waitForTimeout(250);
+  const histogram = await page.evaluate(() => {
+    const chart = document.getElementById('histogram');
+    return [...chart.getContext('2d').getImageData(0, 0, chart.width, chart.height).data].some((value, index) => index % 4 !== 3 && value > 40);
+  });
+  assert.ok(histogram, 'histogram canvas shows channel data');
+  await page.locator('#effects-dialog button[value="cancel"]').click();
+  await page.locator('#effects').click();
   await page.locator('#effects-dialog button[value="ok"]').click();
   await page.waitForFunction((count) => window.paintZ.getState().undo === count + 1, undo);
   assert.equal((await state()).undo, undo + 1);
@@ -91,7 +103,7 @@ try {
   await page.locator('#help-dialog button').click();
   if (process.env.PAINTZ_SCREENSHOT) await page.screenshot({ path: process.env.PAINTZ_SCREENSHOT });
   assert.deepEqual(errors, []);
-  console.log('PASS: browser brush, selection, clipboard, layers, Chinese editable text, save/open, effect preview/cancel, crop, zoom and dialogs');
+  console.log('PASS: browser brush, selection, clipboard, layers, Chinese editable text, save/open, histogram, levels preview/cancel, effect apply, crop, zoom and dialogs');
 } finally {
   if (browser) await browser.close();
   server.kill();

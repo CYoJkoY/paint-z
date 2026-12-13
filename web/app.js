@@ -37,7 +37,7 @@ const blendNames = {
 };
 const effectNames = {
   invert: '反色', grayscale: '灰度', sepia: '怀旧', brightness: '亮度', contrast: '对比度', saturation: '饱和度', hue: '色相', gamma: '伽马', threshold: '阈值', posterize: '色调分离',
-  noise: '噪点', vignette: '暗角', box_blur: '方框模糊', gaussian_blur: '高斯模糊', sharpen: '锐化', emboss: '浮雕', edge: '边缘检测', pixelate: '像素化',
+  levels: '色阶', noise: '噪点', vignette: '暗角', box_blur: '方框模糊', gaussian_blur: '高斯模糊', sharpen: '锐化', emboss: '浮雕', edge: '边缘检测', pixelate: '像素化',
 };
 
 function status(message, error = false) {
@@ -94,6 +94,7 @@ function refresh() {
   imageBytes = resultBytes();
   check(wasm.pz_mask());
   selectionMask = resultBytes();
+  drawHistogram();
   if (canvas.width !== state.width || canvas.height !== state.height) {
     canvas.width = overlay.width = state.width;
     canvas.height = overlay.height = state.height;
@@ -112,6 +113,26 @@ function refresh() {
     : '无选区 · 所有像素可编辑';
   element('filename').textContent = `${dirty ? '● ' : ''}${documentName}.pzdoc`;
   drawOverlay();
+}
+
+function drawHistogram() {
+  if (!wasm.pz_histogram()) return;
+  const bins = JSON.parse(decoder.decode(resultBytes()));
+  const target = element('histogram');
+  const chart = target.getContext('2d');
+  chart.clearRect(0, 0, target.width, target.height);
+  chart.fillStyle = '#111416'; chart.fillRect(0, 0, target.width, target.height);
+  const channels = [['red', '#ff5c56'], ['green', '#65d68a'], ['blue', '#5e9cff'], ['luminance', '#e6e2d8']];
+  const maximum = Math.max(1, ...channels.flatMap(([name]) => bins[name]));
+  for (const [name, color] of channels) {
+    chart.beginPath(); chart.strokeStyle = color; chart.globalAlpha = name === 'luminance' ? 0.9 : 0.55;
+    bins[name].forEach((count, index) => {
+      const y = target.height - 1 - Math.log1p(count) / Math.log1p(maximum) * (target.height - 4);
+      if (index === 0) chart.moveTo(index, y); else chart.lineTo(index, y);
+    });
+    chart.stroke();
+  }
+  chart.globalAlpha = 1;
 }
 
 function updateHistory() {
@@ -448,7 +469,7 @@ function textRgba(operation) {
 }
 
 function effectCommand() {
-  return { op: 'effect', effect: element('effect-kind').value, amount: +element('effect-amount').value, radius: +element('effect-radius').value, seed: +element('effect-seed').value };
+  return { op: 'effect', effect: element('effect-kind').value, amount: +element('effect-amount').value, radius: +element('effect-radius').value, seed: +element('effect-seed').value, black: +element('effect-black').value, white: +element('effect-white').value, gamma: +element('effect-gamma').value };
 }
 
 function effectsPreview() {
@@ -586,11 +607,11 @@ element('text-dialog').addEventListener('close', () => {
 });
 element('effects').onclick = () => { element('effects-dialog').showModal(); effectsPreview(); };
 element('effect-kind').onchange = () => {
-  const defaults = { gamma: 1, posterize: 6, threshold: 128, saturation: 1, brightness: 20, contrast: 0.25, noise: 20, vignette: 0.5, sharpen: 0.3, hue: 45 };
+  const defaults = { gamma: 1, levels: 0, posterize: 6, threshold: 128, saturation: 1, brightness: 20, contrast: 0.25, noise: 20, vignette: 0.5, sharpen: 0.3, hue: 45 };
   element('effect-amount').value = defaults[element('effect-kind').value] ?? 0;
   effectsPreview();
 };
-for (const id of ['effect-amount', 'effect-radius', 'effect-seed']) element(id).oninput = effectsPreview;
+for (const id of ['effect-amount', 'effect-radius', 'effect-seed', 'effect-black', 'effect-white', 'effect-gamma']) element(id).oninput = effectsPreview;
 element('effects-dialog').addEventListener('close', () => {
   clearTimeout(previewTimer); restoreImage();
   if (element('effects-dialog').returnValue === 'ok') command(effectCommand());
