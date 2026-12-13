@@ -166,7 +166,7 @@ See `docs/ARCHITECTURE.md`. In short:
 - `src/text.zig` - editable text layers with a built-in bitmap font.
 - `src/effects.zig` - 19 adjustments and filters (including levels), single or
   chained, plus an alpha-weighted RGB/luminance histogram.
-- `src/transform.zig` - resize (nearest/bilinear/bicubic), crop, flip, rotate, affine selection transforms.
+- `src/transform.zig` - resize (nearest/bilinear/bicubic), crop, flip, rotate, affine selection transforms and aspect-preserving thumbnails.
 - `src/codec.zig` - hand-written PNG encoder/decoder and BMP/TGA/PPM codecs.
 - `src/project.zig` - `PZDOC001`-`PZDOC005` project format with CRC32 integrity check.
 - `src/profile.zig` - ICC profile validation and sRGB/Display P3 conversion.

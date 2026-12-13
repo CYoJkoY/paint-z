@@ -44,6 +44,11 @@ document colour profile and an optional ICC byte blob. `PZDOC005` adds editable
 text font family, bold/italic flags and alignment; older project versions
 decode with the default text style.
 
+The web layer panel requests `Session.state`, which embeds a 32-pixel
+aspect-preserving base64 RGBA thumbnail per non-group layer, produced by
+`transform.thumbnail` (a bilinear resize). Group rows omit it because they hold
+no pixels of their own.
+
 ## Selection
 
 `Selection` (`src/selection.zig`) wraps an 8-bit coverage mask. Rectangles,

@@ -266,6 +266,14 @@ pub fn surface(source: Surface, operation: Operation) !Surface {
     return result;
 }
 
+pub fn thumbnail(source: Surface, maximum: u32) !Surface {
+    if (maximum == 0) return error.InvalidTransform;
+    const longest = @max(source.width, source.height);
+    const width = @max(1, (@as(u64, source.width) * maximum + longest / 2) / longest);
+    const height = @max(1, (@as(u64, source.height) * maximum + longest / 2) / longest);
+    return surface(source, .{ .resize = .{ .width = @intCast(width), .height = @intCast(height) } });
+}
+
 pub fn document(source: *Document, operation: Operation) !void {
     var working = try source.clone();
     errdefer working.deinit();
@@ -378,6 +386,27 @@ test "rotation, crop padding, and alpha-correct bilinear resize" {
     defer cropped.deinit();
     try std.testing.expect(cropped.get(0, 0).eql(.transparent));
     try std.testing.expect(cropped.get(1, 0).eql(original.get(0, 0)));
+}
+
+test "thumbnail fits inside its box while preserving aspect ratio" {
+    var source = try Surface.init(std.testing.allocator, 64, 16);
+    defer source.deinit();
+    try source.set(0, 0, Color.rgba(10, 20, 30, 255));
+    var wide = try thumbnail(source, 32);
+    defer wide.deinit();
+    try std.testing.expectEqual(@as(u32, 32), wide.width);
+    try std.testing.expectEqual(@as(u32, 8), wide.height);
+    try std.testing.expectEqual(@as(u8, 10), wide.get(0, 0).red);
+    var tall = try thumbnail(source, 64);
+    defer tall.deinit();
+    try std.testing.expectEqual(@as(u32, 64), tall.width);
+    try std.testing.expectEqual(@as(u32, 16), tall.height);
+    var tiny = try Surface.init(std.testing.allocator, 3, 2);
+    defer tiny.deinit();
+    var enlarged = try thumbnail(tiny, 16);
+    defer enlarged.deinit();
+    try std.testing.expectEqual(@as(u32, 16), enlarged.width);
+    try std.testing.expectEqual(@as(u32, 11), enlarged.height);
 }
 
 test "bicubic stays in range and nearest preserves hard edges" {

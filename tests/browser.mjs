@@ -98,6 +98,8 @@ try {
   await page.locator('#layer-offset-x').fill('3');
   await page.locator('#layer-offset-x').press('Tab');
   assert.equal((await state()).layers[1].offset_x, 3);
+  assert.equal(await page.locator('.layer-row .layer-preview').count(), 2);
+  assert.ok((await state()).layers[1].thumbnail?.length > 0);
   await page.locator('#layer-offset-x').fill('0');
   await page.locator('#layer-offset-x').press('Tab');
   assert.equal((await state()).layers[1].offset_x, 0);

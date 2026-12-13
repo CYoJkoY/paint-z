@@ -325,7 +325,8 @@ function updateLayers() {
     const kind = document.createElement('small');
     kind.textContent = `${layer.group ? '组' : layer.text ? 'T' : 'RGBA'}${layer.locked ? ' 锁' : ''} · ${layer.offset_x},${layer.offset_y}`;
     row.style.paddingLeft = `${8 + layerDepth(layer.id, state.layers) * 14}px`;
-    row.append(visibility, name, kind);
+    const preview = layer.group ? null : layerPreview(layer);
+    row.append(visibility, ...(preview ? [preview] : []), name, kind);
     row.tabIndex = 0;
     row.onclick = () => command({ op: 'layer', index });
     row.onkeydown = (event) => { if (event.key === 'Enter') row.click(); };
@@ -341,6 +342,25 @@ function updateLayers() {
   element('layer-offset-x').value = layer.offset_x;
   element('layer-offset-y').value = layer.offset_y;
   element('edit-text').disabled = !layer.text;
+}
+
+function layerPreview(layer) {
+  if (!layer.thumbnail) return null;
+  const binary = atob(layer.thumbnail);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  const width = Math.max(1, Math.round(32 * state.width / Math.max(state.width, state.height)));
+  const height = Math.max(1, Math.round(32 * state.height / Math.max(state.width, state.height)));
+  const buffer = document.createElement('canvas');
+  buffer.width = width; buffer.height = height;
+  buffer.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bytes), width, height), 0, 0);
+  const preview = document.createElement('canvas');
+  preview.className = 'layer-preview';
+  preview.width = 32; preview.height = 32;
+  const context = preview.getContext('2d');
+  context.imageSmoothingEnabled = false;
+  context.drawImage(buffer, 0, 0, width, height, Math.floor((32 - width) / 2), Math.floor((32 - height) / 2), width, height);
+  return preview;
 }
 
 function layerDepth(id, layers) {

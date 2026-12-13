@@ -404,11 +404,28 @@ pub const Session = struct {
     }
 
     pub fn state(self: Session, allocator: Allocator) ![]u8 {
-        const LayerState = struct { name: []const u8, visible: bool, locked: bool, opacity: u8, mode: core.blend.Mode, text: ?core.Text, id: u32, parent: ?u32, group: bool, offset_x: i32, offset_y: i32 };
+        const LayerState = struct { name: []const u8, visible: bool, locked: bool, opacity: u8, mode: core.blend.Mode, text: ?core.Text, id: u32, parent: ?u32, group: bool, offset_x: i32, offset_y: i32, thumbnail: ?[]const u8 };
         const document = self.editor.document;
         const layers = try allocator.alloc(LayerState, document.layers.items.len);
         defer allocator.free(layers);
-        for (layers, document.layers.items) |*output, layer| output.* = .{ .name = layer.name, .visible = layer.visible, .locked = layer.locked, .opacity = layer.opacity, .mode = layer.mode, .text = layer.text, .id = layer.id, .parent = layer.parent, .group = layer.group, .offset_x = layer.offset_x, .offset_y = layer.offset_y };
+        var thumbnails: std.ArrayList([]u8) = .empty;
+        defer {
+            for (thumbnails.items) |bytes| allocator.free(bytes);
+            thumbnails.deinit(allocator);
+        }
+        for (layers, document.layers.items) |*output, layer| {
+            var thumbnail: ?[]const u8 = null;
+            if (!layer.group) {
+                var small = try core.transform.thumbnail(layer.pixels, 32);
+                defer small.deinit();
+                const rgba = try surfaceToRgba(allocator, small);
+                defer allocator.free(rgba);
+                const encoded = try allocator.alloc(u8, std.base64.standard.Encoder.calcSize(rgba.len));
+                thumbnail = std.base64.standard.Encoder.encode(encoded, rgba);
+                try thumbnails.append(allocator, encoded);
+            }
+            output.* = .{ .name = layer.name, .visible = layer.visible, .locked = layer.locked, .opacity = layer.opacity, .mode = layer.mode, .text = layer.text, .id = layer.id, .parent = layer.parent, .group = layer.group, .offset_x = layer.offset_x, .offset_y = layer.offset_y, .thumbnail = thumbnail };
+        }
         var labels = try self.editor.labels();
         defer labels.deinit(document.allocator);
         const branches = try self.editor.branches(allocator);
@@ -521,6 +538,7 @@ test "frontend selection, clipboard, history, locked layer and atomic errors" {
     const json = try session.state(std.testing.allocator);
     defer std.testing.allocator.free(json);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"locked\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"thumbnail\":\"") != null);
     const rgba = try session.render(std.testing.allocator);
     defer std.testing.allocator.free(rgba);
     try std.testing.expectEqual(8 * 6 * 4, rgba.len);
