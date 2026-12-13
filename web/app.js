@@ -150,7 +150,11 @@ function updateHistory() {
     const row = document.createElement('button');
     let depth = 0;
     for (let id = node.parent; id != null && byId.has(id); id = byId.get(id).parent) depth += 1;
-    row.textContent = `${'· '.repeat(depth)}${node.label}${path.has(node.id) ? '' : ' ⑂'}`;
+    const preview = historyPreview(node.id);
+    if (preview) row.append(preview);
+    const caption = document.createElement('span');
+    caption.textContent = `${'· '.repeat(depth)}${node.label}${path.has(node.id) ? '' : ' ⑂'}`;
+    row.append(caption);
     row.className = node.id === state.history_id ? 'active' : '';
     row.setAttribute('role', 'option');
     row.setAttribute('aria-selected', node.id === state.history_id);
@@ -159,6 +163,30 @@ function updateHistory() {
     row.onclick = () => command({ op: 'history_jump', history_id: node.id });
     list.append(row);
   });
+}
+
+const historyPreviews = new Map();
+
+function historyPreview(id) {
+  if (!wasm.pz_history_thumbnail) return null;
+  let bytes = historyPreviews.get(id);
+  if (!bytes) {
+    if (wasm.pz_history_thumbnail(id) !== 1) return null;
+    bytes = resultBytes();
+    historyPreviews.set(id, bytes);
+  }
+  const width = Math.max(1, Math.round(24 * state.width / Math.max(state.width, state.height)));
+  const height = Math.max(1, Math.round(24 * state.height / Math.max(state.width, state.height)));
+  const buffer = document.createElement('canvas');
+  buffer.width = width; buffer.height = height;
+  buffer.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bytes), width, height), 0, 0);
+  const preview = document.createElement('canvas');
+  preview.className = 'history-preview';
+  preview.width = 24; preview.height = 24;
+  const context = preview.getContext('2d');
+  context.imageSmoothingEnabled = false;
+  context.drawImage(buffer, 0, 0, width, height, Math.floor((24 - width) / 2), Math.floor((24 - height) / 2), width, height);
+  return preview;
 }
 
 function restoreImage() {
@@ -655,10 +683,10 @@ async function openFile(file) {
     if (!importAsLayer && dirty && !confirm('当前修改尚未保存，仍要打开新文件吗？')) return;
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (file.size > 256 * 1024 * 1024) throw new Error('文件超过 256 MB 限制');
-    const native = /\.(pzdoc|pdn|ora|png|bmp|tga|ppm)$/i.test(file.name);
+    const native = /\.(pzdoc|pdn|psd|ora|png|bmp|tga|ppm)$/i.test(file.name);
     if (native && !importAsLayer) {
       try { withInput(bytes, (pointer, length) => check(wasm.pz_open(pointer, length))); }
-      catch (error) { if (/\.(pzdoc|pdn|ora|tga|ppm)$/i.test(file.name)) throw error; await browserImport(file); }
+      catch (error) { if (/\.(pzdoc|pdn|psd|ora|tga|ppm)$/i.test(file.name)) throw error; await browserImport(file); }
     } else await browserImport(file);
     if (!importAsLayer) { documentName = file.name.replace(/\.[^.]+$/, ''); dirty = false; }
     else dirty = true;
@@ -667,7 +695,7 @@ async function openFile(file) {
 }
 
 async function browserImport(file) {
-  if (/\.(tga|ppm|pzdoc|ora)$/i.test(file.name)) throw new Error('导入图层暂不支持此格式；请打开文件或使用 CLI 转换为 PNG');
+  if (/\.(tga|ppm|pzdoc|psd|ora)$/i.test(file.name)) throw new Error('导入图层暂不支持此格式；请打开文件或使用 CLI 转换为 PNG');
   const bitmap = await createImageBitmap(file);
   try {
     if (bitmap.width > 32768 || bitmap.height > 32768 || bitmap.width * bitmap.height > 64 * 1024 * 1024) throw new Error('图像尺寸过大');

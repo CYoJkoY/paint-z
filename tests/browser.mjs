@@ -39,6 +39,8 @@ try {
   const alpha = await page.evaluate(() => document.getElementById('canvas').getContext('2d').getImageData(70, 58, 1, 1).data[3]);
   assert.ok(alpha > 0, 'brush gesture paints pixels');
   await command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 320, bottom: 240, filled: true, color: '#ff0000' });
+  await page.waitForSelector('#history-list .history-preview');
+  assert.ok(await page.locator('#history-list .history-preview').count() >= 2, 'History entries carry thumbnails');
   await command({ op: 'add_layer', name: 'Stamp target' });
   await page.locator('[data-tool="clone_stamp"]').click();
   assert.equal(await page.locator('#sample-merged-label').isVisible(), true);

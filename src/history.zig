@@ -201,6 +201,12 @@ pub const Editor = struct {
         return result;
     }
 
+    /// Materializes the full document state of a history node by id.
+    pub fn materializedDocument(self: *const Editor, id: usize) !Document {
+        for (self.nodes.items, 0..) |node, index| if (node.id == id) return self.materialize(index);
+        return error.InvalidHistoryPosition;
+    }
+
     /// Labels along the current path, oldest first; index `position()` is the
     /// current state.
     pub fn labels(self: *const Editor) !std.ArrayListUnmanaged([]const u8) {

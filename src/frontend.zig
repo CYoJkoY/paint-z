@@ -454,6 +454,18 @@ pub const Session = struct {
         }, .{});
     }
 
+    /// Renders a small RGBA preview of the document stored at one history node,
+    /// so the history panel can show what each entry looks like.
+    pub fn historyThumbnail(self: Session, allocator: Allocator, history_id: usize) ![]u8 {
+        var document = try self.editor.materializedDocument(history_id);
+        defer document.deinit();
+        var composite = try document.composite();
+        defer composite.deinit();
+        var small = try core.transform.thumbnail(composite, 24);
+        defer small.deinit();
+        return surfaceToRgba(allocator, small);
+    }
+
     pub fn render(self: Session, allocator: Allocator) ![]u8 {
         var pixels = try self.editor.document.composite();
         defer pixels.deinit();
@@ -630,6 +642,24 @@ test "branching history keeps abandoned states reachable by id" {
     try session.apply(.{ .op = .history_jump, .history_id = abandoned }, &.{});
     try std.testing.expectEqual(255, session.editor.document.activePixels().get(3, 3).red);
     try std.testing.expectEqual(0, session.editor.document.activePixels().get(1, 1).green);
+}
+
+test "history thumbnails render each node's own state" {
+    var session = try Session.init(std.testing.allocator, 8, 8);
+    defer session.deinit();
+    try session.apply(.{ .op = .rectangle, .right = 8, .bottom = 8, .filled = true, .color = "#ff0000" }, &.{});
+    const painted = session.editor.nodes.items[session.editor.current].id;
+    const open = session.editor.nodes.items[0].id;
+    const painted_pixels = try session.historyThumbnail(std.testing.allocator, painted);
+    defer std.testing.allocator.free(painted_pixels);
+    const open_pixels = try session.historyThumbnail(std.testing.allocator, open);
+    defer std.testing.allocator.free(open_pixels);
+    try std.testing.expectEqual(painted_pixels.len, open_pixels.len);
+    var painted_red: u8 = 0;
+    for (0..painted_pixels.len / 4) |index| painted_red = @max(painted_red, painted_pixels[index * 4]);
+    try std.testing.expectEqual(@as(u8, 255), painted_red);
+    for (0..open_pixels.len / 4) |index| try std.testing.expectEqual(@as(u8, 0), open_pixels[index * 4 + 3]);
+    try std.testing.expectError(error.InvalidHistoryPosition, session.historyThumbnail(std.testing.allocator, 9999));
 }
 
 test "mask grips keep locked pixels fixed while pixel grips reject locks" {

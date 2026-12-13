@@ -138,6 +138,10 @@ for (const format of [1, 2, 3, 4]) {
   assert.equal(state().width, 32);
   assert.equal(state().height, 24);
 }
+input(new TextEncoder().encode('8BPS'), (pointer, length) => assert.equal(wasm.pz_open(pointer, length), 0));
+assert.equal(state().width, 32);
+check(wasm.pz_history_thumbnail(state().history_id));
+assert.ok(result().length > 0, 'history thumbnails are exposed over the Wasm ABI');
 input(new TextEncoder().encode('{"op":"unknown"}'), (pointer, length) => assert.equal(wasm.pz_apply(pointer, length, 0, 0), 0));
 assert.equal(state().width, 32);
 wasm.pz_dispose();

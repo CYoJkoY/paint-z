@@ -115,7 +115,9 @@ parent/child; `seek(id)` jumps to any node by its stable id (used by the
 `history-id` CLI command and the clickable history panel); `jump(position)`
 moves along the current path. `labels()` returns the current path
 oldest-to-newest, and `branches()` reports every node with its parent, label
-and tile count. Dropping an uncommitted `Edit` deinitializes the working copy,
+and tile count. `materializedDocument(id)` rebuilds a node's full state so the
+history panel can render a small thumbnail per entry through the
+`pz_history_thumbnail` Wasm export. Dropping an uncommitted `Edit` deinitializes the working copy,
 which is the rollback path.
 
 ## Plugins

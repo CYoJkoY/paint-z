@@ -96,6 +96,12 @@ export fn pz_mask() u32 {
     return 1;
 }
 
+export fn pz_history_thumbnail(id: usize) u32 {
+    const active = current() catch |err| return failure(err);
+    replaceOutput(active.historyThumbnail(allocator, id) catch |err| return failure(err));
+    return 1;
+}
+
 export fn pz_encode(format: u32) u32 {
     const active = current() catch |err| return failure(err);
     if (format == 0) {
