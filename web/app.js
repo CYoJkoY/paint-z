@@ -30,7 +30,7 @@ const tools = [
   ['stroke', '画笔', 'B', '●'], ['pencil', '铅笔', 'P', '✎'], ['erase', '橡皮', 'E', '▰'], ['picker', '取色', 'K', '◉'],
   ['flood', '油漆桶', 'F', '▾'], ['gradient', '渐变', 'G', '◧'], ['line', '直线', '', '╱'], ['rectangle', '矩形', '', '□'],
   ['ellipse', '椭圆', '', '○'], ['select_rectangle', '矩形选区', 'S', '▧'], ['select_ellipse', '椭圆选区', '', '◌'], ['select_lasso', '套索', 'L', '⌁'],
-  ['select_wand', '魔棒', 'W', '✧'], ['text', '文字', 'T', 'T'], ['clone_stamp', '仿制图章', 'C', '♟'], ['heal', '修复画笔', '', '✚'], ['smudge', '涂抹', '', '≈'], ['dodge', '亮部', 'O', '☼'], ['burn', '暗部', 'U', '☾'], ['move_pixels', '移动像素', 'M', '↔'], ['move_selection', '移动选区', 'V', '⬚'], ['hand', '抓手', 'H', '✋'],
+  ['select_wand', '魔棒', 'W', '✧'], ['text', '文字', 'T', 'T'], ['clone_stamp', '仿制图章', 'C', '♟'], ['heal', '修复画笔', '', '✚'], ['smudge', '涂抹', '', '≈'], ['dodge', '变亮', 'O', '☼'], ['burn', '变暗', 'U', '☾'], ['move_pixels', '移动像素', 'M', '↔'], ['move_selection', '移动选区', 'V', '⬚'], ['hand', '抓手', 'H', '✋'],
 ];
 const blendNames = {
   normal: '正常', multiply: '正片叠底', additive: '相加', color_burn: '颜色加深', color_dodge: '颜色减淡', reflect: '反射', glow: '发光', overlay: '叠加',
@@ -344,7 +344,7 @@ function layerDepth(id, layers) {
 
 function selectTool(tool) {
   currentTool = tool;
-  for (const button of element('tools').children) button.classList.toggle('active', button.dataset.tool === tool);
+  for (const button of element('tools').querySelectorAll('[data-tool]')) button.classList.toggle('active', button.dataset.tool === tool);
   element('sample-merged-label').hidden = tool !== 'clone_stamp';
   element('strength-label').hidden = !['dodge', 'burn'].includes(tool);
   element('tone-range-label').hidden = !['dodge', 'burn'].includes(tool);
@@ -595,10 +595,37 @@ function setZoom(value) {
   layoutCanvas(); drawOverlay();
 }
 
-for (const [tool, name, shortcut, icon] of tools) {
+function addToolButton(parent, [tool, name, shortcut, icon], tonal = false) {
   const button = document.createElement('button');
-  button.dataset.tool = tool; button.title = `${name}${shortcut ? ` (${shortcut})` : ''}`; button.setAttribute('aria-label', name); button.textContent = icon;
-  button.onclick = () => selectTool(tool); element('tools').append(button);
+  button.dataset.tool = tool;
+  button.title = `${name}${shortcut ? ` (${shortcut})` : ''}${tonal ? ' · 在画布上拖动以调整已有颜色' : ''}`;
+  button.setAttribute('aria-label', name);
+  if (tonal) {
+    const symbol = document.createElement('span');
+    symbol.className = 'tool-symbol';
+    symbol.setAttribute('aria-hidden', 'true');
+    symbol.textContent = icon;
+    const label = document.createElement('span');
+    label.className = 'tool-label';
+    label.textContent = name;
+    button.append(symbol, label);
+  } else button.textContent = icon;
+  button.onclick = () => selectTool(tool);
+  parent.append(button);
+}
+
+const toolsElement = element('tools');
+const tonalTools = document.createElement('section');
+tonalTools.className = 'tonal-tools';
+tonalTools.setAttribute('aria-label', '明暗工具');
+const tonalHeading = document.createElement('h2');
+tonalHeading.textContent = '明暗';
+tonalTools.append(tonalHeading);
+for (const entry of tools.filter(([tool]) => ['dodge', 'burn'].includes(tool))) addToolButton(tonalTools, entry, true);
+for (const entry of tools) {
+  if (['dodge', 'burn'].includes(entry[0])) continue;
+  if (entry[0] === 'move_pixels') toolsElement.append(tonalTools);
+  addToolButton(toolsElement, entry);
 }
 for (const [value, name] of Object.entries(blendNames)) element('layer-blend').add(new Option(name, value));
 for (const [value, name] of Object.entries(effectNames)) element('effect-kind').add(new Option(name, value));

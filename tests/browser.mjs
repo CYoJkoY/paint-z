@@ -40,8 +40,12 @@ try {
   assert.deepEqual(stamped, [255, 0, 0, 255], 'Clone Stamp samples the composite into an empty layer');
   await command({ op: 'delete_layer', index: 1 });
   await page.locator('[data-tool="dodge"]').click();
+  assert.equal(await page.locator('.tonal-tools [data-tool="dodge"]').isVisible(), true, 'Dodge is presented in the dedicated left-side tonal tool group');
+  assert.equal(await page.locator('.tonal-tools [data-tool="burn"]').getAttribute('aria-label'), '变暗');
+  assert.equal(await page.locator('[data-tool="dodge"]').getAttribute('aria-label'), '变亮');
   assert.equal(await page.locator('#strength-label').isVisible(), true);
   assert.equal(await page.locator('#tone-range-label').isVisible(), true);
+  assert.match(await page.locator('#tone-range-label').textContent(), /目标色调/);
   await page.locator('#tone-range').selectOption('midtones');
   const dodgeBounds = await page.locator('#overlay').boundingBox();
   const beforeDodge = await page.evaluate(() => document.getElementById('canvas').getContext('2d').getImageData(120, 90, 1, 1).data[1]);

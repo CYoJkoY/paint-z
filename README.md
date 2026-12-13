@@ -104,9 +104,10 @@ Paint.NET-flavoured dark UI (`index.html`, `style.css`, `app.js`) and a small
 static server. The UI exposes brush, pencil, eraser, colour picker, bucket,
 gradient, line, rectangle, ellipse, rectangular/elliptical/lasso/magic-wand
 selection, text, clone stamp (active layer or visible composite sampling),
-healing brush, smudge, and separate dodge/burn brush tools in the left toolbox.
-They paint highlights or shadows directly onto existing pixels, with adjustable
-strength and shadow/midtone/highlight targeting; move-pixels,
+healing brush, and smudge. A dedicated **明暗** group in the left toolbox holds
+the `变亮` and `变暗` brush tools: drag across existing pixels to lighten or
+darken them while retaining their alpha, with adjustable strength and
+shadow/midtone/highlight targeting; move-pixels,
 move-selection and hand tools; layer visibility, name, blend mode, opacity,
 lock and grouping (nest/unnest into groups); ruler, pixel grid, zoom and pan;
 and dialogs for new/resize, text, effects (with a cancellable background
