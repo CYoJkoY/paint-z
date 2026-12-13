@@ -86,6 +86,11 @@ pub const Perspective = struct {
     }
 };
 
+pub const GridWarp = struct {
+    points: [9]Point,
+    filter: Filter = .bilinear,
+};
+
 const Mapping = struct {
     matrix: [9]f64,
 
@@ -323,6 +328,57 @@ pub fn perspective(source: *Document, operation: Perspective, selection_only: bo
     try selectedMapped(source, bounds, mapping, operation.filter, selection_only);
 }
 
+pub fn gridWarp(source: *Document, operation: GridWarp) !void {
+    const original_document = source.*;
+    _ = try source.editablePixels();
+    var mappings: [4]Mapping = undefined;
+    for (0..2) |row| for (0..2) |column| {
+        const top_left = operation.points[row * 3 + column];
+        const top_right = operation.points[row * 3 + column + 1];
+        const bottom_right = operation.points[(row + 1) * 3 + column + 1];
+        const bottom_left = operation.points[(row + 1) * 3 + column];
+        mappings[row * 2 + column] = try (Perspective{ .corners = .{ top_left, top_right, bottom_right, bottom_left } }).inverse();
+    };
+    var working = try original_document.clone();
+    errdefer working.deinit();
+    const active = original_document.active;
+    var warped = try Surface.init(original_document.allocator, original_document.layers.items[active].pixels.width, original_document.layers.items[active].pixels.height);
+    defer warped.deinit();
+    const offset = original_document.offset(active);
+    for (0..warped.height) |row| for (0..warped.width) |column| {
+        const target_x = @as(f64, @floatFromInt(column)) + @as(f64, @floatFromInt(offset.horizontal)) + 0.5;
+        const target_y = @as(f64, @floatFromInt(row)) + @as(f64, @floatFromInt(offset.vertical)) + 0.5;
+        var value = original_document.layers.items[active].pixels.get(@intCast(column), @intCast(row));
+        var found = false;
+        for (0..2) |grid_y| for (0..2) |grid_x| {
+            const mapping = mappings[grid_y * 2 + grid_x];
+            const uv = mapping.at(target_x, target_y) orelse continue;
+            if (uv.horizontal < 0 or uv.horizontal > 1 or uv.vertical < 0 or uv.vertical > 1) continue;
+            const source_x = (@as(f64, @floatFromInt(grid_x)) + uv.horizontal) * @as(f64, @floatFromInt(original_document.width)) / 2 - 0.5 - @as(f64, @floatFromInt(offset.horizontal));
+            const source_y = (@as(f64, @floatFromInt(grid_y)) + uv.vertical) * @as(f64, @floatFromInt(original_document.height)) / 2 - 0.5 - @as(f64, @floatFromInt(offset.vertical));
+            value = sample(original_document.layers.items[active].pixels, source_x, source_y, operation.filter, .transparent);
+            found = true;
+            break;
+        };
+        const global_x = @as(i32, @intCast(column)) + offset.horizontal;
+        const global_y = @as(i32, @intCast(row)) + offset.vertical;
+        if (original_document.selection) |selection| {
+            const coverage = selection.coverage(global_x, global_y);
+            if (coverage < 255) value = blendForSelection(original_document.layers.items[active].pixels.get(@intCast(column), @intCast(row)), value, coverage);
+        }
+        if (!found and original_document.selection != null and original_document.selection.?.coverage(global_x, global_y) < 255) value = original_document.layers.items[active].pixels.get(@intCast(column), @intCast(row));
+        try warped.set(@intCast(column), @intCast(row), value);
+    };
+    working.layers.items[active].pixels.deinit();
+    working.layers.items[active].pixels = try warped.clone();
+    source.deinit();
+    source.* = working;
+}
+
+fn blendForSelection(original: Color, transformed: Color, coverage: u8) Color {
+    return @import("blend.zig").composite(original, transformed, .normal, coverage);
+}
+
 fn selectedMapped(source: *Document, bounds: Rect, mapping: Mapping, filter: Filter, selection_only: bool) !void {
     var working = try source.clone();
     errdefer working.deinit();
@@ -407,6 +463,38 @@ test "thumbnail fits inside its box while preserving aspect ratio" {
     defer enlarged.deinit();
     try std.testing.expectEqual(@as(u32, 16), enlarged.width);
     try std.testing.expectEqual(@as(u32, 11), enlarged.height);
+}
+
+test "three by three grid warp keeps an undistorted image unchanged" {
+    var canvas = try Document.init(std.testing.allocator, 4, 4);
+    defer canvas.deinit();
+    for (0..4) |row| for (0..4) |column| try canvas.activePixels().set(@intCast(column), @intCast(row), Color.rgba(@intCast(column * 60), @intCast(row * 60), 0, 255));
+    try gridWarp(&canvas, .{ .points = .{
+        .{ .horizontal = 0, .vertical = 0 }, .{ .horizontal = 2, .vertical = 0 }, .{ .horizontal = 4, .vertical = 0 },
+        .{ .horizontal = 0, .vertical = 2 }, .{ .horizontal = 2, .vertical = 2 }, .{ .horizontal = 4, .vertical = 2 },
+        .{ .horizontal = 0, .vertical = 4 }, .{ .horizontal = 2, .vertical = 4 }, .{ .horizontal = 4, .vertical = 4 },
+    }, .filter = .nearest });
+    for (0..4) |row| for (0..4) |column| try std.testing.expect(canvas.activePixels().get(@intCast(column), @intCast(row)).eql(Color.rgba(@intCast(column * 60), @intCast(row * 60), 0, 255)));
+}
+
+test "three by three grid warp moves pixels when its center handle moves" {
+    var canvas = try Document.init(std.testing.allocator, 8, 8);
+    defer canvas.deinit();
+    for (0..8) |row| for (0..8) |column| try canvas.activePixels().set(@intCast(column), @intCast(row), Color.rgba(@intCast(column * 30), @intCast(row * 30), 0, 255));
+    var before = try canvas.clone();
+    defer before.deinit();
+    var points = [9]Point{
+        .{ .horizontal = 0, .vertical = 0 }, .{ .horizontal = 4, .vertical = 0 }, .{ .horizontal = 8, .vertical = 0 },
+        .{ .horizontal = 0, .vertical = 4 }, .{ .horizontal = 4, .vertical = 4 }, .{ .horizontal = 8, .vertical = 4 },
+        .{ .horizontal = 0, .vertical = 8 }, .{ .horizontal = 4, .vertical = 8 }, .{ .horizontal = 8, .vertical = 8 },
+    };
+    points[4].horizontal = 5;
+    try gridWarp(&canvas, .{ .points = points, .filter = .nearest });
+    var changed: usize = 0;
+    for (0..8) |row| for (0..8) |column| {
+        if (!canvas.activePixels().get(@intCast(column), @intCast(row)).eql(before.activePixels().get(@intCast(column), @intCast(row)))) changed += 1;
+    };
+    try std.testing.expect(changed > 0);
 }
 
 test "bicubic stays in range and nearest preserves hard edges" {

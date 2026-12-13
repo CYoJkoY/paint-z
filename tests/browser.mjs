@@ -230,6 +230,15 @@ try {
   await page.locator('#fit').click();
   await page.locator('#help').click();
   await page.locator('#help-dialog button').click();
+  await command({ op: 'new', width: 32, height: 32 });
+  await command({ op: 'rectangle', right: 16, bottom: 16, filled: true, color: '#d23e36' });
+  const gridBounds = await page.locator('#overlay').boundingBox();
+  await page.locator('[data-tool="grid_warp"]').click();
+  await page.mouse.move(gridBounds.x + 16, gridBounds.y + 16);
+  await page.mouse.down();
+  await page.mouse.move(gridBounds.x + 22, gridBounds.y + 16, { steps: 4 });
+  await page.mouse.up();
+  assert.equal((await state()).undo, 2, 'grid warp commits a reversible mesh transform');
   const count = () => page.locator('#brush-preset').locator('option', { hasText: '细节笔' }).count();
   assert.equal(await count(), 1);
   await page.reload();
