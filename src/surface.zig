@@ -1,0 +1,107 @@
+const std = @import("std");
+const Color = @import("color.zig").Color;
+const Allocator = std.mem.Allocator;
+
+pub const tile_side = 32;
+pub const max_pixels = 64 * 1024 * 1024;
+const Tile = struct { references: usize = 1, pixels: [tile_side * tile_side]Color = @splat(.transparent) };
+
+pub const Surface = struct {
+    allocator: Allocator,
+    width: u32,
+    height: u32,
+    columns: usize,
+    tiles: []?*Tile,
+
+    pub fn init(allocator: Allocator, width: u32, height: u32) !Surface {
+        try validateDimensions(width, height);
+        const columns = (@as(usize, width) + tile_side - 1) / tile_side;
+        const rows = (@as(usize, height) + tile_side - 1) / tile_side;
+        const tiles = try allocator.alloc(?*Tile, columns * rows);
+        @memset(tiles, null);
+        return .{ .allocator = allocator, .width = width, .height = height, .columns = columns, .tiles = tiles };
+    }
+
+    pub fn deinit(self: *Surface) void {
+        for (self.tiles) |tile| if (tile) |present| self.release(present);
+        self.allocator.free(self.tiles);
+        self.* = undefined;
+    }
+
+    fn release(self: *Surface, tile: *Tile) void {
+        tile.references -= 1;
+        if (tile.references == 0) self.allocator.destroy(tile);
+    }
+
+    pub fn clone(self: Surface) !Surface {
+        const tiles = try self.allocator.dupe(?*Tile, self.tiles);
+        for (tiles) |tile| if (tile) |present| {
+            present.references += 1;
+        };
+        var result = self;
+        result.tiles = tiles;
+        return result;
+    }
+
+    pub fn get(self: Surface, horizontal: i32, vertical: i32) Color {
+        if (horizontal < 0 or vertical < 0 or horizontal >= self.width or vertical >= self.height) return .transparent;
+        const column: usize = @intCast(horizontal);
+        const row: usize = @intCast(vertical);
+        const tile = self.tiles[(row / tile_side) * self.columns + column / tile_side] orelse return .transparent;
+        return tile.pixels[(row % tile_side) * tile_side + column % tile_side];
+    }
+
+    pub fn set(self: *Surface, horizontal: i32, vertical: i32, value: Color) !void {
+        if (horizontal < 0 or vertical < 0 or horizontal >= self.width or vertical >= self.height) return;
+        if (self.get(horizontal, vertical).eql(value)) return;
+        const column: usize = @intCast(horizontal);
+        const row: usize = @intCast(vertical);
+        const slot = &self.tiles[(row / tile_side) * self.columns + column / tile_side];
+        if (slot.*) |tile| {
+            if (tile.references > 1) {
+                const replacement = try self.allocator.create(Tile);
+                replacement.* = tile.*;
+                replacement.references = 1;
+                self.release(tile);
+                slot.* = replacement;
+            }
+        } else {
+            const replacement = try self.allocator.create(Tile);
+            replacement.* = .{};
+            slot.* = replacement;
+        }
+        slot.*.?.pixels[(row % tile_side) * tile_side + column % tile_side] = value;
+    }
+
+    pub fn fill(self: *Surface, value: Color) !void {
+        for (0..self.height) |row| for (0..self.width) |column| try self.set(@intCast(column), @intCast(row), value);
+    }
+
+    pub fn allocatedTiles(self: Surface) usize {
+        var count: usize = 0;
+        for (self.tiles) |tile| if (tile != null) {
+            count += 1;
+        };
+        return count;
+    }
+};
+
+pub fn validateDimensions(width: u32, height: u32) !void {
+    if (width == 0 or height == 0 or width > 32768 or height > 32768 or @as(u64, width) * height > max_pixels) return error.InvalidDimensions;
+}
+
+test "sparse tiles copy only on mutation and clip outside canvas" {
+    var original = try Surface.init(std.testing.allocator, 65, 40);
+    defer original.deinit();
+    try std.testing.expectEqual(0, original.allocatedTiles());
+    try original.set(32, 31, .white);
+    var snapshot = try original.clone();
+    defer snapshot.deinit();
+    try original.set(32, 31, .black);
+    try std.testing.expect(snapshot.get(32, 31).eql(.white));
+    try std.testing.expect(original.get(32, 31).eql(.black));
+    try original.set(-1, 0, .white);
+    try std.testing.expect(original.get(-1, 0).eql(.transparent));
+    try std.testing.expectEqual(1, original.allocatedTiles());
+    try std.testing.expectError(error.InvalidDimensions, Surface.init(std.testing.allocator, 0, 8));
+}

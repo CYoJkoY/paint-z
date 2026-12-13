@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title description">
+  <title id="title">paint.zig mark</title>
+  <desc id="description">A single-color Zig Z whose diagonal is a lightning-shaped paintbrush.</desc>
+  <defs>
+    <mask id="bristles" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect width="512" height="512" fill="white"/>
+      <g fill="none" stroke="black" stroke-linecap="round">
+        <path d="M 138 387 L 161 357" stroke-width="5"/>
+        <path d="M 151 390 L 174 361" stroke-width="4"/>
+      </g>
+    </mask>
+  </defs>
+  <g fill="#B78045" mask="url(#bristles)">
+    <path d="M 180 137 H 353 V 190 H 136 Z"/>
+    <path d="M 221 322 H 376 L 332 375 H 177 Z"/>
+    <path d="M 407 87 L 329 235 L 304 220 L 237 301 L 201 273 L 270 192 L 222 213 Z"/>
+    <path d="M 197 278 L 233 306 L 213 330 L 177 302 Z"/>
+    <path d="M 173 307 L 209 335 L 175 379 Q 154 401 112 414 Q 125 395 127 378 L 140 348 Z"/>
+  </g>
+</svg>

@@ -1,0 +1,29 @@
+const std = @import("std");
+
+pub fn build(builder: *std.Build) void {
+    const target = builder.standardTargetOptions(.{});
+    const optimize = builder.standardOptimizeOption(.{});
+    const core = builder.addModule("paintz", .{
+        .root_source_file = builder.path("src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const executable = builder.addExecutable(.{
+        .name = "paint-z",
+        .root_module = builder.createModule(.{
+            .root_source_file = builder.path("src/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "paintz", .module = core }},
+        }),
+    });
+    builder.installArtifact(executable);
+    const run = builder.addRunArtifact(executable);
+    run.addPassthruArgs();
+    builder.step("run", "Run the paint-z command line editor").dependOn(&run.step);
+    const tests = builder.addRunArtifact(builder.addTest(.{ .root_module = core }));
+    const cli_tests = builder.addRunArtifact(builder.addTest(.{ .root_module = executable.root_module }));
+    const test_step = builder.step("test", "Run core and command tests with leak detection");
+    test_step.dependOn(&tests.step);
+    test_step.dependOn(&cli_tests.step);
+}

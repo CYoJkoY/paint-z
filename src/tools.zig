@@ -1,0 +1,206 @@
+const std = @import("std");
+const Surface = @import("surface.zig").Surface;
+const Color = @import("color.zig").Color;
+const scale = @import("color.zig").scale;
+const blend = @import("blend.zig");
+
+pub const Point = struct { horizontal: f64, vertical: f64 };
+pub const Rect = struct {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+
+    pub fn contains(self: Rect, horizontal: i32, vertical: i32) bool {
+        return horizontal >= self.left and horizontal < self.right and vertical >= self.top and vertical < self.bottom;
+    }
+};
+
+pub const Brush = struct {
+    color: Color = .black,
+    diameter: f64 = 8,
+    hardness: f64 = 1,
+    opacity: u8 = 255,
+    erase: bool = false,
+    selection: ?Rect = null,
+
+    fn validate(self: Brush) !void {
+        if (!std.math.isFinite(self.diameter) or self.diameter <= 0 or self.diameter > 32768 or !std.math.isFinite(self.hardness) or self.hardness < 0 or self.hardness > 1) return error.InvalidBrush;
+    }
+};
+
+fn validatePoint(point: Point) !void {
+    if (!std.math.isFinite(point.horizontal) or !std.math.isFinite(point.vertical) or @abs(point.horizontal) > 1_000_000 or @abs(point.vertical) > 1_000_000) return error.InvalidCoordinate;
+}
+
+fn distanceSquared(point: Point, start: Point, end: Point) f64 {
+    const delta_horizontal = end.horizontal - start.horizontal;
+    const delta_vertical = end.vertical - start.vertical;
+    const length_squared = delta_horizontal * delta_horizontal + delta_vertical * delta_vertical;
+    const fraction = if (length_squared == 0) 0 else std.math.clamp(((point.horizontal - start.horizontal) * delta_horizontal + (point.vertical - start.vertical) * delta_vertical) / length_squared, 0, 1);
+    const horizontal = point.horizontal - start.horizontal - fraction * delta_horizontal;
+    const vertical = point.vertical - start.vertical - fraction * delta_vertical;
+    return horizontal * horizontal + vertical * vertical;
+}
+
+fn apply(surface: *Surface, horizontal: i32, vertical: i32, brush: Brush, coverage: u8) !void {
+    if (coverage == 0) return;
+    if (brush.selection) |selection| if (!selection.contains(horizontal, vertical)) return;
+    const opacity = scale(coverage, brush.opacity);
+    const original = surface.get(horizontal, vertical);
+    if (brush.erase) {
+        var result = original;
+        result.alpha = scale(result.alpha, 255 - @as(u32, scale(opacity, brush.color.alpha)));
+        if (result.alpha == 0) result = .transparent;
+        try surface.set(horizontal, vertical, result);
+    } else {
+        try surface.set(horizontal, vertical, blend.composite(original, brush.color, .normal, opacity));
+    }
+}
+
+pub fn stroke(surface: *Surface, points: []const Point, brush: Brush) !void {
+    try brush.validate();
+    if (points.len == 0) return;
+    if (points.len > 1_000_000) return error.TooManyPoints;
+    var left = points[0].horizontal;
+    var right = left;
+    var top = points[0].vertical;
+    var bottom = top;
+    for (points) |point| {
+        try validatePoint(point);
+        left = @min(left, point.horizontal);
+        right = @max(right, point.horizontal);
+        top = @min(top, point.vertical);
+        bottom = @max(bottom, point.vertical);
+    }
+    const radius = brush.diameter / 2;
+    const feather = @max(1, radius * (1 - brush.hardness));
+    const minimum_horizontal: usize = @intFromFloat(std.math.clamp(@floor(left - radius - 1), 0, @as(f64, @floatFromInt(surface.width))));
+    const maximum_horizontal: usize = @intFromFloat(std.math.clamp(@ceil(right + radius + 1), 0, @as(f64, @floatFromInt(surface.width))));
+    const minimum_vertical: usize = @intFromFloat(std.math.clamp(@floor(top - radius - 1), 0, @as(f64, @floatFromInt(surface.height))));
+    const maximum_vertical: usize = @intFromFloat(std.math.clamp(@ceil(bottom + radius + 1), 0, @as(f64, @floatFromInt(surface.height))));
+    for (minimum_vertical..maximum_vertical) |row| for (minimum_horizontal..maximum_horizontal) |column| {
+        const sample: Point = .{ .horizontal = @as(f64, @floatFromInt(column)) + 0.5, .vertical = @as(f64, @floatFromInt(row)) + 0.5 };
+        var nearest = distanceSquared(sample, points[0], points[0]);
+        for (points[0 .. points.len - 1], points[1..]) |start, end| nearest = @min(nearest, distanceSquared(sample, start, end));
+        const coverage = std.math.clamp((radius + 0.5 - @sqrt(nearest)) / feather, 0, 1);
+        try apply(surface, @intCast(column), @intCast(row), brush, @intFromFloat(@round(255 * coverage)));
+    };
+}
+
+pub const Shape = enum { rectangle, ellipse };
+
+pub fn shape(surface: *Surface, bounds: Rect, kind: Shape, filled: bool, brush: Brush) !void {
+    try brush.validate();
+    if (bounds.left >= bounds.right or bounds.top >= bounds.bottom) return error.InvalidRectangle;
+    const width = @as(f64, @floatFromInt(@as(i64, bounds.right) - bounds.left));
+    const height = @as(f64, @floatFromInt(@as(i64, bounds.bottom) - bounds.top));
+    const center_horizontal = @as(f64, @floatFromInt(bounds.left)) + width / 2;
+    const center_vertical = @as(f64, @floatFromInt(bounds.top)) + height / 2;
+    const first_row: usize = @intCast(std.math.clamp(bounds.top, 0, @as(i32, @intCast(surface.height))));
+    const last_row: usize = @intCast(std.math.clamp(bounds.bottom, 0, @as(i32, @intCast(surface.height))));
+    const first_column: usize = @intCast(std.math.clamp(bounds.left, 0, @as(i32, @intCast(surface.width))));
+    const last_column: usize = @intCast(std.math.clamp(bounds.right, 0, @as(i32, @intCast(surface.width))));
+    for (first_row..last_row) |row| for (first_column..last_column) |column| {
+        const horizontal: f64 = @as(f64, @floatFromInt(column)) + 0.5;
+        const vertical: f64 = @as(f64, @floatFromInt(row)) + 0.5;
+        const distance = switch (kind) {
+            .rectangle => @min(width / 2 - @abs(horizontal - center_horizontal), height / 2 - @abs(vertical - center_vertical)),
+            .ellipse => (1 - @sqrt(std.math.pow(f64, (horizontal - center_horizontal) / (width / 2), 2) + std.math.pow(f64, (vertical - center_vertical) / (height / 2), 2))) * @min(width, height) / 2,
+        };
+        var coverage = std.math.clamp(distance + 0.5, 0, 1);
+        if (!filled) coverage *= std.math.clamp(brush.diameter + 0.5 - distance, 0, 1);
+        try apply(surface, @intCast(column), @intCast(row), brush, @intFromFloat(@round(coverage * 255)));
+    };
+}
+
+fn similar(left: Color, right: Color, tolerance: u8) bool {
+    inline for (.{ "red", "green", "blue", "alpha" }) |field| {
+        if (@abs(@as(i16, @field(left, field)) - @as(i16, @field(right, field))) > tolerance) return false;
+    }
+    return true;
+}
+
+pub fn floodFill(surface: *Surface, horizontal: i32, vertical: i32, brush: Brush, tolerance: u8) !usize {
+    try brush.validate();
+    if (horizontal < 0 or vertical < 0 or horizontal >= surface.width or vertical >= surface.height) return 0;
+    if (brush.selection) |selection| if (!selection.contains(horizontal, vertical)) return 0;
+    const target = surface.get(horizontal, vertical);
+    const count = @as(usize, surface.width) * surface.height;
+    const visited = try surface.allocator.alloc(bool, count);
+    defer surface.allocator.free(visited);
+    @memset(visited, false);
+    var queue: std.ArrayList(usize) = .empty;
+    defer queue.deinit(surface.allocator);
+    const seed = @as(usize, @intCast(vertical)) * surface.width + @as(usize, @intCast(horizontal));
+    try queue.append(surface.allocator, seed);
+    visited[seed] = true;
+    var cursor: usize = 0;
+    var changed: usize = 0;
+    while (cursor < queue.items.len) : (cursor += 1) {
+        const index = queue.items[cursor];
+        const column: i32 = @intCast(index % surface.width);
+        const row: i32 = @intCast(index / surface.width);
+        if (brush.selection) |selection| if (!selection.contains(column, row)) continue;
+        if (!similar(surface.get(column, row), target, tolerance)) continue;
+        try apply(surface, column, row, brush, 255);
+        changed += 1;
+        const neighbors = [_][2]i32{ .{ column - 1, row }, .{ column + 1, row }, .{ column, row - 1 }, .{ column, row + 1 } };
+        for (neighbors) |neighbor| {
+            if (neighbor[0] < 0 or neighbor[1] < 0 or neighbor[0] >= surface.width or neighbor[1] >= surface.height) continue;
+            const next = @as(usize, @intCast(neighbor[1])) * surface.width + @as(usize, @intCast(neighbor[0]));
+            if (visited[next]) continue;
+            try queue.append(surface.allocator, next);
+            visited[next] = true;
+        }
+    }
+    return changed;
+}
+
+pub fn gradient(surface: *Surface, start: Point, end: Point, first: Color, last: Color, selection: ?Rect) !void {
+    try validatePoint(start);
+    try validatePoint(end);
+    const delta_horizontal = end.horizontal - start.horizontal;
+    const delta_vertical = end.vertical - start.vertical;
+    const length_squared = delta_horizontal * delta_horizontal + delta_vertical * delta_vertical;
+    if (length_squared == 0) return error.InvalidGradient;
+    for (0..surface.height) |row| for (0..surface.width) |column| {
+        const fraction = std.math.clamp(((@as(f64, @floatFromInt(column)) + 0.5 - start.horizontal) * delta_horizontal + (@as(f64, @floatFromInt(row)) + 0.5 - start.vertical) * delta_vertical) / length_squared, 0, 1);
+        const alpha = (1 - fraction) * @as(f64, @floatFromInt(first.alpha)) + fraction * @as(f64, @floatFromInt(last.alpha));
+        var value: Color = .{ .alpha = @intFromFloat(@round(alpha)) };
+        if (alpha > 0) inline for (.{ "red", "green", "blue" }) |field| {
+            @field(value, field) = @intFromFloat(@round(((1 - fraction) * @as(f64, @floatFromInt(@as(u32, @field(first, field)) * first.alpha)) + fraction * @as(f64, @floatFromInt(@as(u32, @field(last, field)) * last.alpha))) / alpha));
+        };
+        try apply(surface, @intCast(column), @intCast(row), .{ .color = value, .selection = selection }, 255);
+    };
+}
+
+test "continuous brush coverage does not accumulate at overlapping path segments" {
+    var surface = try Surface.init(std.testing.allocator, 20, 20);
+    defer surface.deinit();
+    const points = [_]Point{ .{ .horizontal = 2.5, .vertical = 5.5 }, .{ .horizontal = 16.5, .vertical = 5.5 }, .{ .horizontal = 2.5, .vertical = 5.5 } };
+    try stroke(&surface, &points, .{ .diameter = 3, .color = Color.rgba(255, 0, 0, 128) });
+    try std.testing.expectEqual(128, surface.get(8, 5).alpha);
+    try stroke(&surface, &points, .{ .diameter = 3, .erase = true });
+    try std.testing.expect(surface.get(8, 5).eql(.transparent));
+    try std.testing.expectError(error.InvalidBrush, stroke(&surface, &points, .{ .diameter = std.math.nan(f64) }));
+}
+
+test "fill remains inside connected component and selection" {
+    var surface = try Surface.init(std.testing.allocator, 9, 5);
+    defer surface.deinit();
+    try shape(&surface, .{ .left = 4, .top = 0, .right = 5, .bottom = 5 }, .rectangle, true, .{});
+    try std.testing.expectEqual(20, try floodFill(&surface, 0, 0, .{ .color = .white }, 0));
+    try std.testing.expect(surface.get(5, 0).eql(.transparent));
+    try std.testing.expect(surface.get(3, 0).eql(.white));
+    try std.testing.expectEqual(4, try floodFill(&surface, 6, 1, .{ .color = .white, .selection = .{ .left = 6, .top = 1, .right = 8, .bottom = 3 } }, 0));
+}
+
+test "ellipse outline and premultiplied gradient" {
+    var surface = try Surface.init(std.testing.allocator, 10, 10);
+    defer surface.deinit();
+    try shape(&surface, .{ .left = 1, .top = 1, .right = 9, .bottom = 9 }, .ellipse, false, .{ .diameter = 1 });
+    try std.testing.expectEqual(0, surface.get(5, 5).alpha);
+    try gradient(&surface, .{ .horizontal = 0, .vertical = 0 }, .{ .horizontal = 10, .vertical = 0 }, .transparent, Color.rgba(255, 0, 0, 255), null);
+    try std.testing.expectEqual(255, surface.get(5, 5).red);
+}
