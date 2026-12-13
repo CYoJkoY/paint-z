@@ -767,6 +767,46 @@ element('effects-dialog').addEventListener('close', () => {
 });
 element('swap').onclick = () => { const previous = element('color').value; element('color').value = element('secondary').value; element('secondary').value = previous; };
 element('zoom').onchange = () => setZoom(+element('zoom').value);
+const brushPresetKey = 'paint-z.brush-presets';
+function brushPresets() {
+  try { return JSON.parse(localStorage.getItem(brushPresetKey)) ?? []; } catch { return []; }
+}
+function renderBrushPresets(selected = element('brush-preset').value) {
+  const select = element('brush-preset');
+  select.replaceChildren(new Option('自定义', ''));
+  for (const preset of brushPresets()) select.append(new Option(preset.name, preset.name));
+  select.value = brushPresets().some((preset) => preset.name === selected) ? selected : '';
+  element('brush-preset-delete').disabled = select.value === '';
+}
+element('brush-preset').onchange = () => {
+  const preset = brushPresets().find((item) => item.name === element('brush-preset').value);
+  element('brush-preset-delete').disabled = !preset;
+  if (!preset) return;
+  element('diameter').value = preset.diameter;
+  element('hardness').value = preset.hardness;
+  element('brush-opacity').value = preset.opacity;
+  element('brush-preset-name').value = preset.name;
+  status(`已载入笔刷预设「${preset.name}」`);
+};
+element('brush-preset-save').onclick = () => {
+  const name = element('brush-preset-name').value.trim();
+  if (!name) { status('先输入预设名称', true); return; }
+  const presets = brushPresets().filter((item) => item.name !== name);
+  presets.push({ name, diameter: +element('diameter').value, hardness: +element('hardness').value, opacity: +element('brush-opacity').value });
+  localStorage.setItem(brushPresetKey, JSON.stringify(presets));
+  renderBrushPresets(name);
+  element('brush-preset-delete').disabled = false;
+  status(`已保存笔刷预设「${name}」`);
+};
+element('brush-preset-delete').onclick = () => {
+  const name = element('brush-preset').value;
+  if (!name) return;
+  localStorage.setItem(brushPresetKey, JSON.stringify(brushPresets().filter((item) => item.name !== name)));
+  element('brush-preset-name').value = '';
+  renderBrushPresets('');
+  status(`已删除笔刷预设「${name}」`);
+};
+renderBrushPresets();
 element('grid').onchange = drawOverlay;
 element('fit').onclick = () => setZoom(Math.min((viewport.clientWidth - 120) / state.width, (viewport.clientHeight - 120) / state.height, 1));
 viewport.addEventListener('wheel', (event) => { if (event.ctrlKey && state) { event.preventDefault(); setZoom(zoom * (event.deltaY < 0 ? 1.25 : 0.8)); } }, { passive: false });

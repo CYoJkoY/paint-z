@@ -25,6 +25,10 @@
     <label>大小 <input id="diameter" type="number" min="1" max="1024" value="12"></label>
     <label>硬度 <input id="hardness" type="range" min="0" max="100" value="85"></label>
     <label>不透明度 <input id="brush-opacity" type="number" min="0" max="100" value="100">%</label>
+    <label title="保存或载入笔刷大小、硬度与不透明度">笔刷预设 <select id="brush-preset"><option value="">自定义</option></select></label>
+    <input id="brush-preset-name" placeholder="预设名称" maxlength="64" aria-label="笔刷预设名称">
+    <button id="brush-preset-save" title="把当前笔刷参数保存为预设">保存预设</button>
+    <button id="brush-preset-delete" title="删除当前选中的预设">删除预设</button>
     <label>容差 <input id="tolerance" type="number" min="0" max="255" value="24"></label>
     <label><input id="filled" type="checkbox">实心</label>
     <label><input id="contiguous" type="checkbox" checked>连续</label>

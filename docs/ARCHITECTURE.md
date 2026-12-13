@@ -49,6 +49,10 @@ aspect-preserving base64 RGBA thumbnail per non-group layer, produced by
 `transform.thumbnail` (a bilinear resize). Group rows omit it because they hold
 no pixels of their own.
 
+Named brush presets (diameter, hardness, opacity) live in browser
+`localStorage` under `paint-z.brush-presets`; they configure the tool options
+only and never enter the document or its history.
+
 ## Selection
 
 `Selection` (`src/selection.zig`) wraps an 8-bit coverage mask. Rectangles,
