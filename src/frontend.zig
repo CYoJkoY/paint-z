@@ -110,6 +110,7 @@ pub const Command = struct {
     convert: bool = false,
     sample_merged: bool = false,
     strength: f64 = 0.5,
+    tone_range: core.tools.DodgeBurnRange = .midtones,
 };
 
 pub const Session = struct {
@@ -235,7 +236,7 @@ pub const Session = struct {
                 try core.tools.cloneStamp(try document.editablePixels(), source, command.points, command.horizontal, command.vertical, brush);
             },
             .heal, .smudge => try core.tools.retouch(try document.editablePixels(), command.points, command.horizontal, command.vertical, brush, command.op == .heal),
-            .dodge, .burn => try core.tools.dodgeBurn(try document.editablePixels(), command.points, if (command.op == .dodge) .dodge else .burn, command.strength, brush),
+            .dodge, .burn => try core.tools.dodgeBurn(try document.editablePixels(), command.points, if (command.op == .dodge) .dodge else .burn, command.tone_range, command.strength, brush),
             .color_profile => {
                 if (rgba.len > 0) try document.assignIcc(rgba) else if (command.convert) try document.convertProfile(command.profile) else {
                     if (document.icc) |old| allocator.free(old);

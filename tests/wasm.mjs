@@ -25,9 +25,9 @@ assert.equal(render()[(20 * 32 + 20) * 4], 255, 'clone stamp can sample the visi
 command({ op: 'undo' });
 command({ op: 'delete_layer', index: 1 });
 command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 32, bottom: 24, filled: true, color: '#404040' });
-command({ op: 'dodge', points: [{ horizontal: 10, vertical: 10 }], diameter: 5, strength: 1 });
+command({ op: 'dodge', points: [{ horizontal: 10, vertical: 10 }], diameter: 5, strength: 1, tone_range: 'midtones' });
 assert.ok(render()[(10 * 32 + 10) * 4] > 64, 'dodge lightens painted pixels');
-command({ op: 'burn', points: [{ horizontal: 10, vertical: 10 }], diameter: 5, strength: 1 });
+command({ op: 'burn', points: [{ horizontal: 10, vertical: 10 }], diameter: 5, strength: 1, tone_range: 'midtones' });
 assert.ok(render()[(10 * 32 + 10) * 4] < 255, 'burn darkens painted pixels');
 command({ op: 'undo' });
 command({ op: 'undo' });

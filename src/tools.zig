@@ -270,11 +270,12 @@ pub fn cloneStamp(destination: *Surface, source: Surface, points: []const Point,
 }
 
 pub const DodgeBurn = enum { dodge, burn };
+pub const DodgeBurnRange = enum { highlights, midtones, shadows };
 
 /// Lighten (`dodge`) or darken (`burn`) the painted pixels toward white or
 /// black without moving their hue, keeping alpha untouched. `strength`
 /// (0..1) is the maximum lightness change at full brush coverage.
-pub fn dodgeBurn(destination: *Surface, points: []const Point, mode: DodgeBurn, strength: f64, brush: Brush) !void {
+pub fn dodgeBurn(destination: *Surface, points: []const Point, mode: DodgeBurn, range: DodgeBurnRange, strength: f64, brush: Brush) !void {
     try brush.validate();
     if (!std.math.isFinite(strength) or strength < 0 or strength > 1) return error.InvalidStrength;
     if (points.len == 0) return;
@@ -291,7 +292,13 @@ pub fn dodgeBurn(destination: *Surface, points: []const Point, mode: DodgeBurn, 
         if (weight == 0) continue;
         const original = destination.get(horizontal, vertical);
         if (original.alpha == 0) continue;
-        const amount = strength * @as(f64, @floatFromInt(weight)) / 255;
+        const luminance = (0.2126 * @as(f64, @floatFromInt(original.red)) + 0.7152 * @as(f64, @floatFromInt(original.green)) + 0.0722 * @as(f64, @floatFromInt(original.blue))) / 255;
+        const tonal_weight = switch (range) {
+            .shadows => 1 - smoothstep(0.18, 0.55, luminance),
+            .midtones => smoothstep(0.12, 0.42, luminance) * (1 - smoothstep(0.58, 0.88, luminance)),
+            .highlights => smoothstep(0.45, 0.82, luminance),
+        };
+        const amount = strength * @as(f64, @floatFromInt(weight)) / 255 * tonal_weight;
         var shaded = original;
         inline for (.{ "red", "green", "blue" }) |field| {
             const value = @as(f64, @floatFromInt(@field(original, field)));
@@ -300,6 +307,11 @@ pub fn dodgeBurn(destination: *Surface, points: []const Point, mode: DodgeBurn, 
         }
         try destination.set(horizontal, vertical, shaded);
     };
+}
+
+fn smoothstep(edge0: f64, edge1: f64, value: f64) f64 {
+    const normalized = std.math.clamp((value - edge0) / (edge1 - edge0), 0, 1);
+    return normalized * normalized * (3 - 2 * normalized);
 }
 
 test "continuous brush coverage does not accumulate at overlapping path segments" {
@@ -354,15 +366,28 @@ test "dodge and burn change lightness only under the brush" {
     try surface.set(8, 4, base);
     const untouched = surface.get(0, 0);
     const dab = [_]Point{.{ .horizontal = 8.5, .vertical = 4.5, .pressure = 1 }};
-    try dodgeBurn(&surface, &dab, .dodge, 1, .{ .diameter = 3, .hardness = 1 });
+    try dodgeBurn(&surface, &dab, .dodge, .midtones, 1, .{ .diameter = 3, .hardness = 1 });
     const lightened = surface.get(8, 4);
     try std.testing.expect(lightened.red > base.red and lightened.green > base.green and lightened.blue > base.blue);
     try std.testing.expectEqual(base.alpha, lightened.alpha);
-    try dodgeBurn(&surface, &dab, .burn, 1, .{ .diameter = 3, .hardness = 1 });
-    try dodgeBurn(&surface, &dab, .burn, 1, .{ .diameter = 3, .hardness = 1 });
+    try dodgeBurn(&surface, &dab, .burn, .highlights, 1, .{ .diameter = 3, .hardness = 1 });
+    try dodgeBurn(&surface, &dab, .burn, .highlights, 1, .{ .diameter = 3, .hardness = 1 });
     const darkened = surface.get(8, 4);
-    try std.testing.expect(darkened.red < base.red and darkened.green < base.green and darkened.blue < base.blue);
+    try std.testing.expect(darkened.red < lightened.red and darkened.green < lightened.green and darkened.blue < lightened.blue);
     try std.testing.expectEqual(base.alpha, darkened.alpha);
     try std.testing.expect(surface.get(0, 0).eql(untouched));
-    try std.testing.expectError(error.InvalidStrength, dodgeBurn(&surface, &dab, .dodge, 2, .{ .diameter = 3 }));
+    try std.testing.expectError(error.InvalidStrength, dodgeBurn(&surface, &dab, .dodge, .midtones, 2, .{ .diameter = 3 }));
+}
+
+test "dodge and burn tonal ranges protect pixels outside their band" {
+    var surface = try Surface.init(std.testing.allocator, 9, 3);
+    defer surface.deinit();
+    try surface.set(2, 1, Color.rgba(30, 30, 30, 255));
+    try surface.set(4, 1, Color.rgba(100, 100, 100, 255));
+    try surface.set(6, 1, Color.rgba(230, 230, 230, 255));
+    const points = [_]Point{.{ .horizontal = 4.5, .vertical = 1.5 }};
+    try dodgeBurn(&surface, &points, .dodge, .highlights, 1, .{ .diameter = 9, .hardness = 1 });
+    try std.testing.expectEqual(30, surface.get(2, 1).red);
+    try std.testing.expectEqual(100, surface.get(4, 1).red);
+    try std.testing.expect(surface.get(6, 1).red > 230);
 }

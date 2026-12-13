@@ -179,7 +179,7 @@ fn applyDodgeBurn(document: *paintz.Document, mode: paintz.tools.DodgeBurn, argu
     const points = try document.allocator.alloc(paintz.tools.Point, point_count);
     defer document.allocator.free(points);
     for (points, 0..) |*point, index| point.* = .{ .horizontal = try parseFloat(arguments[index * 2]), .vertical = try parseFloat(arguments[index * 2 + 1]) };
-    try paintz.tools.dodgeBurn(try document.editablePixels(), points, mode, if (has_strength) try parseFloat(arguments[arguments.len - 1]) else 0.5, .{ .diameter = try parseFloat(arguments[point_count * 2]), .mask = if (document.selection) |*selection| selection else null });
+    try paintz.tools.dodgeBurn(try document.editablePixels(), points, mode, .midtones, if (has_strength) try parseFloat(arguments[arguments.len - 1]) else 0.5, .{ .diameter = try parseFloat(arguments[point_count * 2]), .mask = if (document.selection) |*selection| selection else null });
 }
 fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, arguments: []const []const u8) !void {
     const command = arguments[0];

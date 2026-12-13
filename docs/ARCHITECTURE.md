@@ -149,6 +149,9 @@ result before committing it.
 - `retouch` implements both the healing brush (`healing = true`, sampling an
   offset source and matching local colour) and the smudge tool (dragging
   colour along the stroke); both act only inside the painted coverage mask.
+- `dodgeBurn` powers separate left-toolbox controls for painting highlights or
+  shadows. Adjustable strength is multiplied by brush coverage and a smooth
+  luminance mask for shadows, midtones, or highlights; alpha is unchanged.
 
 Every tool takes an optional selection mask and respects layer bounds.
 

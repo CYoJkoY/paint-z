@@ -347,6 +347,7 @@ function selectTool(tool) {
   for (const button of element('tools').children) button.classList.toggle('active', button.dataset.tool === tool);
   element('sample-merged-label').hidden = tool !== 'clone_stamp';
   element('strength-label').hidden = !['dodge', 'burn'].includes(tool);
+  element('tone-range-label').hidden = !['dodge', 'burn'].includes(tool);
   element('tool-name').textContent = tools.find(([value]) => value === tool)[1];
   overlay.style.cursor = tool === 'hand' ? 'grab' : tool === 'text' ? 'text' : 'crosshair';
   status(tool === 'clone_stamp' ? 'Alt+点击设置图章采样源' : `${element('tool-name').textContent} · 拖动画布使用工具`);
@@ -371,7 +372,7 @@ function point(event) {
 function brushSettings() {
   return { color: element('color').value, secondary: element('secondary').value, diameter: +element('diameter').value, hardness: +element('hardness').value / 100,
     opacity: Math.round(+element('brush-opacity').value * 2.55), filled: element('filled').checked, tolerance: +element('tolerance').value, contiguous: element('contiguous').checked,
-    sample_merged: element('sample-merged').checked, strength: +element('strength').value / 100 };
+    sample_merged: element('sample-merged').checked, strength: +element('strength').value / 100, tone_range: element('tone-range').value };
 }
 
 function gestureCommand() {

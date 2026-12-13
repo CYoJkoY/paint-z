@@ -41,6 +41,8 @@ try {
   await command({ op: 'delete_layer', index: 1 });
   await page.locator('[data-tool="dodge"]').click();
   assert.equal(await page.locator('#strength-label').isVisible(), true);
+  assert.equal(await page.locator('#tone-range-label').isVisible(), true);
+  await page.locator('#tone-range').selectOption('midtones');
   const dodgeBounds = await page.locator('#overlay').boundingBox();
   const beforeDodge = await page.evaluate(() => document.getElementById('canvas').getContext('2d').getImageData(120, 90, 1, 1).data[1]);
   await page.mouse.move(dodgeBounds.x + 120, dodgeBounds.y + 90);
