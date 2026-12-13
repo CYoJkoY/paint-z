@@ -17,6 +17,7 @@ pub const SelectionCombine = @import("selection.zig").Combine;
 pub const Text = @import("text.zig").Text;
 pub const effects = @import("effects.zig");
 pub const pdn = @import("pdn.zig");
+pub const pdn_format = @import("pdn_format.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());

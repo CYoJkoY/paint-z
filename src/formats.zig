@@ -3,10 +3,12 @@ const Document = @import("document.zig").Document;
 const project = @import("project.zig");
 const ora = @import("openraster.zig");
 const codec = @import("codec.zig");
+const pdn = @import("pdn_format.zig");
 
 pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) !Document {
     if (bytes.len > project.max_file_size) return error.FileTooLarge;
     if (std.mem.startsWith(u8, bytes, "PZDOC")) return project.decode(allocator, bytes);
+    if (std.mem.startsWith(u8, bytes, "PDN3")) return pdn.decode(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, "PK")) return ora.decode(allocator, bytes);
     var pixels = try codec.decode(allocator, bytes);
     errdefer pixels.deinit();

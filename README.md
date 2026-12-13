@@ -64,11 +64,11 @@ for the verified scope and remaining compatibility gaps.
 ## CLI
 
 ```
-paint-z info <file.pzdoc|ora|png|ppm|bmp|tga>
-paint-z export <input.pzdoc|ora|png|ppm|bmp|tga> <output.pzdoc|ora|png|ppm|bmp|tga>
+paint-z info <file.pzdoc|pdn|ora|png|ppm|bmp|tga>
+paint-z export <input.pzdoc|pdn|ora|png|ppm|bmp|tga> <output.pzdoc|ora|png|ppm|bmp|tga>
 paint-z script <commands.txt> [output.png]
 paint-z demo [output.png]
-paint-z convert <input.pzdoc|ora|png|ppm|bmp|tga> <output.pzdoc|ora|png|ppm|bmp|tga>
+paint-z convert <input.pzdoc|pdn|ora|png|ppm|bmp|tga> <output.pzdoc|ora|png|ppm|bmp|tga>
 paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
 paint-z effects
 ```
@@ -166,9 +166,11 @@ See `docs/ARCHITECTURE.md`. In short:
 - `src/codec.zig` - hand-written PNG encoder/decoder and BMP/TGA/PPM codecs.
 - `src/project.zig` - `PZDOC001`-`PZDOC004` project format with CRC32 integrity check.
 - `src/profile.zig` - ICC profile validation and sRGB/Display P3 conversion.
+- `src/pdn_format.zig` - Paint.NET `.pdn` import (NRBF metadata, gzip chunked
+  BGRA surfaces, layers and blend modes).
 - `src/openraster.zig` - OpenRaster `.ora` layer import/export on a strict ZIP
   reader (`src/ora_zip.zig`) and a small XML parser (`src/ora_xml.zig`).
-- `src/formats.zig` - sniffs and dispatches project, OpenRaster and image files.
+- `src/formats.zig` - sniffs and dispatches project, PDN, OpenRaster and image files.
 - `src/frontend.zig` - the shared JSON command layer used by the CLI and Wasm.
 - `src/web.zig` - the Wasm C ABI consumed by the browser UI.
 
@@ -200,6 +202,15 @@ are clipped). Nested groups, non-PNG layers and unknown composite modes are
 rejected with an error, and a failed import leaves the open document
 unchanged. Entry names must be relative UTF-8 paths, the declared sizes are
 capped, and every entry is CRC-checked before use.
+
+## Paint.NET PDN
+
+`.pdn` documents written by Paint.NET 3/4/5 are imported read-only: the NRBF
+metadata stream is parsed for the layer list and each layer's gzip-compressed
+chunked BGRA surface, then mapped onto paint-z layers with their name,
+visibility, opacity and blend mode. Import is atomic; an unsupported blend
+mode or a truncated stream leaves the open document unchanged. Export to
+`.pdn` is not implemented.
 
 ## Tests
 

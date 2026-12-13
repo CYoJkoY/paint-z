@@ -596,10 +596,10 @@ async function openFile(file) {
     if (!importAsLayer && dirty && !confirm('当前修改尚未保存，仍要打开新文件吗？')) return;
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (file.size > 256 * 1024 * 1024) throw new Error('文件超过 256 MB 限制');
-    const native = /\.(pzdoc|ora|png|bmp|tga|ppm)$/i.test(file.name);
+    const native = /\.(pzdoc|pdn|ora|png|bmp|tga|ppm)$/i.test(file.name);
     if (native && !importAsLayer) {
       try { withInput(bytes, (pointer, length) => check(wasm.pz_open(pointer, length))); }
-      catch (error) { if (/\.(pzdoc|ora|tga|ppm)$/i.test(file.name)) throw error; await browserImport(file); }
+      catch (error) { if (/\.(pzdoc|pdn|ora|tga|ppm)$/i.test(file.name)) throw error; await browserImport(file); }
     } else await browserImport(file);
     if (!importAsLayer) { documentName = file.name.replace(/\.[^.]+$/, ''); dirty = false; }
     else dirty = true;

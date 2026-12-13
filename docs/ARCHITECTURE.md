@@ -231,8 +231,21 @@ new document before replacing anything, so corrupt input is atomic. Export
 rejects groups, non-zero offsets and non-sRGB profiles with
 `UnsupportedOraStructure`/`UnsupportedOraProfile` rather than flattening them
 silently.
-`src/formats.zig` sniffs `PZDOC`, `PK` and image signatures so the CLI, the
+`src/formats.zig` sniffs `PZDOC`, `PDN3`, `PK` and image signatures so the CLI, the
 JSON front end and the browser share one dispatch.
+
+`src/pdn_format.zig` imports Paint.NET `.pdn` documents in pure Zig. It parses
+the NRBF stream after the `PDN3` header (class records, member references,
+typed primitives, single-dimensional arrays and `BinaryArray` records), reads
+LayerList members, and decodes each layer's `MemoryBlock` surface: gzip or raw
+chunks with big-endian chunk headers, possibly out of order, into BGRA rows.
+Member lookup accepts both the metadata spelling (`Layer+properties`) and
+pypdn's `_` spelling. Layer name, visibility, opacity and blend mode map to
+`Document`; unsupported blend modes fail with `UnsupportedPdnBlendMode`
+instead of silently changing the image, and a partially built document is
+freed before the error propagates. `src/pdn_42_fixture.pdn`, an 800×600
+Paint.NET 4.21 sample, is embedded in the unit tests and its flat composite was
+verified pixel-for-pixel against pypdn.
 
 ## Front ends
 
