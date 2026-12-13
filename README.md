@@ -116,6 +116,8 @@ committed to the undo history. See `examples/poster.txt`.
 | `effect <name> [amount=<n>] [radius=<n>] [seed=<n>]` | Apply one effect to the active layer |
 | `effect-pipeline <name> ... ; <name> ...` | Chain several effects in one transaction |
 | `clone-stamp <x> <y> ... <offset-x> <offset-y> <diameter> [image]` | Clone-stamp strokes; append `image` to sample the visible composite instead of only the active layer |
+| `dodge` / `burn` | Independent brush tools that brighten or darken existing pixels, with strength and tonal-range controls in the browser UI |
+| `liquify <x> <y> ... <diameter> [strength] [mode]` | Warp painted pixels with `push`, `pinch`, `bloat`, `twirl` or `smooth` |
 | `undo`, `redo`, `history <position>` | History navigation; position 0 is the oldest retained state and the current state is the history length |
 
 Colors are `#rrggbb` or `#rrggbbaa`. Blend modes: `normal`, `multiply`,
@@ -134,7 +136,8 @@ selection, text, clone stamp (active layer or visible composite sampling),
 healing brush, and smudge. A dedicated **明暗** group in the left toolbox holds
 the `变亮` and `变暗` brush tools: drag across existing pixels to lighten or
 darken them while retaining their alpha, with adjustable strength and
-shadow/midtone/highlight targeting; move-pixels,
+shadow/midtone/highlight targeting. The adjacent `液化` brush can push, pinch,
+bloat, twirl or smooth pixels under the brush; move-pixels,
 move-selection, four-corner perspective and hand tools; layer visibility, name, blend mode, opacity,
 lock and grouping (nest/unnest into groups); ruler, pixel grid, zoom and pan;
 and dialogs for new/resize, text, effects (with a cancellable background
@@ -156,7 +159,8 @@ See `docs/ARCHITECTURE.md`. In short:
   kept), dropping the edit rolls back; each node stores only its changed tiles.
 - `src/blend.zig` / `src/color.zig` - 20 separable blend modes and
   Paint.NET-style 8-bit alpha compositing.
-- `src/tools.zig` - brush strokes, shapes, flood fill, gradients, clone stamp.
+- `src/tools.zig` - brush strokes, shapes, flood fill, gradients, clone stamp,
+  dodge/burn tonal brushes and snapshot-based liquify warps.
 - `src/selection.zig` - rectangle/ellipse/polygon/wand masks, boolean
   combination, invert, grow and feather.
 - `src/text.zig` - editable text layers with a built-in bitmap font.

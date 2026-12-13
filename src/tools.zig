@@ -314,6 +314,145 @@ fn smoothstep(edge0: f64, edge1: f64, value: f64) f64 {
     return normalized * normalized * (3 - 2 * normalized);
 }
 
+pub const LiquifyMode = enum { push, pinch, bloat, twirl, smooth };
+
+fn bilinear(surface: Surface, horizontal: f64, vertical: f64) Color {
+    const column: i32 = @intFromFloat(@floor(horizontal));
+    const row: i32 = @intFromFloat(@floor(vertical));
+    const fraction_horizontal = horizontal - @floor(horizontal);
+    const fraction_vertical = vertical - @floor(vertical);
+    var alpha: f64 = 0;
+    var channels: [3]f64 = @splat(0);
+    for (0..2) |row_offset| for (0..2) |column_offset| {
+        const weight = (if (column_offset == 0) 1 - fraction_horizontal else fraction_horizontal) * (if (row_offset == 0) 1 - fraction_vertical else fraction_vertical);
+        if (weight == 0) continue;
+        const value = surface.get(column + @as(i32, @intCast(column_offset)), row + @as(i32, @intCast(row_offset)));
+        const weighted_alpha = @as(f64, @floatFromInt(value.alpha)) * weight;
+        alpha += weighted_alpha;
+        inline for (.{ "red", "green", "blue" }, 0..) |field, index| channels[index] += @as(f64, @floatFromInt(@field(value, field))) * weighted_alpha;
+    };
+    if (alpha < 0.5) return .transparent;
+    var result: Color = .{ .alpha = @intFromFloat(@round(std.math.clamp(alpha, 0, 255))) };
+    inline for (.{ "red", "green", "blue" }, 0..) |field, index| @field(result, field) = @intFromFloat(@round(std.math.clamp(channels[index] / alpha, 0, 255)));
+    return result;
+}
+
+/// Warp painted pixels around a brush path: `push` drags them with the stroke,
+/// `pinch` and `bloat` contract or expand toward the dab centre, `twirl`
+/// rotates them around it and `smooth` averages them toward their neighbours.
+/// Every dab reads the snapshot taken when the operation started, so the
+/// result does not depend on the order in which pixels are visited.
+pub fn liquify(destination: *Surface, points: []const Point, mode: LiquifyMode, strength: f64, brush: Brush) !void {
+    try brush.validate();
+    if (!std.math.isFinite(strength) or strength < 0 or strength > 1) return error.InvalidStrength;
+    if (points.len == 0) return;
+    if (points.len > 1_000_000) return error.TooManyPoints;
+    for (points) |point| try validatePoint(point);
+    var snapshot = try destination.clone();
+    defer snapshot.deinit();
+    const radius = brush.diameter / 2;
+    if (radius < 0.5) return;
+    const falloff = @max(0.5, radius * (1 - brush.hardness));
+    var index: usize = 0;
+    while (index < points.len) : (index += 1) {
+        const start = points[index];
+        const end = if (index + 1 < points.len) points[index + 1] else start;
+        const center_horizontal = (start.horizontal + end.horizontal) / 2;
+        const center_vertical = (start.vertical + end.vertical) / 2;
+        const pressure = (start.pressure + end.pressure) / 2;
+        const push_horizontal = end.horizontal - start.horizontal;
+        const push_vertical = end.vertical - start.vertical;
+        if (mode == .push and push_horizontal == 0 and push_vertical == 0) continue;
+        const dab_radius = radius * pressure;
+        if (dab_radius < 0.5) continue;
+        const left: i32 = @intFromFloat(@max(0, @floor(center_horizontal - dab_radius)));
+        const top: i32 = @intFromFloat(@max(0, @floor(center_vertical - dab_radius)));
+        const right: i32 = @intFromFloat(@min(@as(f64, @floatFromInt(destination.width)), @ceil(center_horizontal + dab_radius)));
+        const bottom: i32 = @intFromFloat(@min(@as(f64, @floatFromInt(destination.height)), @ceil(center_vertical + dab_radius)));
+        for (@as(usize, @intCast(top))..@as(usize, @intCast(bottom))) |row| for (@as(usize, @intCast(left))..@as(usize, @intCast(right))) |column| {
+            const horizontal: i32 = @intCast(column);
+            const vertical: i32 = @intCast(row);
+            if (brush.selection) |selection| if (!selection.contains(horizontal, vertical)) continue;
+            const selected = if (brush.mask) |mask| mask.coverage(horizontal, vertical) else 255;
+            if (selected == 0) continue;
+            const delta_horizontal = @as(f64, @floatFromInt(column)) + 0.5 - center_horizontal;
+            const delta_vertical = @as(f64, @floatFromInt(row)) + 0.5 - center_vertical;
+            const distance = @sqrt(delta_horizontal * delta_horizontal + delta_vertical * delta_vertical);
+            if (distance >= dab_radius) continue;
+            const weight = std.math.clamp((dab_radius + 0.5 - distance) / falloff, 0, 1) * strength * @as(f64, @floatFromInt(selected)) / 255;
+            if (weight <= 0) continue;
+            var source_horizontal = @as(f64, @floatFromInt(column)) + 0.5;
+            var source_vertical = @as(f64, @floatFromInt(row)) + 0.5;
+            switch (mode) {
+                .push => {
+                    source_horizontal -= push_horizontal * weight;
+                    source_vertical -= push_vertical * weight;
+                },
+                .pinch, .bloat => {
+                    const factor = if (mode == .pinch) 1 + weight else 1 / (1 + weight);
+                    source_horizontal = center_horizontal + delta_horizontal * factor;
+                    source_vertical = center_vertical + delta_vertical * factor;
+                },
+                .twirl => {
+                    const angle = weight * std.math.pi / 2;
+                    const cosine = @cos(angle);
+                    const sine = @sin(angle);
+                    source_horizontal = center_horizontal + delta_horizontal * cosine - delta_vertical * sine;
+                    source_vertical = center_vertical + delta_horizontal * sine + delta_vertical * cosine;
+                },
+                .smooth => {
+                    var sum: [4]f64 = @splat(0);
+                    var count: f64 = 0;
+                    for (0..3) |offset_y| for (0..3) |offset_x| {
+                        const value = snapshot.get(horizontal + @as(i32, @intCast(offset_x)) - 1, vertical + @as(i32, @intCast(offset_y)) - 1);
+                        if (value.alpha == 0) continue;
+                        const alpha: f64 = @floatFromInt(value.alpha);
+                        sum[0] += @as(f64, @floatFromInt(value.red)) * alpha;
+                        sum[1] += @as(f64, @floatFromInt(value.green)) * alpha;
+                        sum[2] += @as(f64, @floatFromInt(value.blue)) * alpha;
+                        sum[3] += alpha;
+                        count += 1;
+                    };
+                    if (count == 0) continue;
+                    var averaged: Color = .{ .alpha = @intFromFloat(@round(sum[3] / count)) };
+                    inline for (.{ "red", "green", "blue" }, 0..) |field, channel| @field(averaged, field) = @intFromFloat(@round(sum[channel] / sum[3]));
+                    const original = snapshot.get(horizontal, vertical);
+                    try destination.set(horizontal, vertical, mix(original, averaged, weight));
+                    continue;
+                },
+            }
+            const warped = bilinear(snapshot, source_horizontal - 0.5, source_vertical - 0.5);
+            try destination.set(horizontal, vertical, if (mode == .push) mix(snapshot.get(horizontal, vertical), warped, weight) else warped);
+        };
+    }
+}
+
+fn mix(first: Color, second: Color, amount: f64) Color {
+    var result: Color = .{};
+    inline for (.{ "red", "green", "blue", "alpha" }) |field| {
+        const value = @as(f64, @floatFromInt(@field(first, field))) * (1 - amount) + @as(f64, @floatFromInt(@field(second, field))) * amount;
+        @field(result, field) = @intFromFloat(@round(std.math.clamp(value, 0, 255)));
+    }
+    return result;
+}
+
+test "liquify pushes, pinches and twirls inside the dab while leaving the rest intact" {
+    var surface = try Surface.init(std.testing.allocator, 16, 16);
+    defer surface.deinit();
+    try surface.set(7, 8, .white);
+    try surface.set(8, 8, .white);
+    try surface.set(9, 8, .white);
+    const dab = [_]Point{ .{ .horizontal = 8, .vertical = 8 }, .{ .horizontal = 10, .vertical = 8 } };
+    try liquify(&surface, &dab, .push, 1, .{ .diameter = 9, .hardness = 1 });
+    try std.testing.expectEqual(0, surface.get(7, 8).alpha);
+    try std.testing.expectEqual(255, surface.get(9, 8).alpha);
+    try std.testing.expectEqual(0, surface.get(0, 0).alpha);
+    try liquify(&surface, &dab, .pinch, 1, .{ .diameter = 9, .hardness = 1 });
+    try liquify(&surface, &dab, .twirl, 1, .{ .diameter = 9, .hardness = 1 });
+    try liquify(&surface, &dab, .smooth, 1, .{ .diameter = 9, .hardness = 1 });
+    try std.testing.expectError(error.InvalidStrength, liquify(&surface, &dab, .push, 2, .{ .diameter = 9 }));
+}
+
 test "continuous brush coverage does not accumulate at overlapping path segments" {
     var surface = try Surface.init(std.testing.allocator, 20, 20);
     defer surface.deinit();

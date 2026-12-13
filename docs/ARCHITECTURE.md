@@ -168,6 +168,11 @@ result before committing it.
 - `dodgeBurn` powers separate left-toolbox controls for painting highlights or
   shadows. Adjustable strength is multiplied by brush coverage and a smooth
   luminance mask for shadows, midtones, or highlights; alpha is unchanged.
+- `liquify` snapshots the source once per gesture and inverse-samples that
+  stable image for push, pinch, bloat and twirl warps; smooth blends toward a
+  premultiplied-alpha local average. Brush pressure, hardness, selection and
+  mask coverage limit each dab, keeping results independent of pixel traversal
+  order and undoable as one normal edit.
 
 Every tool takes an optional selection mask and respects layer bounds.
 

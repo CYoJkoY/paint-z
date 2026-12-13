@@ -56,6 +56,7 @@ const usage =
     \\  effect-pipeline <name> [amount=<n>] [radius=<n>] [seed=<n>] ; <name> ...
     \\  clone-stamp <x1> <y1> [<x2> <y2> ...] <offset-x> <offset-y> <diameter> [image]
     \\  dodge | burn <x1> <y1> [<x2> <y2> ...] <diameter> [strength]
+    \\  liquify <x1> <y1> [<x2> <y2> ...] <diameter> [strength] [push|pinch|bloat|twirl|smooth]
     \\  json <shared frontend command JSON; supports all architecture features>
     \\  icc <profile.icc>
     \\  history-id <stable-node-id>
@@ -182,6 +183,23 @@ fn applyDodgeBurn(document: *paintz.Document, mode: paintz.tools.DodgeBurn, argu
     defer document.allocator.free(points);
     for (points, 0..) |*point, index| point.* = .{ .horizontal = try parseFloat(arguments[index * 2]), .vertical = try parseFloat(arguments[index * 2 + 1]) };
     try paintz.tools.dodgeBurn(try document.editablePixels(), points, mode, .midtones, if (has_strength) try parseFloat(arguments[arguments.len - 1]) else 0.5, .{ .diameter = try parseFloat(arguments[point_count * 2]), .mask = if (document.selection) |*selection| selection else null });
+}
+
+fn parseLiquifyMode(text: []const u8) !paintz.tools.LiquifyMode {
+    return std.meta.stringToEnum(paintz.tools.LiquifyMode, text) orelse error.InvalidMode;
+}
+
+fn applyLiquify(document: *paintz.Document, arguments: []const []const u8) !void {
+    if (arguments.len < 3) return error.MissingArgument;
+    const maybe_mode: ?paintz.tools.LiquifyMode = parseLiquifyMode(arguments[arguments.len - 1]) catch null;
+    const value_count = arguments.len - @intFromBool(maybe_mode != null);
+    const has_strength = value_count % 2 == 0;
+    const point_count = @divTrunc(value_count - 1 - @intFromBool(has_strength), 2);
+    if (point_count == 0) return error.MissingArgument;
+    const points = try document.allocator.alloc(paintz.tools.Point, point_count);
+    defer document.allocator.free(points);
+    for (points, 0..) |*point, index| point.* = .{ .horizontal = try parseFloat(arguments[index * 2]), .vertical = try parseFloat(arguments[index * 2 + 1]) };
+    try paintz.tools.liquify(try document.editablePixels(), points, maybe_mode orelse .push, if (has_strength) try parseFloat(arguments[value_count - 1]) else 0.5, .{ .diameter = try parseFloat(arguments[point_count * 2]), .mask = if (document.selection) |*selection| selection else null });
 }
 fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, arguments: []const []const u8) !void {
     const command = arguments[0];
@@ -432,6 +450,8 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
         try applyCloneStamp(document, arguments[1..]);
     } else if (std.mem.eql(u8, command, "dodge") or std.mem.eql(u8, command, "burn")) {
         try applyDodgeBurn(document, if (std.mem.eql(u8, command, "dodge")) .dodge else .burn, arguments[1..]);
+    } else if (std.mem.eql(u8, command, "liquify")) {
+        try applyLiquify(document, arguments[1..]);
     } else {
         return error.UnknownCommand;
     }
@@ -607,4 +627,17 @@ test "CLI dodge brightens and burn darkens a painted point" {
     try applyDodgeBurn(&document, .burn, &burn_dab);
     const darkened = document.activePixels().get(4, 4);
     try std.testing.expect(darkened.red < lightened.red and darkened.green < lightened.green and darkened.blue < lightened.blue);
+}
+
+test "CLI liquify pushes painted pixels with an optional mode" {
+    var document = try paintz.Document.init(std.testing.allocator, 9, 9);
+    defer document.deinit();
+    try document.activePixels().set(4, 4, Color.white);
+    const dab = [_][]const u8{ "4.5", "4.5", "6.5", "4.5", "5", "1" };
+    try applyLiquify(&document, &dab);
+    try std.testing.expectEqual(0, document.activePixels().get(4, 4).alpha);
+    try std.testing.expectEqual(255, document.activePixels().get(6, 4).alpha);
+    const twirl = [_][]const u8{ "4.5", "4.5", "4.5", "4.5", "5", "1", "twirl" };
+    try applyLiquify(&document, &twirl);
+    try std.testing.expectError(error.InvalidMode, parseLiquifyMode("melt"));
 }

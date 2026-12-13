@@ -19,6 +19,7 @@ pub const Operation = enum {
     smudge,
     dodge,
     burn,
+    liquify,
     add_group,
     color_profile,
     select_rectangle,
@@ -113,6 +114,7 @@ pub const Command = struct {
     sample_merged: bool = false,
     strength: f64 = 0.5,
     tone_range: core.tools.DodgeBurnRange = .midtones,
+    liquify_mode: core.tools.LiquifyMode = .push,
     perspective_corners: ?[4]core.tools.Point = null,
 };
 
@@ -187,7 +189,7 @@ pub const Session = struct {
         var local_points: ?[]core.tools.Point = null;
         defer if (local_points) |points| allocator.free(points);
         const local_operation = switch (command.op) {
-            .stroke, .pencil, .erase, .line, .rectangle, .ellipse, .gradient, .flood, .clone_stamp, .heal, .smudge, .dodge, .burn, .effect, .clear => true,
+            .stroke, .pencil, .erase, .line, .rectangle, .ellipse, .gradient, .flood, .clone_stamp, .heal, .smudge, .dodge, .burn, .liquify, .effect, .clear => true,
             else => false,
         };
         if (local_operation) {
@@ -240,6 +242,7 @@ pub const Session = struct {
             },
             .heal, .smudge => try core.tools.retouch(try document.editablePixels(), command.points, command.horizontal, command.vertical, brush, command.op == .heal),
             .dodge, .burn => try core.tools.dodgeBurn(try document.editablePixels(), command.points, if (command.op == .dodge) .dodge else .burn, command.tone_range, command.strength, brush),
+            .liquify => try core.tools.liquify(try document.editablePixels(), command.points, command.liquify_mode, command.strength, brush),
             .color_profile => {
                 if (rgba.len > 0) try document.assignIcc(rgba) else if (command.convert) try document.convertProfile(command.profile) else {
                     if (document.icc) |old| allocator.free(old);

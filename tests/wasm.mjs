@@ -29,6 +29,14 @@ command({ op: 'dodge', points: [{ horizontal: 10, vertical: 10 }], diameter: 5, 
 assert.ok(render()[(10 * 32 + 10) * 4] > 64, 'dodge lightens painted pixels');
 command({ op: 'burn', points: [{ horizontal: 10, vertical: 10 }], diameter: 5, strength: 1, tone_range: 'midtones' });
 assert.ok(render()[(10 * 32 + 10) * 4] < 255, 'burn darkens painted pixels');
+command({ op: 'rectangle', horizontal: 8, vertical: 9, right: 11, bottom: 11, filled: true, color: '#ffffff' });
+const beforeLiquify = render();
+command({ op: 'liquify', points: [{ horizontal: 10, vertical: 10 }], diameter: 9, strength: 1, liquify_mode: 'twirl' });
+const afterLiquify = render();
+assert.ok(afterLiquify.some((value, index) => value !== beforeLiquify[index]), 'liquify warps pixels inside the dab');
+assert.equal(afterLiquify[(0 * 32 + 31) * 4], beforeLiquify[(0 * 32 + 31) * 4], 'liquify leaves pixels outside the dab intact');
+command({ op: 'undo' });
+command({ op: 'undo' });
 command({ op: 'undo' });
 command({ op: 'undo' });
 command({ op: 'undo' });

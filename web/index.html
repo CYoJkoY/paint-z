@@ -29,8 +29,9 @@
     <label><input id="filled" type="checkbox">实心</label>
     <label><input id="contiguous" type="checkbox" checked>连续</label>
     <label id="sample-merged-label" hidden><input id="sample-merged" type="checkbox">图章采样合成图像</label>
-    <label id="strength-label" title="控制每次笔划对原有颜色的明暗调整量" hidden>明暗强度 <input id="strength" type="range" min="0" max="100" value="50"></label>
+    <label id="strength-label" title="控制每次笔划的调整量" hidden>强度 <input id="strength" type="range" min="0" max="100" value="50"></label>
     <label id="tone-range-label" title="限定工具影响的像素色调" hidden>目标色调 <select id="tone-range"><option value="shadows">阴影</option><option value="midtones" selected>中间调</option><option value="highlights">高光</option></select></label>
+    <label id="liquify-mode-label" title="选择液化方式" hidden>液化方式 <select id="liquify-mode"><option value="push" selected>推挤</option><option value="pinch">收缩</option><option value="bloat">膨胀</option><option value="twirl">旋转</option><option value="smooth">平滑</option></select></label>
     <label>选区 <select id="combine"><option value="replace">替换</option><option value="add">相加</option><option value="subtract">减去</option><option value="intersect">相交</option><option value="xor">异或</option></select></label>
   </section>
   <main>
