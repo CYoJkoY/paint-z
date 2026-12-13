@@ -14,7 +14,7 @@ ICC 基础、逐采样笔压与修复/涂抹、图层组与偏移、后台可取
 已用真实 Paint.NET 5.2.1 `Flip.dll` 逐字节验证的 .NET 11 经典 Effect 宿主；
 后者证明经典 Effect 像素兼容，但属性 UI、FileType、GPU API 等仍未覆盖。
 剩余缺口包括网格变形、PDN 导出与 PSD 文件格式、完整 Paint.NET API/FileType/GPU
-插件兼容、原生 GUI、多文档、文字字体属性、笔刷预设、图层/历史缩略图与大图性能验证。
+插件兼容、原生 GUI、多文档、原生中文/系统字体渲染、笔刷预设、图层/历史缩略图与大图性能验证。
 
 ## 依据与边界
 
@@ -52,8 +52,8 @@ Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不�
 | 历史 | 分支式历史树、按稳定 id 跳转、每节点仅存受影响 tile、64 节点上限、可点击历史面板 | 已具备 paint.c 式多分支保留；无历史缩略图 | P2 |
 | 绘制 | 软笔刷/铅笔/橡皮/形状/渐变/桶/图章/修复/涂抹；左栏独立「明暗」组含变亮与变暗笔刷，可调强度并限定阴影/中间调/高光；逐采样笔压；图章可选活动图层或合成图像 | 已有跨层采样和明暗涂绘；仍缺笔刷预设、对齐/非对齐采样模式；明暗范围为基于 sRGB 亮度的平滑遮罩 | P1 |
 | 色彩/效果 | 19 效果（含色阶、曲线、通道）、选区混合、最多 64 阶段 pipeline、后台可取消 Web Worker 预览、每通道直方图、ICC 校验与 sRGB/Display P3 转换 | 曲线仅有分段线性控制点；paint.rs 在更完整的工具链和整体编辑体验上仍领先 | P1 |
-| 文字 | 原文与渲染像素保存，可继续编辑；CLI 内置 ASCII 位图字体 | 浏览器用系统 sans-serif；缺字体/样式/对齐持久化，原生中文渲染不成立 | P1 |
-| 文件 | Zig PNG/BMP/TGA/PPM；CRC 工程 PZDOC001–004；OpenRaster `.ora` 图层导入/导出（严格 ZIP/XML 校验、原子失败）；Paint.NET `.pdn` 只读导入（NRBF 元数据、gzip 分块 BGRA 图层、名称/可见性/不透明度/混合模式；与 pypdn 扁平化逐像素一致） | JPEG/WebP 等依赖浏览器；PDN 只能读不能写，且未支持的模式/文字层/组会失败或丢失；不支持 PSD；`.ora` 不保留文字可编辑性、选区、锁定、组与偏移；PNG 使用 flate 压缩 | P1 |
+| 文字 | 浏览器支持可编辑的字体族选择、粗体/斜体、对齐与样式持久化；原文和渲染像素同时保存；CLI 内置 ASCII 位图字体 | 原生渲染仍不支持系统字体及中文，浏览器字体依赖本机安装 | P1 |
+| 文件 | Zig PNG/BMP/TGA/PPM；CRC 工程 PZDOC001–005；OpenRaster `.ora` 图层导入/导出（严格 ZIP/XML 校验、原子失败）；Paint.NET `.pdn` 只读导入（NRBF 元数据、gzip 分块 BGRA 图层、名称/可见性/不透明度/混合模式；与 pypdn 扁平化逐像素一致） | JPEG/WebP 等依赖浏览器；PDN 只能读不能写，且未支持的模式/文字层/组会失败或丢失；不支持 PSD；`.ora` 不保留文字可编辑性、选区、锁定、组与偏移；PNG 使用 flate 压缩 | P1 |
 | 性能 | 稀疏存储及 COW 快照；后台可取消预览；`tests/benchmark.mjs` 记录 composite/编码基线 | composite/多数算法仍扫描全画布；无局部重绘、GPU 或已证实大图性能 | P1 |
 | 插件 | .NET 8 自定义 `IPaintZEffect` 宿主；.NET 11 真实 Paint.NET 5.2.1 经典 `Flip.dll` 逐字节通过测试；Zig CLI `pdn-effect` 可对活动图层运行外部宿主，提供全程截止时间、响应校验与失败事务回滚 | 当前真实插件路径仅覆盖无属性 UI 的经典 Effect；CLI 未传选区和效果属性；未覆盖 `EffectConfigDialog`、FileType、GPU API、插件依赖、区域渲染和非 Windows；进程边界不是安全沙箱；paint.c C API 与 paintdotjs JS API 也未实现 | P0 |
 | 交互/交付 | 暗色 Web 单文档、标尺/网格/缩放、CLI | 无原生 GUI、安装包、多文档、离线/自动恢复、偏好持久化；paintdotjs 是有价值的 Web 工作流参照 | P2 |
@@ -96,7 +96,7 @@ paint.c 明确选择自身 C API，paintdotjs 选择 JS API；二者都不能作
 历史跳转及分支丢弃；Wasm 预览隔离和真实浏览器操作。
 
 当前仍不能宣称与 paint.rs、paint.c 或 paintdotjs 等价。推荐次序：
-Paint.NET 插件宿主原型与兼容矩阵 → PDN 导出与 PSD 文件互操作 → 文字样式与笔刷预设、
+Paint.NET 插件宿主原型与兼容矩阵 → PDN 导出与 PSD 文件互操作 → 原生字体渲染与笔刷预设、
 缩略图和多文档 → 网格变形 → 局部重绘/GPU、大图性能和桌面包装。
 内容感知及高级变形须另设画质样本、算法基准、取消行为和性能门槛。
 

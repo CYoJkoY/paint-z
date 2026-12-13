@@ -521,6 +521,10 @@ function openText(position, create) {
   textIsNew = create;
   element('text-content').value = create ? '' : text.content;
   element('text-size').value = create ? 28 : text.size;
+  element('text-font').value = create ? 'sans_serif' : text.font_family;
+  element('text-bold').checked = !create && text.bold;
+  element('text-italic').checked = !create && text.italic;
+  element('text-alignment').value = create ? 'left' : text.alignment;
   element('text-x').value = create ? Math.round(position.horizontal) : text.horizontal;
   element('text-y').value = create ? Math.round(position.vertical) : text.vertical;
   if (!create) element('color').value = `#${[text.color.red, text.color.green, text.color.blue].map((value) => value.toString(16).padStart(2, '0')).join('')}`;
@@ -532,8 +536,10 @@ function textRgba(operation) {
   const buffer = document.createElement('canvas');
   buffer.width = state.width; buffer.height = state.height;
   const brush = buffer.getContext('2d');
-  brush.font = `${operation.size}px sans-serif`;
+  const family = { sans_serif: 'sans-serif', serif: 'serif', monospace: 'monospace' }[operation.font_family];
+  brush.font = `${operation.italic ? 'italic ' : ''}${operation.bold ? 'bold ' : ''}${operation.size}px ${family}`;
   brush.textBaseline = 'top';
+  brush.textAlign = operation.alignment;
   brush.fillStyle = operation.color;
   operation.content.split('\n').forEach((line, index) => brush.fillText(line, operation.horizontal, operation.vertical + index * operation.size * 1.25));
   return brush.getImageData(0, 0, buffer.width, buffer.height).data;
@@ -708,7 +714,7 @@ element('layer-lock').onchange = () => command({ op: 'layer', locked: element('l
 element('edit-text').onclick = () => openText(null, false);
 element('text-dialog').addEventListener('close', () => {
   if (element('text-dialog').returnValue !== 'ok') return;
-  const operation = { op: 'text', as_layer: textIsNew, name: '文字', content: element('text-content').value, size: +element('text-size').value, horizontal: +element('text-x').value, vertical: +element('text-y').value, color: element('color').value };
+  const operation = { op: 'text', as_layer: textIsNew, name: '文字', content: element('text-content').value, size: +element('text-size').value, font_family: element('text-font').value, bold: element('text-bold').checked, italic: element('text-italic').checked, alignment: element('text-alignment').value, horizontal: +element('text-x').value, vertical: +element('text-y').value, color: element('color').value };
   command(operation, textRgba(operation));
 });
 element('effects').onclick = () => { element('effects-dialog').showModal(); effectsPreview(); };

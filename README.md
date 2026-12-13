@@ -168,7 +168,7 @@ See `docs/ARCHITECTURE.md`. In short:
   chained, plus an alpha-weighted RGB/luminance histogram.
 - `src/transform.zig` - resize (nearest/bilinear/bicubic), crop, flip, rotate, affine selection transforms.
 - `src/codec.zig` - hand-written PNG encoder/decoder and BMP/TGA/PPM codecs.
-- `src/project.zig` - `PZDOC001`-`PZDOC004` project format with CRC32 integrity check.
+- `src/project.zig` - `PZDOC001`-`PZDOC005` project format with CRC32 integrity check.
 - `src/profile.zig` - ICC profile validation and sRGB/Display P3 conversion.
 - `src/pdn_format.zig` - Paint.NET `.pdn` import (NRBF metadata, gzip chunked
   BGRA surfaces, layers and blend modes).
@@ -185,7 +185,9 @@ visibility/opacity/blend byte, UTF-8 name and straight RGBA8 pixels, followed
 by a little-endian CRC32 of everything before it. `PZDOC002` adds the
 selection mask; `PZDOC003` adds layer lock flags and editable text records.
 `PZDOC004` adds stable layer ids, group parents, layer offsets, the document
-colour profile and an optional ICC profile blob. Older versions still decode.
+colour profile and an optional ICC profile blob. `PZDOC005` adds text font
+family, bold/italic flags and alignment. Older versions still decode; text
+without stored styles receives sans-serif, regular, left-aligned defaults.
 Files are capped at 256 MiB and documents at 256 layers / 64 million pixels.
 
 ## OpenRaster

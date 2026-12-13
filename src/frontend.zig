@@ -86,6 +86,10 @@ pub const Command = struct {
     mode: ?core.blend.Mode = null,
     content: []const u8 = "",
     size: u16 = 28,
+    font_family: core.FontFamily = .sans_serif,
+    bold: bool = false,
+    italic: bool = false,
+    alignment: core.TextAlignment = .left,
     effect: core.effects.Kind = .invert,
     amount: f64 = 0,
     radius: u8 = 2,
@@ -313,7 +317,7 @@ pub const Session = struct {
             .rasterize => try document.rasterizeText(),
             .text => {
                 if (command.as_layer) try document.addLayer(command.name orelse "Text");
-                var text = try core.Text.init(allocator, command.content, command.horizontal, command.vertical, command.size, brush.color);
+                var text = try core.Text.initStyled(allocator, command.content, command.horizontal, command.vertical, command.size, brush.color, .{ .font_family = command.font_family, .bold = command.bold, .italic = command.italic, .alignment = command.alignment });
                 defer text.deinit(allocator);
                 if (rgba.len > 0) {
                     var rendered = try surfaceFromRgba(allocator, document.width, document.height, rgba);
@@ -525,13 +529,16 @@ test "frontend selection, clipboard, history, locked layer and atomic errors" {
 test "editable text, selection and lock survive project round trip" {
     var session = try Session.init(std.testing.allocator, 16, 16);
     defer session.deinit();
-    try session.apply(.{ .op = .text, .content = "A", .size = 7 }, &.{});
+    try session.apply(.{ .op = .text, .content = "A", .size = 7, .font_family = .serif, .bold = true, .italic = true, .alignment = .right }, &.{});
     try session.apply(.{ .op = .select_all }, &.{});
     try session.apply(.{ .op = .layer, .locked = true }, &.{});
     const bytes = try core.project.encode(std.testing.allocator, session.editor.document);
     defer std.testing.allocator.free(bytes);
     try session.open(bytes);
     try std.testing.expectEqualStrings("A", session.editor.document.layers.items[0].text.?.content);
+    try std.testing.expectEqual(core.FontFamily.serif, session.editor.document.layers.items[0].text.?.font_family);
+    try std.testing.expect(session.editor.document.layers.items[0].text.?.bold and session.editor.document.layers.items[0].text.?.italic);
+    try std.testing.expectEqual(core.TextAlignment.right, session.editor.document.layers.items[0].text.?.alignment);
     try std.testing.expect(session.editor.document.layers.items[0].locked);
     try std.testing.expectEqual(255, session.editor.document.selection.?.coverage(15, 15));
     try std.testing.expectEqual(0, session.editor.undoCount());

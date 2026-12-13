@@ -6,7 +6,8 @@ const Allocator = std.mem.Allocator;
 const magic_v1 = "PZDOC001";
 const magic_v2 = "PZDOC002";
 const magic_v3 = "PZDOC003";
-const magic = "PZDOC004";
+const magic_v4 = "PZDOC004";
+const magic = "PZDOC005";
 pub const max_file_size = 256 * 1024 * 1024;
 
 pub fn encode(allocator: Allocator, document: Document) ![]u8 {
@@ -14,7 +15,7 @@ pub fn encode(allocator: Allocator, document: Document) ![]u8 {
     var total: u64 = 37 + if (document.icc) |bytes| @as(u64, @intCast(bytes.len)) else 0;
     for (document.layers.items) |layer| {
         total += pixels + layer.name.len + 23;
-        if (layer.text) |text| total += 18 + text.content.len;
+        if (layer.text) |text| total += 22 + text.content.len;
     }
     if (document.selection != null) total += pixels / 4;
     if (total > max_file_size) return error.ProjectTooLarge;
@@ -69,7 +70,8 @@ pub fn encode(allocator: Allocator, document: Document) ![]u8 {
             std.mem.writeInt(u16, bytes[cursor + 8 ..][0..2], text.size, .little);
             bytes[cursor + 10 ..][0..4].* = .{ text.color.red, text.color.green, text.color.blue, text.color.alpha };
             std.mem.writeInt(u32, bytes[cursor + 14 ..][0..4], @intCast(text.content.len), .little);
-            cursor += 18;
+            bytes[cursor + 18 ..][0..4].* = .{ @backingInt(text.font_family), @intFromBool(text.bold), @intFromBool(text.italic), @backingInt(text.alignment) };
+            cursor += 22;
             @memcpy(bytes[cursor..][0..text.content.len], text.content);
             cursor += text.content.len;
         }
@@ -101,9 +103,10 @@ const Cursor = struct {
 
 pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
     if (bytes.len > max_file_size) return error.ProjectTooLarge;
-    if (bytes.len < 24 or (!std.mem.startsWith(u8, bytes, magic) and !std.mem.startsWith(u8, bytes, magic_v3) and !std.mem.startsWith(u8, bytes, magic_v2) and !std.mem.startsWith(u8, bytes, magic_v1))) return error.InvalidProject;
+    if (bytes.len < 24 or (!std.mem.startsWith(u8, bytes, magic) and !std.mem.startsWith(u8, bytes, magic_v4) and !std.mem.startsWith(u8, bytes, magic_v3) and !std.mem.startsWith(u8, bytes, magic_v2) and !std.mem.startsWith(u8, bytes, magic_v1))) return error.InvalidProject;
     if (std.hash.Crc32.hash(bytes[0 .. bytes.len - 4]) != std.mem.readInt(u32, bytes[bytes.len - 4 ..][0..4], .little)) return error.ProjectChecksumMismatch;
-    const version_four = std.mem.startsWith(u8, bytes, magic);
+    const version_five = std.mem.startsWith(u8, bytes, magic);
+    const version_four = version_five or std.mem.startsWith(u8, bytes, magic_v4);
     const version_three = version_four or std.mem.startsWith(u8, bytes, magic_v3);
     const version_two = version_three or std.mem.startsWith(u8, bytes, magic_v2);
     var cursor: Cursor = .{ .bytes = bytes[0 .. bytes.len - 4], .offset = magic.len };
@@ -166,7 +169,14 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
             const color = try cursor.take(4);
             const length = try cursor.integer(u32);
             if (length > 65536) return error.InvalidText;
-            layer.text = try @import("text.zig").Text.init(allocator, try cursor.take(length), horizontal, vertical, size, Color.rgba(color[0], color[1], color[2], color[3]));
+            const text_style = if (version_five) try cursor.take(4) else &[_]u8{ 0, 0, 0, 0 };
+            if (text_style[0] >= std.enums.values(@import("text.zig").FontFamily).len or text_style[1] > 1 or text_style[2] > 1 or text_style[3] >= std.enums.values(@import("text.zig").Alignment).len) return error.InvalidText;
+            layer.text = try @import("text.zig").Text.initStyled(allocator, try cursor.take(length), horizontal, vertical, size, Color.rgba(color[0], color[1], color[2], color[3]), .{
+                .font_family = @fromBackingInt(@intCast(text_style[0])),
+                .bold = text_style[1] == 1,
+                .italic = text_style[2] == 1,
+                .alignment = @fromBackingInt(@intCast(text_style[3])),
+            });
         }
     }
     if (has_selection) {
@@ -239,4 +249,46 @@ test "project v4 preserves group ancestry offsets and color profile" {
     try std.testing.expect(decoded.layers.items[1].group);
     try std.testing.expectEqual(@as(i32, -3), decoded.layers.items[2].offset_x);
     try std.testing.expectEqual(@import("profile.zig").Profile.display_p3, decoded.profile);
+}
+
+test "project v5 preserves editable text style" {
+    var document = try Document.init(std.testing.allocator, 8, 4);
+    defer document.deinit();
+    var text = try @import("text.zig").Text.initStyled(std.testing.allocator, "ZIG", 4, 1, 7, .white, .{ .font_family = .monospace, .bold = true, .italic = true, .alignment = .center });
+    defer text.deinit(std.testing.allocator);
+    try document.setText(text, null);
+    const bytes = try encode(std.testing.allocator, document);
+    defer std.testing.allocator.free(bytes);
+    try std.testing.expect(std.mem.startsWith(u8, bytes, "PZDOC005"));
+    var decoded = try decode(std.testing.allocator, bytes);
+    defer decoded.deinit();
+    const actual = decoded.layers.items[0].text.?;
+    try std.testing.expectEqualStrings("ZIG", actual.content);
+    try std.testing.expectEqual(@import("text.zig").FontFamily.monospace, actual.font_family);
+    try std.testing.expect(actual.bold and actual.italic);
+    try std.testing.expectEqual(@import("text.zig").Alignment.center, actual.alignment);
+}
+
+test "project v4 text opens with default style" {
+    var document = try Document.init(std.testing.allocator, 1, 1);
+    defer document.deinit();
+    try document.renameLayer(0, "L");
+    var text = try @import("text.zig").Text.initStyled(std.testing.allocator, "A", 0, 0, 7, .white, .{ .font_family = .serif, .bold = true, .alignment = .right });
+    defer text.deinit(std.testing.allocator);
+    try document.setText(text, null);
+    const current = try encode(std.testing.allocator, document);
+    defer std.testing.allocator.free(current);
+    const style_offset = 61 + 18;
+    const legacy = try std.testing.allocator.alloc(u8, current.len - 4);
+    defer std.testing.allocator.free(legacy);
+    @memcpy(legacy[0..style_offset], current[0..style_offset]);
+    @memcpy(legacy[style_offset..], current[style_offset + 4 ..]);
+    @memcpy(legacy[0..8], magic_v4);
+    std.mem.writeInt(u32, legacy[legacy.len - 4 ..][0..4], std.hash.Crc32.hash(legacy[0 .. legacy.len - 4]), .little);
+    var decoded = try decode(std.testing.allocator, legacy);
+    defer decoded.deinit();
+    const actual = decoded.layers.items[0].text.?;
+    try std.testing.expectEqual(@import("text.zig").FontFamily.sans_serif, actual.font_family);
+    try std.testing.expect(!actual.bold and !actual.italic);
+    try std.testing.expectEqual(@import("text.zig").Alignment.left, actual.alignment);
 }

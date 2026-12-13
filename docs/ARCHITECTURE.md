@@ -40,8 +40,9 @@ that is locked, and `mergeDown` refuses layers with different parents or
 offsets. Layers also carry signed `offset_x`/`offset_y`, accumulated through
 the group chain by `offset`, so a child is drawn shifted relative to its
 group's origin. `PZDOC004` persists the ids, parents, group flag, offsets, the
-document colour profile and an optional ICC byte blob; older project versions
-still decode.
+document colour profile and an optional ICC byte blob. `PZDOC005` adds editable
+text font family, bold/italic flags and alignment; older project versions
+decode with the default text style.
 
 ## Selection
 
@@ -168,6 +169,10 @@ result before committing it.
 - `dodgeBurn` powers separate left-toolbox controls for painting highlights or
   shadows. Adjustable strength is multiplied by brush coverage and a smooth
   luminance mask for shadows, midtones, or highlights; alpha is unchanged.
+- Editable text keeps its content and browser-rendered pixels alongside a
+  persisted font-family choice, bold/italic flags and alignment. Browser
+  rendering uses the chosen system font; the portable native rasterizer remains
+  an ASCII bitmap fallback.
 - `liquify` snapshots the source once per gesture and inverse-samples that
   stable image for push, pinch, bloat and twirl warps; smooth blends toward a
   premultiplied-alpha local average. Brush pressure, hardness, selection and
@@ -220,9 +225,10 @@ zlib-wrapped deflate via `std.compress.flate`) and decoder (all five filters, 8/
 grayscale, gray+alpha, RGB, RGBA, palette at 1/2/4/8 bits, `tRNS` transparency,
 strict CRC, trailing-data and truncation checks), plus BMP (24/32-bit,
 `BI_BITFIELDS` alpha masks), TGA (true-colour, RLE, both origins) and PPM P6
-codecs. `src/project.zig` defines the native `PZDOC001`-`PZDOC004` formats with
+codecs. `src/project.zig` defines the native `PZDOC001`-`PZDOC005` formats with
 a CRC32 trailer and length validation on decode; `PZDOC004` adds layer ids,
-group parents, offsets, the colour profile and an optional ICC blob.
+group parents, offsets, the colour profile and an optional ICC blob, while
+`PZDOC005` persists editable text style.
 
 `src/openraster.zig` adds OpenRaster (`.ora`) layered interchange.
 `src/ora_zip.zig` is a strict ZIP reader (stored/deflate, data descriptors,
