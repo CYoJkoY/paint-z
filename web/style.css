@@ -48,6 +48,9 @@ h2 { margin: 0 0 12px; font-size: 13px; letter-spacing: 1px; color: #f3efea; }
 h2 span { float: right; font-size: 10px; color: #7e848c; letter-spacing: 2px; font-weight: 400; }
 .action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 7px; }
 .action-grid button { padding: 6px 4px; }
+#history-list { display: flex; flex-direction: column; gap: 2px; max-height: 180px; overflow-y: auto; }
+#history-list button { text-align: left; padding: 4px 7px; font-size: 11px; background: #191c20; border-color: #34383e; }
+#history-list button.active { border-left: 3px solid var(--accent); background: #343338; opacity: 1; }
 p { color: #8e959e; font-size: 11px; line-height: 1.8; }
 .layer-actions { display: flex; gap: 4px; margin-bottom: 10px; }
 .layer-actions button { padding: 4px 7px; }

@@ -34,10 +34,12 @@ const usage =
     \\  ellipse <#rrggbb[aa]> <left> <top> <right> <bottom> [filled]
     \\  flood <x> <y> <#rrggbb[aa]> [tolerance]
     \\  gradient <#rrggbb[aa]> <#rrggbb[aa]> <x1> <y1> <x2> <y2>
-    \\  resize <width> <height> [nearest|bilinear]
+    \\  resize <width> <height> [nearest|bilinear|bicubic]
     \\  crop <left> <top> <right> <bottom>
     \\  flip-h | flip-v | rotate
-    \\  undo | redo
+    \\  undo | redo | history <position>
+    \\  move-pixels <dx> <dy> [scale-x scale-y angle filter]
+    \\  move-selection <dx> <dy> [scale-x scale-y angle filter]
     \\  flatten
     \\  select-rect <l> <t> <r> <b> [ellipse] [replace|add|subtract|intersect|xor]
     \\  select-lasso <x1> <y1> <x2> <y2> ... [replace|add|subtract|intersect|xor]
@@ -186,6 +188,10 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
         if (!try editor.redo()) return error.NothingToRedo;
         return;
     }
+    if (std.mem.eql(u8, command, "history")) {
+        try requireArguments(1, count);
+        return editor.jump(try parseNumber(usize, arguments[1]));
+    }
     var edit = try editor.begin(line);
     defer edit.deinit();
     const document = &edit.document;
@@ -259,7 +265,7 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
         try paintz.transform.document(document, .{ .resize = .{
             .width = try parseNumber(u32, arguments[1]),
             .height = try parseNumber(u32, arguments[2]),
-            .filter = if (count >= 3 and std.mem.eql(u8, arguments[3], "nearest")) .nearest else .bilinear,
+            .filter = if (count >= 3) std.meta.stringToEnum(paintz.transform.Filter, arguments[3]) orelse return error.InvalidFilter else .bilinear,
         } });
     } else if (std.mem.eql(u8, command, "crop")) {
         try requireArguments(4, count);
@@ -275,6 +281,16 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
         try paintz.transform.document(document, .flip_vertical);
     } else if (std.mem.eql(u8, command, "rotate")) {
         try paintz.transform.document(document, .rotate_clockwise);
+    } else if (std.mem.eql(u8, command, "move-pixels") or std.mem.eql(u8, command, "move-selection")) {
+        try requireArguments(2, count);
+        try paintz.transform.selected(document, .{
+            .horizontal = try parseFloat(arguments[1]),
+            .vertical = try parseFloat(arguments[2]),
+            .scale_x = if (count >= 3) try parseFloat(arguments[3]) else 1,
+            .scale_y = if (count >= 4) try parseFloat(arguments[4]) else 1,
+            .angle = if (count >= 5) try parseFloat(arguments[5]) else 0,
+            .filter = if (count >= 6) std.meta.stringToEnum(paintz.transform.Filter, arguments[6]) orelse return error.InvalidFilter else .bilinear,
+        }, std.mem.eql(u8, command, "move-selection"));
     } else if (std.mem.eql(u8, command, "flatten")) {
         try document.flatten();
     } else if (std.mem.eql(u8, command, "select-rect")) {

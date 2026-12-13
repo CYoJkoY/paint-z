@@ -55,6 +55,47 @@ pub const Editor = struct {
         return self.transfer(&self.redo_stack, &self.undo_stack);
     }
 
+    /// Moves the document to `target` past edits, where 0 is the oldest retained
+    /// state and `undo_stack.items.len` is the current one.
+    pub fn jump(self: *Editor, target: usize) !void {
+        if (self.editing) return error.EditInProgress;
+        const total = self.undo_stack.items.len;
+        if (target > total + self.redo_stack.items.len) return error.InvalidHistoryPosition;
+        const allocator = self.document.allocator;
+        if (target < total) {
+            const count = total - target;
+            try self.redo_stack.ensureUnusedCapacity(allocator, count);
+            var index: usize = 0;
+            while (index < count) : (index += 1) {
+                const previous = self.undo_stack.pop().?;
+                self.redo_stack.appendAssumeCapacity(.{ .document = self.document, .label = previous.label });
+                self.document = previous.document;
+            }
+        } else if (target > total) {
+            const count = target - total;
+            try self.undo_stack.ensureTotalCapacity(allocator, target);
+            var index: usize = 0;
+            while (index < count) : (index += 1) {
+                const next = self.redo_stack.pop().?;
+                self.undo_stack.appendAssumeCapacity(.{ .document = self.document, .label = next.label });
+                self.document = next.document;
+            }
+        }
+    }
+
+    pub fn labels(self: Editor) !std.ArrayListUnmanaged([]const u8) {
+        var result: std.ArrayListUnmanaged([]const u8) = .empty;
+        errdefer result.deinit(self.document.allocator);
+        try result.ensureTotalCapacity(self.document.allocator, self.undo_stack.items.len + self.redo_stack.items.len);
+        for (self.undo_stack.items) |entry| result.appendAssumeCapacity(entry.label);
+        var index = self.redo_stack.items.len;
+        while (index > 0) {
+            index -= 1;
+            result.appendAssumeCapacity(self.redo_stack.items[index].label);
+        }
+        return result;
+    }
+
     fn transfer(self: *Editor, source: *std.ArrayList(Entry), destination: *std.ArrayList(Entry)) !bool {
         if (self.editing) return error.EditInProgress;
         if (source.items.len == 0) return false;
@@ -127,6 +168,27 @@ test "transactions roll back, undo metadata and invalidate redo on branching" {
     try std.testing.expect(!try editor.redo());
 }
 
+test "history jumps in both directions preserving order" {
+    var editor = try Editor.init(std.testing.allocator, 4, 4);
+    defer editor.deinit();
+    for ([_][]const u8{ "one", "two", "three" }) |label| {
+        var edit = try editor.begin(label);
+        defer edit.deinit();
+        try edit.document.addLayer(label);
+        try edit.commit();
+    }
+    var names = try editor.labels();
+    defer names.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("one", names.items[0]);
+    try std.testing.expectEqualStrings("three", names.items[2]);
+    try editor.jump(1);
+    try std.testing.expectEqual(2, editor.document.layers.items.len);
+    try std.testing.expectEqual(2, editor.redo_stack.items.len);
+    try editor.jump(3);
+    try std.testing.expectEqual(4, editor.document.layers.items.len);
+    try std.testing.expectError(error.InvalidHistoryPosition, editor.jump(9));
+}
+
 fn allocationScenario(allocator: Allocator) !void {
     var editor = try Editor.init(allocator, 40, 40);
     defer editor.deinit();
@@ -137,6 +199,8 @@ fn allocationScenario(allocator: Allocator) !void {
     try edit.commit();
     _ = try editor.undo();
     _ = try editor.redo();
+    try editor.jump(0);
+    try editor.jump(1);
 }
 
 test "transaction allocation failures release all partial ownership" {

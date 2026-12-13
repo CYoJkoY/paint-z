@@ -72,10 +72,13 @@ shared by blending, brushes and erasing.
 snapshots. `begin(label)` clones the document into a working copy; the caller
 edits that copy. `commit` pushes the previous document onto the undo stack,
 installs the working copy and clears the redo stack (a new edit is a new
-branch). Dropping an uncommitted `Edit` deinitializes the working copy, which
-is the rollback path. Because snapshots share tiles, keeping 64 mementos is
-usually far cheaper than 64 full copies. The history limit is enforced by
-dropping the oldest entry.
+branch). `jump(position)` moves through the retained states in either
+direction without creating a new edit; position zero is the oldest retained
+state and `undo_stack.len` is current. `labels()` returns the matching
+oldest-to-newest labels for history panels. Dropping an uncommitted `Edit`
+deinitializes the working copy, which is the rollback path. Because snapshots
+share tiles, keeping 64 mementos is usually far cheaper than 64 full copies.
+The history limit is enforced by dropping the oldest entry.
 
 ## Tools
 
@@ -105,10 +108,12 @@ and the source surface.
 ## Transforms
 
 `src/transform.zig` applies an operation to a surface or every layer of a
-document: resize (nearest or alpha-correct bilinear), crop (with transparent
-padding outside the source), horizontal/vertical flip and clockwise rotation.
-`document` works on a clone first, so a failed allocation leaves the original
-untouched.
+document: resize (nearest, alpha-correct bilinear or bicubic), crop (with
+transparent padding outside the source), horizontal/vertical flip and clockwise
+rotation. Affine selection transforms move/scale/rotate selected pixels or
+transform only the selection mask, using inverse mapping and a shared
+nearest/bilinear/bicubic sampler. `document` works on a clone first, so a
+failed allocation leaves the original untouched.
 
 ## Codecs
 

@@ -46,6 +46,8 @@ pub const Operation = enum {
     cut,
     paste,
     move_pixels,
+    move_selection,
+    history_jump,
 };
 
 pub const Command = struct {
@@ -82,6 +84,10 @@ pub const Command = struct {
     filter: core.transform.Filter = .bilinear,
     as_layer: bool = false,
     stages: []const core.effects.Stage = &.{},
+    scale_x: f64 = 1,
+    scale_y: f64 = 1,
+    angle: f64 = 0,
+    history: ?usize = null,
 };
 
 pub const Session = struct {
@@ -132,6 +138,10 @@ pub const Session = struct {
         }
         if (command.op == .redo) {
             if (!try self.editor.redo()) return error.NothingToRedo;
+            return;
+        }
+        if (command.op == .history_jump) {
+            try self.editor.jump(command.history orelse return error.InvalidHistoryPosition);
             return;
         }
         if (command.op == .copy) return self.copy();
@@ -268,7 +278,15 @@ pub const Session = struct {
                 try blit(document.activePixels(), clipboard, command.horizontal, command.vertical);
                 document.clearSelection();
             },
-            .move_pixels => try movePixels(document, command.horizontal, command.vertical),
+            .move_pixels, .move_selection => try core.transform.selected(document, .{
+                .horizontal = @floatFromInt(command.horizontal),
+                .vertical = @floatFromInt(command.vertical),
+                .scale_x = command.scale_x,
+                .scale_y = command.scale_y,
+                .angle = command.angle,
+                .filter = command.filter,
+            }, command.op == .move_selection),
+            .history_jump => unreachable,
         }
         try edit.commit();
     }
@@ -295,11 +313,15 @@ pub const Session = struct {
         const layers = try allocator.alloc(LayerState, document.layers.items.len);
         defer allocator.free(layers);
         for (layers, document.layers.items) |*output, layer| output.* = .{ .name = layer.name, .visible = layer.visible, .locked = layer.locked, .opacity = layer.opacity, .mode = layer.mode, .text = layer.text };
+        var labels = try self.editor.labels();
+        defer labels.deinit(allocator);
         return std.json.Stringify.valueAlloc(allocator, .{
             .width = document.width,
             .height = document.height,
             .active = document.active,
             .layers = layers,
+            .history = labels.items,
+            .history_position = self.editor.undo_stack.items.len,
             .undo = self.editor.undo_stack.items.len,
             .redo = self.editor.redo_stack.items.len,
             .selection = document.selection != null,
@@ -439,4 +461,22 @@ test "selection feather, grow and effect pipeline" {
     try session.apply(.{ .op = .effect, .stages = &.{ .{ .kind = .grayscale }, .{ .kind = .invert } } }, &.{});
     const pixel = session.editor.document.activePixels().get(6, 6);
     try std.testing.expect(pixel.red > 0x90 and pixel.red == pixel.green and pixel.green == pixel.blue);
+}
+
+test "move pixels scales a selection and history can jump" {
+    var session = try Session.init(std.testing.allocator, 16, 16);
+    defer session.deinit();
+    try session.editor.document.activePixels().set(2, 2, .white);
+    try session.apply(.{ .op = .select_rectangle, .horizontal = 2, .vertical = 2, .right = 4, .bottom = 4 }, &.{});
+    try session.apply(.{ .op = .move_pixels, .scale_x = 2, .scale_y = 2, .filter = .nearest }, &.{});
+    try std.testing.expectEqual(255, session.editor.document.activePixels().get(2, 2).alpha);
+    try std.testing.expect(session.editor.document.selection.?.bounds().?.right >= 4);
+    const undo = session.editor.undo_stack.items.len;
+    try std.testing.expect(undo >= 2);
+    try session.apply(.{ .op = .history_jump, .history = 1 }, &.{});
+    try std.testing.expectEqual(1, session.editor.undo_stack.items.len);
+    const json = try session.state(std.testing.allocator);
+    defer std.testing.allocator.free(json);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"history_position\":1") != null);
+    try std.testing.expectError(error.InvalidHistoryPosition, session.apply(.{ .op = .history_jump, .history = 99 }, &.{}));
 }

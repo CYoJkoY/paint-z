@@ -4,7 +4,24 @@ const Document = @import("document.zig").Document;
 const Color = @import("color.zig").Color;
 const Rect = @import("tools.zig").Rect;
 
-pub const Filter = enum { nearest, bilinear };
+pub const Filter = enum { nearest, bilinear, bicubic };
+const Edge = enum { clamp, transparent };
+pub const Affine = struct {
+    horizontal: f64 = 0,
+    vertical: f64 = 0,
+    scale_x: f64 = 1,
+    scale_y: f64 = 1,
+    angle: f64 = 0,
+    filter: Filter = .bilinear,
+
+    fn validate(self: Affine) !void {
+        inline for (.{ "horizontal", "vertical", "scale_x", "scale_y", "angle" }) |field| {
+            if (!std.math.isFinite(@field(self, field))) return error.InvalidTransform;
+        }
+        if (@abs(self.horizontal) > 1000000 or @abs(self.vertical) > 1000000 or @abs(self.angle) > 360000 or
+            @abs(self.scale_x) < 0.001 or @abs(self.scale_y) < 0.001 or @abs(self.scale_x) > 1000 or @abs(self.scale_y) > 1000) return error.InvalidTransform;
+    }
+};
 pub const Operation = union(enum) {
     resize: struct { width: u32, height: u32, filter: Filter = .bilinear },
     crop: Rect,
@@ -13,24 +30,45 @@ pub const Operation = union(enum) {
     rotate_clockwise,
 };
 
-fn sampleBilinear(source: Surface, horizontal: f64, vertical: f64) Color {
-    const clamped_horizontal = std.math.clamp(horizontal, 0, @as(f64, @floatFromInt(source.width - 1)));
-    const clamped_vertical = std.math.clamp(vertical, 0, @as(f64, @floatFromInt(source.height - 1)));
-    const column: i32 = @intFromFloat(@floor(clamped_horizontal));
-    const row: i32 = @intFromFloat(@floor(clamped_vertical));
-    const fraction_horizontal = clamped_horizontal - @floor(clamped_horizontal);
-    const fraction_vertical = clamped_vertical - @floor(clamped_vertical);
-    const samples = [_]Color{ source.get(column, row), source.get(@min(column + 1, @as(i32, @intCast(source.width)) - 1), row), source.get(column, @min(row + 1, @as(i32, @intCast(source.height)) - 1)), source.get(@min(column + 1, @as(i32, @intCast(source.width)) - 1), @min(row + 1, @as(i32, @intCast(source.height)) - 1)) };
-    const weights = [_]f64{ (1 - fraction_horizontal) * (1 - fraction_vertical), fraction_horizontal * (1 - fraction_vertical), (1 - fraction_horizontal) * fraction_vertical, fraction_horizontal * fraction_vertical };
+fn cubic(distance: f64) f64 {
+    const absolute = @abs(distance);
+    if (absolute <= 1) return (1.5 * absolute - 2.5) * absolute * absolute + 1;
+    if (absolute < 2) return ((-0.5 * absolute + 2.5) * absolute - 4) * absolute + 2;
+    return 0;
+}
+
+fn read(source: Surface, horizontal: i32, vertical: i32, edge: Edge) Color {
+    return source.get(if (edge == .clamp) std.math.clamp(horizontal, 0, @as(i32, @intCast(source.width)) - 1) else horizontal, if (edge == .clamp) std.math.clamp(vertical, 0, @as(i32, @intCast(source.height)) - 1) else vertical);
+}
+
+fn sample(source: Surface, horizontal: f64, vertical: f64, filter: Filter, edge: Edge) Color {
+    if (edge == .transparent and (horizontal < -2 or vertical < -2 or horizontal > @as(f64, @floatFromInt(source.width)) + 1 or vertical > @as(f64, @floatFromInt(source.height)) + 1)) return .transparent;
+    const mapped_horizontal = if (edge == .clamp) std.math.clamp(horizontal, 0, @as(f64, @floatFromInt(source.width - 1))) else horizontal;
+    const mapped_vertical = if (edge == .clamp) std.math.clamp(vertical, 0, @as(f64, @floatFromInt(source.height - 1))) else vertical;
+    if (filter == .nearest) return read(source, @intFromFloat(@floor(mapped_horizontal + 0.5)), @intFromFloat(@floor(mapped_vertical + 0.5)), edge);
+    const column: i32 = @intFromFloat(@floor(mapped_horizontal));
+    const row: i32 = @intFromFloat(@floor(mapped_vertical));
+    const fraction_horizontal = mapped_horizontal - @floor(mapped_horizontal);
+    const fraction_vertical = mapped_vertical - @floor(mapped_vertical);
     var alpha: f64 = 0;
-    for (samples, weights) |sample, weight| alpha += @as(f64, @floatFromInt(sample.alpha)) * weight;
-    if (alpha == 0) return .transparent;
-    var result: Color = .{ .alpha = @intFromFloat(@round(alpha)) };
-    inline for (.{ "red", "green", "blue" }) |field| {
-        var total: f64 = 0;
-        for (samples, weights) |sample, weight| total += @as(f64, @floatFromInt(@as(u32, @field(sample, field)) * sample.alpha)) * weight;
-        @field(result, field) = @intFromFloat(@round(std.math.clamp(total / alpha, 0, 255)));
+    var channels: [3]f64 = @splat(0);
+    const minimum: i32 = if (filter == .bicubic) -1 else 0;
+    const maximum: i32 = if (filter == .bicubic) 2 else 1;
+    var offset_y = minimum;
+    while (offset_y <= maximum) : (offset_y += 1) {
+        var offset_x = minimum;
+        while (offset_x <= maximum) : (offset_x += 1) {
+            const weight_x = if (filter == .bicubic) cubic(@as(f64, @floatFromInt(offset_x)) - fraction_horizontal) else if (offset_x == 0) 1 - fraction_horizontal else fraction_horizontal;
+            const weight_y = if (filter == .bicubic) cubic(@as(f64, @floatFromInt(offset_y)) - fraction_vertical) else if (offset_y == 0) 1 - fraction_vertical else fraction_vertical;
+            const value = read(source, column + offset_x, row + offset_y, edge);
+            const weighted_alpha = @as(f64, @floatFromInt(value.alpha)) * weight_x * weight_y;
+            alpha += weighted_alpha;
+            inline for (.{ "red", "green", "blue" }, 0..) |field, index| channels[index] += @as(f64, @floatFromInt(@field(value, field))) * weighted_alpha;
+        }
     }
+    if (alpha < 0.5) return .transparent;
+    var result: Color = .{ .alpha = @intFromFloat(@round(std.math.clamp(alpha, 0, 255))) };
+    inline for (.{ "red", "green", "blue" }, 0..) |field, index| @field(result, field) = @intFromFloat(@round(std.math.clamp(channels[index] / alpha, 0, 255)));
     return result;
 }
 
@@ -64,7 +102,7 @@ pub fn surface(source: Surface, operation: Operation) !Surface {
             .resize => |resize| value: {
                 const mapped_horizontal = (@as(f64, @floatFromInt(column)) + 0.5) * @as(f64, @floatFromInt(source.width)) / @as(f64, @floatFromInt(width)) - 0.5;
                 const mapped_vertical = (@as(f64, @floatFromInt(row)) + 0.5) * @as(f64, @floatFromInt(source.height)) / @as(f64, @floatFromInt(height)) - 0.5;
-                break :value if (resize.filter == .bilinear) sampleBilinear(source, mapped_horizontal, mapped_vertical) else source.get(@intFromFloat(@round(mapped_horizontal)), @intFromFloat(@round(mapped_vertical)));
+                break :value sample(source, mapped_horizontal, mapped_vertical, resize.filter, .clamp);
             },
             .crop => |bounds| value: {
                 const mapped_horizontal = @as(i64, bounds.left) + horizontal;
@@ -102,6 +140,60 @@ pub fn document(source: *Document, operation: Operation) !void {
     source.* = working;
 }
 
+pub fn selected(source: *Document, operation: Affine, selection_only: bool) !void {
+    try operation.validate();
+    if (selection_only and source.selection == null) return error.NoSelection;
+    const bounds = if (source.selection) |selection| selection.bounds() orelse return error.EmptySelection else Rect{ .left = 0, .top = 0, .right = @intCast(source.width), .bottom = @intCast(source.height) };
+    if (!selection_only) _ = try source.editablePixels();
+    if (operation.horizontal == 0 and operation.vertical == 0 and operation.scale_x == 1 and operation.scale_y == 1 and @mod(operation.angle, 360) == 0) return;
+    var working = try source.clone();
+    errdefer working.deinit();
+    const width: u32 = @intCast(bounds.right - bounds.left);
+    const height: u32 = @intCast(bounds.bottom - bounds.top);
+    var cutout = try Surface.init(source.allocator, width, height);
+    defer cutout.deinit();
+    var mask = try Surface.init(source.allocator, width, height);
+    defer mask.deinit();
+    for (0..height) |row| for (0..width) |column| {
+        const horizontal = bounds.left + @as(i32, @intCast(column));
+        const vertical = bounds.top + @as(i32, @intCast(row));
+        const coverage = if (source.selection) |selection| selection.coverage(horizontal, vertical) else 255;
+        try mask.set(@intCast(column), @intCast(row), .{ .alpha = coverage });
+        if (!selection_only) {
+            const original = source.activePixels().get(horizontal, vertical);
+            var retained = original;
+            retained.alpha = @import("color.zig").scale(original.alpha, 255 - @as(u32, coverage));
+            try working.activePixels().set(horizontal, vertical, if (retained.alpha == 0) .transparent else retained);
+            var moved = original;
+            moved.alpha = @import("color.zig").scale(original.alpha, coverage);
+            try cutout.set(@intCast(column), @intCast(row), if (moved.alpha == 0) .transparent else moved);
+        }
+    };
+    var next_selection = try @import("selection.zig").Selection.init(source.allocator, source.width, source.height);
+    defer next_selection.deinit();
+    const center_x = @as(f64, @floatFromInt(bounds.left)) + @as(f64, @floatFromInt(width)) / 2;
+    const center_y = @as(f64, @floatFromInt(bounds.top)) + @as(f64, @floatFromInt(height)) / 2;
+    const radians = @mod(operation.angle, 360) * std.math.pi / 180;
+    const cosine = @cos(radians);
+    const sine = @sin(radians);
+    for (0..source.height) |row| for (0..source.width) |column| {
+        const delta_x = @as(f64, @floatFromInt(column)) + 0.5 - center_x - operation.horizontal;
+        const delta_y = @as(f64, @floatFromInt(row)) + 0.5 - center_y - operation.vertical;
+        const mapped_x = (delta_x * cosine + delta_y * sine) / operation.scale_x + @as(f64, @floatFromInt(width)) / 2 - 0.5;
+        const mapped_y = (-delta_x * sine + delta_y * cosine) / operation.scale_y + @as(f64, @floatFromInt(height)) / 2 - 0.5;
+        const horizontal: i32 = @intCast(column);
+        const vertical: i32 = @intCast(row);
+        if (source.selection != null) try next_selection.mask.set(horizontal, vertical, .{ .alpha = sample(mask, mapped_x, mapped_y, operation.filter, .transparent).alpha });
+        if (!selection_only) {
+            const value = sample(cutout, mapped_x, mapped_y, operation.filter, .transparent);
+            if (value.alpha != 0) try working.activePixels().set(horizontal, vertical, @import("blend.zig").composite(working.activePixels().get(horizontal, vertical), value, .normal, 255));
+        }
+    };
+    if (source.selection != null) try working.setSelection(next_selection);
+    source.deinit();
+    source.* = working;
+}
+
 test "rotation, crop padding, and alpha-correct bilinear resize" {
     var original = try Surface.init(std.testing.allocator, 2, 1);
     defer original.deinit();
@@ -119,4 +211,53 @@ test "rotation, crop padding, and alpha-correct bilinear resize" {
     defer cropped.deinit();
     try std.testing.expect(cropped.get(0, 0).eql(.transparent));
     try std.testing.expect(cropped.get(1, 0).eql(original.get(0, 0)));
+}
+
+test "bicubic stays in range and nearest preserves hard edges" {
+    var source = try Surface.init(std.testing.allocator, 2, 2);
+    defer source.deinit();
+    try source.set(0, 0, Color.rgba(255, 0, 0, 255));
+    var smooth = try surface(source, .{ .resize = .{ .width = 5, .height = 4, .filter = .bicubic } });
+    defer smooth.deinit();
+    for (0..smooth.height) |row| for (0..smooth.width) |column| {
+        const value = smooth.get(@intCast(column), @intCast(row));
+        try std.testing.expect(value.red <= 255 and value.alpha <= 255);
+    };
+    try std.testing.expect(smooth.get(0, 0).red > smooth.get(4, 3).red);
+    var hard = try surface(source, .{ .resize = .{ .width = 5, .height = 4, .filter = .nearest } });
+    defer hard.deinit();
+    try std.testing.expect(hard.get(0, 0).eql(Color.rgba(255, 0, 0, 255)));
+    try std.testing.expect(hard.get(4, 3).eql(.transparent));
+}
+
+test "selected affine moves, scales, rotates and keeps the mask aligned" {
+    var canvas = try Document.init(std.testing.allocator, 16, 16);
+    defer canvas.deinit();
+    try canvas.activePixels().set(4, 4, .white);
+    try canvas.activePixels().set(5, 4, .white);
+    var selection = try @import("selection.zig").Selection.init(std.testing.allocator, 16, 16);
+    defer selection.deinit();
+    try selection.rectangle(.{ .left = 4, .top = 4, .right = 6, .bottom = 6 }, false);
+    try canvas.setSelection(selection);
+    try selected(&canvas, .{ .horizontal = 2, .vertical = 1 }, false);
+    try std.testing.expectEqual(0, canvas.activePixels().get(4, 4).alpha);
+    try std.testing.expectEqual(255, canvas.activePixels().get(6, 5).alpha);
+    try std.testing.expectEqual(255, canvas.selection.?.coverage(6, 5));
+    try selected(&canvas, .{ .scale_x = 2, .scale_y = 2, .filter = .nearest }, false);
+    try std.testing.expectEqual(255, canvas.activePixels().get(6, 5).alpha);
+    try selected(&canvas, .{ .angle = 90 }, true);
+    try std.testing.expect(canvas.selection.?.bounds() != null);
+    try std.testing.expectError(error.InvalidTransform, selected(&canvas, .{ .scale_x = 0 }, true));
+}
+
+test "affine rejects empty selections and leaves locked layers untouched" {
+    var canvas = try Document.init(std.testing.allocator, 8, 8);
+    defer canvas.deinit();
+    try std.testing.expectError(error.NoSelection, selected(&canvas, .{ .horizontal = 1 }, true));
+    canvas.layers.items[0].locked = true;
+    try std.testing.expectError(error.LayerLocked, selected(&canvas, .{ .horizontal = 1 }, false));
+    var selection = try @import("selection.zig").Selection.init(std.testing.allocator, 8, 8);
+    defer selection.deinit();
+    try canvas.setSelection(selection);
+    try std.testing.expectError(error.EmptySelection, selected(&canvas, .{ .horizontal = 1 }, false));
 }

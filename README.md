@@ -68,7 +68,8 @@ committed to the undo history. See `examples/poster.txt`.
 | `rect` / `ellipse <color> <l> <t> <r> <b> [filled]` | Shape outlines or fills |
 | `flood <x> <y> <color> [tolerance]` | Flood fill |
 | `gradient <c0> <c1> <x0> <y0> <x1> <y1>` | Premultiplied-alpha linear gradient |
-| `resize <w> <h> [nearest\|bilinear]`, `crop <l> <t> <r> <b>`, `flip-h`, `flip-v`, `rotate` | Canvas transforms |
+| `resize <w> <h> [nearest\|bilinear\|bicubic]`, `crop <l> <t> <r> <b>`, `flip-h`, `flip-v`, `rotate` | Canvas transforms |
+| `move-pixels <dx> <dy> [scale-x scale-y angle filter]`, `move-selection <dx> <dy> [scale-x scale-y angle filter]` | Transform selected pixels or only the selection mask; negative scales mirror |
 | `flatten` | Merge all layers |
 | `select-rect <l> <t> <r> <b> [ellipse] [mode]`, `select-lasso <x> <y> ... [mode]`, `select-wand <x> <y> [tolerance] [global]` | Build a selection mask (`replace`, `add`, `subtract`, `intersect`, `xor`) |
 | `select-invert`, `select-clear`, `select-grow <radius>`, `select-feather <radius>` | Modify the selection |
@@ -77,7 +78,7 @@ committed to the undo history. See `examples/poster.txt`.
 | `effect <name> [amount=<n>] [radius=<n>] [seed=<n>]` | Apply one effect to the active layer |
 | `effect-pipeline <name> ... ; <name> ...` | Chain several effects in one transaction |
 | `clone-stamp <x> <y> ... <offset-x> <offset-y> <diameter>` | Clone-stamp strokes |
-| `undo`, `redo` | History navigation |
+| `undo`, `redo`, `history <position>` | History navigation; position 0 is the oldest retained state and the current state is the history length |
 
 Colors are `#rrggbb` or `#rrggbbaa`. Blend modes: `normal`, `multiply`,
 `additive`, `color_burn`, `color_dodge`, `reflect`, `glow`, `overlay`,
@@ -114,7 +115,7 @@ See `docs/ARCHITECTURE.md`. In short:
   combination, invert, grow and feather.
 - `src/text.zig` - editable text layers with a built-in bitmap font.
 - `src/effects.zig` - 18 adjustments and filters, single or chained.
-- `src/transform.zig` - resize (nearest/bilinear), crop, flip, rotate.
+- `src/transform.zig` - resize (nearest/bilinear/bicubic), crop, flip, rotate, affine selection transforms.
 - `src/codec.zig` - hand-written PNG encoder/decoder and BMP/TGA/PPM codecs.
 - `src/project.zig` - `PZDOC001`-`PZDOC003` project format with CRC32 integrity check.
 - `src/frontend.zig` - the shared JSON command layer used by the CLI and Wasm.

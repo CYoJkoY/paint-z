@@ -23,6 +23,7 @@ let frame = 0;
 let previewTimer = 0;
 let textIsNew = true;
 let sizeOperation = 'new';
+let transformCorner = null;
 
 const tools = [
   ['stroke', '画笔', 'B', '●'], ['pencil', '铅笔', 'P', '✎'], ['erase', '橡皮', 'E', '▰'], ['picker', '取色', 'K', '◉'],
@@ -105,11 +106,27 @@ function refresh() {
   element('undo').disabled = state.undo === 0;
   element('redo').disabled = state.redo === 0;
   element('history-status').textContent = `${state.undo} 步操作`;
+  updateHistory();
   element('selection-info').textContent = state.selection
     ? state.bounds ? `${state.bounds.right - state.bounds.left} × ${state.bounds.bottom - state.bounds.top} · X ${state.bounds.left} / Y ${state.bounds.top}` : '空选区 · 没有可编辑像素'
     : '无选区 · 所有像素可编辑';
   element('filename').textContent = `${dirty ? '● ' : ''}${documentName}.pzdoc`;
   drawOverlay();
+}
+
+function updateHistory() {
+  const list = element('history-list');
+  list.replaceChildren();
+  state.history.forEach((label, index) => {
+    const row = document.createElement('button');
+    row.textContent = `${index} · ${label}`;
+    row.className = index === state.history_position ? 'active' : '';
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', index === state.history_position);
+    row.disabled = index === state.history_position;
+    row.onclick = () => command({ op: 'history_jump', history: index });
+    list.append(row);
+  });
 }
 
 function restoreImage() {
@@ -213,6 +230,19 @@ function drawOverlay() {
     }
     overlayContext.setLineDash([]);
   }
+  if (gesture?.tool === 'move_pixels' && state.selection) {
+    overlayContext.strokeStyle = '#d23e36';
+    overlayContext.fillStyle = '#fff';
+    overlayContext.lineWidth = 1.5 / zoom;
+    const { left, top, right, bottom } = state.bounds;
+    overlayContext.strokeRect(left, top, right - left, bottom - top);
+    for (const [horizontal, vertical] of [[left, top], [right, top], [left, bottom], [right, bottom]]) {
+      overlayContext.beginPath();
+      overlayContext.arc(horizontal, vertical, 4 / zoom, 0, Math.PI * 2);
+      overlayContext.fill();
+      overlayContext.stroke();
+    }
+  }
   if (cloneSource) {
     overlayContext.strokeStyle = '#d23e36';
     overlayContext.beginPath();
@@ -279,7 +309,23 @@ function gestureCommand() {
   const end = gesture.points.at(-1);
   const operation = { ...gesture.settings, op: gesture.tool, points: gesture.points, combine: gesture.combine, pressure: gesture.pressures.length ? gesture.pressures.reduce((total, pressure) => total + pressure, 0) / gesture.pressures.length : 1 };
   if (gesture.tool === 'gradient') Object.assign(operation, { horizontal: Math.round(start.horizontal), vertical: Math.round(start.vertical), right: Math.round(end.horizontal), bottom: Math.round(end.vertical) });
-  else if (gesture.tool === 'move_pixels') Object.assign(operation, { horizontal: Math.round(end.horizontal - start.horizontal), vertical: Math.round(end.vertical - start.vertical) });
+  else if (gesture.tool === 'move_pixels') {
+    Object.assign(operation, { horizontal: Math.round(end.horizontal - start.horizontal), vertical: Math.round(end.vertical - start.vertical) });
+    if (transformCorner && gesture.bounds) {
+      const { left, top, right, bottom } = gesture.bounds;
+      const corner = { horizontal: transformCorner[0] === 'left' ? left : right, vertical: transformCorner[1] === 'top' ? top : bottom };
+      const anchor = { horizontal: transformCorner[0] === 'left' ? right : left, vertical: transformCorner[1] === 'top' ? bottom : top };
+      const center = { horizontal: (left + right) / 2, vertical: (top + bottom) / 2 };
+      const ratio = (value, origin, cornerValue) => Math.abs(cornerValue - origin) < 0.01 ? 1 : Math.max(0.01, Math.abs((value - origin) / (cornerValue - origin)));
+      const scale_x = ratio(end.horizontal, anchor.horizontal, corner.horizontal);
+      const scale_y = ratio(end.vertical, anchor.vertical, corner.vertical);
+      Object.assign(operation, {
+        horizontal: Math.round((anchor.horizontal - center.horizontal) * (1 - scale_x)),
+        vertical: Math.round((anchor.vertical - center.vertical) * (1 - scale_y)),
+        scale_x, scale_y,
+      });
+    }
+  }
   else if (gesture.tool === 'clone_stamp') Object.assign(operation, cloneOffset);
   else Object.assign(operation, { horizontal: Math.floor(Math.min(start.horizontal, end.horizontal)), vertical: Math.floor(Math.min(start.vertical, end.vertical)), right: Math.ceil(Math.max(start.horizontal, end.horizontal)) + 1, bottom: Math.ceil(Math.max(start.vertical, end.vertical)) + 1 });
   if (gesture.tool === 'line') operation.points = [start, end];
@@ -299,6 +345,12 @@ function queuePreview() {
 overlay.addEventListener('pointerdown', (event) => {
   if (!wasm || event.button !== 0 || gesture) return;
   const start = point(event);
+  if (currentTool === 'move_pixels' && state.selection && state.bounds) {
+    const { left, top, right, bottom } = state.bounds;
+    const reach = 6 / zoom;
+    transformCorner = [[left, top, 'left', 'top'], [right, top, 'right', 'top'], [left, bottom, 'left', 'bottom'], [right, bottom, 'right', 'bottom']]
+      .find(([horizontal, vertical]) => Math.abs(start.horizontal - horizontal) <= reach && Math.abs(start.vertical - vertical) <= reach)?.slice(2) || null;
+  } else transformCorner = null;
   if (spaceDown || currentTool === 'hand') {
     overlay.setPointerCapture(event.pointerId);
     gesture = { pan: true, pointer: event.pointerId, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
@@ -326,7 +378,7 @@ overlay.addEventListener('pointerdown', (event) => {
     return;
   }
   overlay.setPointerCapture(event.pointerId);
-  gesture = { pointer: event.pointerId, tool: currentTool, points: [start], pressures: event.pointerType === 'pen' ? [event.pressure] : [], settings: brushSettings(), combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey ? 'subtract' : event.shiftKey ? 'add' : element('combine').value };
+  gesture = { pointer: event.pointerId, tool: currentTool, points: [start], pressures: event.pointerType === 'pen' ? [event.pressure] : [], settings: brushSettings(), bounds: state.bounds, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey ? 'subtract' : event.shiftKey ? 'add' : element('combine').value };
   queuePreview();
 });
 
@@ -354,6 +406,7 @@ function endGesture(event, cancel = false) {
   const operation = gesture.pan ? null : gestureCommand();
   if (overlay.hasPointerCapture(gesture.pointer)) overlay.releasePointerCapture(gesture.pointer);
   gesture = null;
+  transformCorner = null;
   overlay.style.cursor = currentTool === 'hand' ? 'grab' : currentTool === 'text' ? 'text' : 'crosshair';
   if (operation && !cancel) command(operation);
   else { restoreImage(); drawOverlay(); }
@@ -502,6 +555,22 @@ element('undo').onclick = () => command({ op: 'undo' });
 element('redo').onclick = () => command({ op: 'redo' });
 element('help').onclick = () => element('help-dialog').showModal();
 element('crop').onclick = () => command({ op: 'crop_selection' });
+element('transform-selection').onclick = () => {
+  if (!state.selection) { status('先建立选区', true); return; }
+  element('transform-scale-x').value = 100;
+  element('transform-scale-y').value = 100;
+  element('transform-angle').value = 0;
+  element('transform-mask-only').checked = false;
+  element('transform-dialog').showModal();
+};
+element('transform-dialog').addEventListener('close', () => {
+  if (element('transform-dialog').returnValue !== 'ok') return;
+  command({
+    op: element('transform-mask-only').checked ? 'move_selection' : 'move_pixels',
+    scale_x: +element('transform-scale-x').value / 100, scale_y: +element('transform-scale-y').value / 100,
+    angle: +element('transform-angle').value, filter: element('transform-filter').value,
+  });
+});
 element('layer-up').onclick = () => command({ op: 'move_layer', destination: Math.min(state.layers.length - 1, state.active + 1) });
 element('layer-down').onclick = () => command({ op: 'move_layer', destination: Math.max(0, state.active - 1) });
 element('layer-name').onchange = () => command({ op: 'layer', name: element('layer-name').value });
