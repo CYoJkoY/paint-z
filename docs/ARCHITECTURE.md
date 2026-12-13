@@ -110,22 +110,30 @@ which is the rollback path.
 
 ## Plugins
 
-`pdn-host/` contains an experimental .NET 8 sidecar and a small `IPaintZEffect`
-plug-in ABI. It loads one managed effect assembly in a separate
-process, exchanges a versioned JSON/base64 RGBA request, validates the returned
-dimensions and byte count, and writes the result only after the effect succeeds.
-`tests/pdn-host.mjs` builds the sample invert effect and checks success plus
-malformed-input failure.
+`pdn-host/` contains two separate-process hosts:
 
-This is a host boundary prototype, **not a Paint.NET DLL loader**. The contract
-does not reproduce `PaintDotNet.*` assembly identities or APIs, nor does it yet
-support Paint.NET property tokens, IndirectUI, WinForms configuration, FileType,
-GPU APIs, region rendering or cooperative cancellation over the process
-protocol. A separate process is a lifecycle boundary, not a security sandbox;
-plugin code still has the operating-system permissions of its host. The CLI and
-Wasm editor do not yet dispatch effects to this sidecar. Paint.NET compatibility
-therefore remains unproven. The staged boundary and compatibility matrix are
-tracked in
+- `PaintZ.PdnHost` (`.NET 8`) runs paint-z's own small `IPaintZEffect` ABI. It
+  loads one managed effect assembly, exchanges a versioned JSON/base64 RGBA
+  request, validates dimensions and byte count, and writes the result only
+  after the effect succeeds. `tests/pdn-host.mjs` builds the sample invert
+  effect and checks success plus malformed-input failure.
+- `PaintZ.RealPdnHost` (`.NET 11-windows`) loads a real Paint.NET classic
+  `Effect` DLL. It resolves `PaintDotNet.*` assemblies from an installed
+  Paint.NET directory, creates `Surface`, `RenderArgs`,
+  `EffectEnvironmentParameters` and `EffectSelectionInfo`, invokes the effect's
+  six-argument `Render`, and returns BGRA pixels as RGBA. `tests/pdn-real.mjs`
+  runs Paint.NET's real `Flip.dll` on a 3x2 asymmetric image, asserts the exact
+  flipped bytes, and asserts malformed input exits non-zero without partial
+  output. It needs `PAINTNET_DIR`, a .NET 11 SDK (`PAINTZ_DOTNET` or `dotnet`),
+  and sets `DOTNET_ReadyToRun=0`; without them it is skipped.
+
+The real-PDN host proves classic `Effect` pixel compatibility for one real
+plug-in; it is **not full Paint.NET compatibility**. Property tokens,
+IndirectUI, WinForms/`EffectConfigDialog`, FileType and GPU APIs, plug-in
+dependencies, region rendering, cancellation and non-Windows deployment remain
+unimplemented, and a separate process is a lifecycle boundary, not a security
+sandbox. The CLI and Wasm editor do not yet dispatch effects to either host.
+The staged boundary and compatibility matrix are tracked in
 `docs/decisions/proposed/architecture/2026-12-13-plugin-compatibility-boundary.md`.
 The Zig core continues to own document transactions and must validate a full
 result before committing it.
@@ -247,6 +255,7 @@ corrupt project data, and `checkAllAllocationFailures` for the history and
 project codecs. `tests/wasm.mjs` checks the WebAssembly ABI and
 `tests/browser.mjs` drives the UI end to end with Playwright.
 `tests/pdn-host.mjs` builds and exercises the experimental .NET sidecar and
-sample plug-in ABI; it does not test Paint.NET DLL compatibility.
+sample plug-in ABI. `tests/pdn-real.mjs` (skipped without `PAINTNET_DIR` and a
+.NET 11 SDK) runs a real Paint.NET classic Effect and compares exact pixels.
 `tests/benchmark.mjs` measures composite and project-encode latency (median and
 p95) on a 512x512 document as a lightweight regression baseline.

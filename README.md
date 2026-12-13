@@ -35,13 +35,28 @@ node web/serve.mjs 8080
 # open http://127.0.0.1:8080
 ```
 
-## Experimental .NET effect host
+## .NET effect hosts
 
-The optional `pdn-host/` prototype demonstrates a separate .NET 8 process and
-a sample RGBA effect protocol. It uses paint-z's own `IPaintZEffect` contract; it
-does not load Paint.NET DLLs or claim Paint.NET API compatibility. Run its
-protocol and failure-validation check with `node tests/pdn-host.mjs` when the
-.NET 8 SDK is installed. See
+`pdn-host/` contains two separate-process hosts:
+
+- `PaintZ.PdnHost` (`.NET 8`) runs paint-z's own `IPaintZEffect` contract with a
+  sample invert plug-in. `node tests/pdn-host.mjs` checks the versioned
+  JSON/base64 RGBA protocol, pixel output, length validation and failure
+  atomicity.
+- `PaintZ.RealPdnHost` (`.NET 11-windows`) loads an actual Paint.NET classic
+  `Effect` assembly against the installed Paint.NET API assemblies, builds
+  `Surface`/`RenderArgs`, supplies `EffectEnvironmentParameters` and calls
+  `Render`. `node tests/pdn-real.mjs` flips a 3x2 RGBA image with Paint.NET's
+  real `Flip.dll` and checks every output byte plus malformed-input failure.
+  It requires `PAINTNET_DIR` (a Paint.NET 5.x install), a .NET 11 SDK
+  (`PAINTZ_DOTNET` or `dotnet` on `PATH`) and is skipped otherwise; it runs the
+  host with `DOTNET_ReadyToRun=0` because Paint.NET's ReadyToRun assemblies are
+  not compatible with every JIT.
+
+Neither host is a full Paint.NET compatibility layer: property/IndirectUI
+surfaces, `EffectConfigDialog`, FileType and GPU effects, plug-in dependencies,
+region rendering, cancellation and non-Windows platforms are still open, and
+the process boundary is a lifecycle boundary, not a security sandbox. See
 [`docs/decisions/proposed/architecture/2026-12-13-plugin-compatibility-boundary.md`](docs/decisions/proposed/architecture/2026-12-13-plugin-compatibility-boundary.md)
 for the compatibility gaps and next stages.
 
@@ -191,7 +206,9 @@ Playwright-compatible browser):
 zig build web
 node tests/wasm.mjs      # WebAssembly ABI and codecs, no browser needed
 node tests/browser.mjs   # full UI flow via Playwright
-node tests/pdn-host.mjs  # experimental .NET sidecar ABI, not Paint.NET DLL compatibility
+node tests/pdn-host.mjs  # paint-z's own IPaintZEffect ABI in a .NET sidecar
+PAINTNET_DIR=<Paint.NET dir> PAINTZ_DOTNET=<.NET 11 SDK/dotnet> node tests/pdn-real.mjs
+                         # real Paint.NET classic Effect pixel compatibility
 node tests/benchmark.mjs # composite / project-encode timings (after zig build web)
 python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
                          # independent Python ZIP/XML/PNG interoperability check

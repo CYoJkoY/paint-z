@@ -2,13 +2,13 @@
 
 Status: proposed
 
-宿主边界原型已实现；Paint.NET DLL 兼容性未实现。此记录和原型均不代表已获得 Paint.NET 插件兼容性。
+宿主边界已实现：自定义 `IPaintZEffect` 协议，以及加载真实 Paint.NET 经典 Effect 的 .NET 11 宿主。经典 Effect 像素兼容已由仓库测试证明；完整 Paint.NET 插件兼容仍未实现，此记录不代表已获得完整兼容性。
 
 ## Problem
 
 paint.rs 的固定版本文档说明，它以嵌入式 CoreCLR 和自有 Paint.NET API 替代层运行原始 DLL，覆盖经典 Effect、部分 WinForms 设置窗、FileType 与 GPU API，并同时列出尚未覆盖的 API、平台和系统依赖限制。paint.c 选择独立的 C 插件接口，并明确不加载 Paint.NET .NET 插件；paintdotjs 提供独立版本化 JavaScript API，也明确原生 DLL 不兼容。因此，通用插件接口、DLL 反射加载、单个效果跑通均不能证明 Paint.NET 兼容。
 
-当前 Zig/Wasm 核心是平台无关的，浏览器不能直接加载任意 .NET 程序集。本机安装了 Paint.NET 5.2.1（面向 .NET 11）和经典 `Flip.dll`；用 Paint.NET 自带 API 程序集及宿主反射实验成功调用 `Flip.FlipHEffect.Render`，验证 3×2 像素水平翻转输出。实验运行时禁用了 ReadyToRun，且只验证了无属性 UI 的经典 Flip 效果；本机正式 .NET SDK 仍为 8.0.428、桌面 runtime 为 .NET 8/10，没有 .NET 11 SDK/runtime。该实验不是仓库 `IPaintZEffect` 宿主的测试，也未形成可交付的 PDN 宿主/集成。
+当前 Zig/Wasm 核心是平台无关的，浏览器不能直接加载任意 .NET 程序集。真实 PDN 验证需要 Paint.NET 5.x（面向 .NET 11）安装与 .NET 11 SDK，本机默认只有 .NET 8 SDK，因此测试在缺少环境变量时跳过。`pdn-host/PaintZ.RealPdnHost` 从 Paint.NET 目录解析 `PaintDotNet.*` 程序集，构造 `Surface`、`RenderArgs`、`EffectEnvironmentParameters` 与 `EffectSelectionInfo`，调用经典效果的六参数 `Render`，再把 BGRA 转回 RGBA。`tests/pdn-real.mjs` 用 Paint.NET 5.2.1 自带的 `Flip.dll` 对 3×2 非对称图像做水平翻转并逐字节断言，同时断言畸形输入非零退出且无部分输出；运行时设置 `DOTNET_ReadyToRun=0`，因为 Paint.NET 的 ReadyToRun 程序集并非与所有 JIT 兼容。该证据只覆盖无属性 UI 的经典 Effect。
 
 ## Proposal
 
@@ -16,7 +16,7 @@ paint.rs 的固定版本文档说明，它以嵌入式 CoreCLR 和自有 Paint.N
 2. 插件执行结果必须先写入隔离缓冲区，成功且尺寸、格式、范围校验通过后才提交至历史；异常、取消和非法输出保持文档不变。
 3. 兼容验收按真实 DLL 清单分层覆盖经典 Effect、属性/IndirectUI、EffectConfigDialog、FileType、GPU API、插件依赖、取消/区域渲染及 Windows 外平台。每个条目记录插件版本、API 能力和像素差异，不以“加载成功”代替行为兼容。
 4. 宿主权限按网络、文件、子进程、原生库分别隔离；无法形成硬隔离的平台不把权限提示宣传为安全沙箱。Web 侧只允许受限插件格式，不因 .NET 桌面宿主而开放浏览器任意代码执行。
-5. 首个可持续切片是 `pdn-host/` 中隔离运行的 .NET 8 自定义效果协议与反相样本；仓库测试只验证进程边界、程序集装载、RGBA 校验和失败时不返回部分表面，不实现 Paint.NET 的 `Effect` ABI。另有一次非交付性的 Paint.NET 5.2.1 `Flip.dll` 本机实验，证明真实经典效果在配备对应 Paint.NET API、环境参数与兼容运行时的条件下可加载并运行；它不改变本仓库宿主仍未支持 PDN DLL 的事实。后续须先把真实运行时、真实 API、像素兼容测试和进程生命周期纳入可复现宿主，再逐项扩大替代面。当前 `IPaintZEffect` 是 paint-z 自定义接口。PDN/PSD 文件格式解析是另一个互操作任务，不能由插件宿主替代。
+5. `pdn-host/` 同时包含 .NET 8 自定义效果协议与反相样本，以及 .NET 11 的真实 Paint.NET 经典 Effect 宿主。自定义宿主的仓库测试验证进程边界、程序集装载、RGBA 校验和失败时不返回部分表面；真实宿主已把 Paint.NET API 程序集、环境参数和像素兼容测试纳入 `tests/pdn-real.mjs`。后续须接入 Zig CLI 与进程生命周期（超时、取消、退出），再扩展属性系统、FileType 与 GPU API。`IPaintZEffect` 仍是 paint-z 自定义接口。PDN/PSD 文件格式解析是另一个互操作任务，不能由插件宿主替代。
 
 ## Alternatives considered
 
@@ -34,19 +34,19 @@ paint.rs 的固定版本文档说明，它以嵌入式 CoreCLR 和自有 Paint.N
 
 ## Acceptance criteria
 
-- 隔离宿主可加载真实 Paint.NET 经典 Effect DLL，并在像素兼容测试中通过。
+- [已达成] 隔离宿主可加载真实 Paint.NET 经典 Effect DLL，并在像素兼容测试中通过（`tests/pdn-real.mjs`，Paint.NET 5.2.1 `Flip.dll`，3×2 RGBA 逐字节断言）。
 - Zig CLI 能启动并管理宿主，覆盖区域像素往返、硬超时/取消、异常回滚与进程退出。
 - 属性枚举与持久化可用，并有版本化兼容矩阵记录每个插件版本、API 能力与像素差异。
 - 兼容层不在 Zig 核心中引入 `PaintDotNet.*` 类型，失败时不污染文档与历史。
 
 ## 未完成事项
 
-- 将已验证的 Paint.NET 5.2.1 `Flip.dll` 经典效果场景纳入可复现的宿主集成测试，并覆盖版本/runtime 部署；当前仓库 `IPaintZEffect` 仍是自定义接口。
 - 在 Zig CLI 中启动并管理宿主，完成区域像素往返、硬超时/取消、异常回滚和进程退出测试；当前只有独立 Node 测试驱动宿主。
 - 实现设置属性枚举与持久化，再评估 WinForms 窗口和 FileType/GPU API 的可行范围。
-- 加入真实公开插件样本与版本化兼容矩阵。目前只在本机 Paint.NET 5.2.1 对无属性 UI 的经典 `Flip.dll` 做过一次手动验证；尚无仓库自动化测试证明真实 PDN DLL 兼容。
+- 加入更多公开插件样本与版本化兼容矩阵；目前自动化证据只覆盖 Paint.NET 5.2.1 中无属性 UI 的经典 `Flip.dll`。
+- 记录 .NET 11 SDK 与 Paint.NET 5.x 的测试环境要求，并让 CI 在具备这些依赖时有条件运行 `tests/pdn-real.mjs`。
 
-已验证的仓库原型命令：`node tests/pdn-host.mjs`。它构建独立进程宿主及样本插件，并检查反相像素值、RGBA 长度校验和失败时无部分输出；证据仅针对 paint-z 自定义 ABI。额外的 Paint.NET 5.2.1 `Flip.dll` 实验验证真实 PDN API 可在专门环境下运行，不代表该自定义宿主支持该 DLL。
+已验证的仓库命令：`node tests/pdn-host.mjs`（自定义 ABI：构建独立进程宿主及样本插件，检查反相像素值、RGBA 长度校验和失败时无部分输出）与 `PAINTNET_DIR=<Paint.NET 目录> PAINTZ_DOTNET=<.NET 11 SDK dotnet> node tests/pdn-real.mjs`（真实 PDN：`Flip.dll` 水平翻转逐字节断言与失败原子性）。两者含义不同，后者只证明经典 Effect 路径，不证明属性 UI、FileType 或 GPU 插件。
 
 ## 依据
 

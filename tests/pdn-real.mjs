@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+
+const paintNetDirectory = process.env.PAINTNET_DIR;
+if (!paintNetDirectory) {
+  console.log('SKIP: set PAINTNET_DIR and use a .NET 11 SDK to run the real Paint.NET plugin test');
+  process.exit(0);
+}
+
+const dotnet = process.env.PAINTZ_DOTNET || 'dotnet';
+const plugin = `${paintNetDirectory}/Effects/Flip.dll`;
+assert.ok(existsSync(plugin), `Paint.NET Flip.dll not found: ${plugin}`);
+const output = '.tmp_azskills-work-30a1ce605186e7441c3f75bb08bfc40e75ed92b382d77296919b188c978db3aa-pdn-real-artifacts';
+const build = spawnSync(dotnet, ['build', 'pdn-host/PaintZ.RealPdnHost/PaintZ.RealPdnHost.csproj', '--artifacts-path', output, '--nologo'], { encoding: 'utf8' });
+assert.equal(build.status, 0, `${build.stdout}\n${build.stderr}`);
+
+const host = `${output}/bin/PaintZ.RealPdnHost/debug/PaintZ.RealPdnHost.dll`;
+const source = [
+  10, 20, 30, 255, 40, 50, 60, 128, 70, 80, 90, 64,
+  100, 110, 120, 255, 130, 140, 150, 128, 160, 170, 180, 64,
+];
+const request = {
+  protocolVersion: 1,
+  typeName: 'Flip.FlipHEffect',
+  width: 3,
+  height: 2,
+  pixels: Buffer.from(source).toString('base64'),
+};
+const result = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
+  input: JSON.stringify(request),
+  encoding: 'utf8',
+  env: { ...process.env, DOTNET_ReadyToRun: '0' },
+});
+assert.equal(result.status, 0, result.stderr);
+const response = JSON.parse(result.stdout);
+assert.equal(response.protocolVersion, 1);
+assert.equal(response.width, 3);
+assert.equal(response.height, 2);
+assert.deepEqual([...Buffer.from(response.pixels, 'base64')], [
+  70, 80, 90, 64, 40, 50, 60, 128, 10, 20, 30, 255,
+  160, 170, 180, 64, 130, 140, 150, 128, 100, 110, 120, 255,
+]);
+
+const malformed = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
+  input: JSON.stringify({ ...request, pixels: Buffer.from([1, 2]).toString('base64') }),
+  encoding: 'utf8',
+  env: { ...process.env, DOTNET_ReadyToRun: '0' },
+});
+assert.notEqual(malformed.status, 0, 'invalid images must fail before plugin execution');
+assert.equal(malformed.stdout, '', 'failed plugin calls must not return partial output');
+console.log('PASS: actual Paint.NET Flip.dll, .NET 11 host, 3x2 RGBA output and failure atomicity');

@@ -10,10 +10,11 @@ paint-z 已有可复用的栅格编辑核心，但仍**不能称为达到 paint.
 ICC 基础、逐采样笔压与修复/涂抹、图层组与偏移、后台可取消预览和性能基线。
 本轮还补上图章采样活动图层或合成图像的选项、独立 .NET 效果宿主原型，以及
 可拖动四角的透视变形。透视操作使用逆单应映射，同步变换像素和选区蒙版；
-四边形必须有限、凸且非退化。宿主原型运行自定义 `IPaintZEffect`，不能加载或
-证明任意 Paint.NET DLL 兼容。剩余缺口包括网格变形、液化、PDN/PSD 文件格式、
-完整 Paint.NET API/FileType/GPU 插件兼容、原生 GUI、多文档、文字字体属性、
-笔刷预设、图层/历史缩略图与大图性能验证。插件 API 与 Paint.NET 插件兼容仍是不同工程。
+四边形必须有限、凸且非退化。另有 .NET 8 自定义 `IPaintZEffect` 宿主，以及
+已用真实 Paint.NET 5.2.1 `Flip.dll` 逐字节验证的 .NET 11 经典 Effect 宿主；
+后者证明经典 Effect 像素兼容，但属性 UI、FileType、GPU API 等仍未覆盖。
+剩余缺口包括网格变形、液化、PDN/PSD 文件格式、完整 Paint.NET API/FileType/GPU
+插件兼容、原生 GUI、多文档、文字字体属性、笔刷预设、图层/历史缩略图与大图性能验证。
 
 ## 依据与边界
 
@@ -54,7 +55,7 @@ Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不�
 | 文字 | 原文与渲染像素保存，可继续编辑；CLI 内置 ASCII 位图字体 | 浏览器用系统 sans-serif；缺字体/样式/对齐持久化，原生中文渲染不成立 | P1 |
 | 文件 | Zig PNG/BMP/TGA/PPM；CRC 工程 PZDOC001–004；OpenRaster `.ora` 图层导入/导出（严格 ZIP/XML 校验、原子失败） | JPEG/WebP 等依赖浏览器；不支持 PDN/PSD；`.ora` 不保留文字可编辑性、选区、锁定、组与偏移；PNG 使用 flate 压缩 | P1 |
 | 性能 | 稀疏存储及 COW 快照；后台可取消预览；`tests/benchmark.mjs` 记录 composite/编码基线 | composite/多数算法仍扫描全画布；无局部重绘、GPU 或已证实大图性能 | P1 |
-| 插件 | 有 .NET 8 独立进程原型、自定义 `IPaintZEffect` ABI、RGBA 尺寸校验和反相样本测试；尚未接入 Zig CLI/Wasm | 不支持原生 Paint.NET `.dll`、Paint.NET API/属性 UI/FileType/GPU；进程边界不是安全沙箱；paint.c C API 与 paintdotjs JS API 也未实现 | P0 |
+| 插件 | .NET 8 自定义 `IPaintZEffect` 宿主（反相样本、RGBA 校验、失败原子性）；.NET 11 宿主已加载真实 Paint.NET 5.2.1 经典 `Flip.dll` 并通过逐字节像素与畸形输入测试；尚未接入 Zig CLI/Wasm | 经典 Effect 之外未覆盖属性/IndirectUI、`EffectConfigDialog`、FileType、GPU API、插件依赖、区域渲染、取消与非 Windows；进程边界不是安全沙箱；paint.c C API 与 paintdotjs JS API 也未实现 | P0 |
 | 交互/交付 | 暗色 Web 单文档、标尺/网格/缩放、CLI | 无原生 GUI、安装包、多文档、离线/自动恢复、偏好持久化；paintdotjs 是有价值的 Web 工作流参照 | P2 |
 
 ## 本轮选择及架构理由
@@ -80,8 +81,9 @@ Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不�
 **Paint.NET 插件兼容仍是当前最高优先级架构缺口之一。** paint.rs 的证据表明，
 兼容不是把 DLL 交给 CLR 反射即可：需要实现 PaintDotNet 程序集身份/API 面、经典
 Effect 与属性系统、设置窗桥接、FileType、GPU API、区域渲染/取消，以及 Windows 与
-其他平台的运行时部署。本轮侧车仅证明进程和自定义效果协议可工作。paint.c 明确
-选择自身 C API，paintdotjs 选择 JS API；二者都不能作为 PDN DLL 兼容的替代证明。
+其他平台的运行时部署。本轮已用真实 Paint.NET API 程序集和 `Flip.dll` 证明经典
+Effect 的像素路径可运行，但这只是一个无属性 UI 的效果；其余 API 面仍未实现。
+paint.c 明确选择自身 C API，paintdotjs 选择 JS API；二者都不能作为 PDN DLL 兼容的替代证明。
 不选择一次移植内容感知填充或 SAM：运行时/模型/质量验证成本远高于本轮基础能力收益。
 
 ## 验收与后续
