@@ -1,24 +1,32 @@
 # paint-z 与成熟绘图编辑器的能力对比
 
-分析日期：2026-12-13。基线：paint-z `33d3a9b`（0.2.0）。
+分析日期：2026-12-14。paint-z 基线：`2d9aae6`；本文同时记录本轮跨层图章采样和独立 .NET 效果宿主原型。上游对照固定到下列提交，避免把可变 README 当长期证据。
 
 ## 结论
 
-paint-z 已有可复用的栅格编辑核心，但仍**不能称为达到 paint.rs 的水平**。
+paint-z 已有可复用的栅格编辑核心，但仍**不能称为达到 paint.rs 或 paint.c 的整体水平**。
 20 种混合模式、19 种效果和浏览器工具栏不等于完整的编辑工作流。
 本轮已补齐分支式历史、选区变换手柄与两种移动模式、曲线/每通道直方图、
 ICC 基础、逐采样笔压与修复/涂抹、图层组与偏移、后台可取消预览和性能基线。
-剩余缺口主要是透视变形、液化等高级算法、PDN/PSD 兼容、原生 GUI、
-插件体系与已证实的大图性能。优先补齐可组合的编辑基础，再扩充效果数量。
+本轮又补上图章采样活动图层或合成图像的选项，并构建了独立 .NET 效果宿主
+原型。它运行自定义 `IPaintZEffect` 测试样本，不复刻 Paint.NET API，不能加载或
+证明任意 Paint.NET DLL 兼容。剩余缺口包括透视/网格变形、液化、PDN/PSD 文件
+格式、真正的 Paint.NET 插件宿主、原生 GUI、多文档、文字字体属性、笔刷预设、
+图层缩略图与大图性能验证。插件 API 与 Paint.NET 插件兼容仍是不同工程。
 
 ## 依据与边界
 
-- [paint.rs README（固定提交）](https://github.com/daijro/paint.rs/blob/0aecc981a6ae0cd183caf3d7f9afc467f2abd8ec/README.md)：
-  声明跨平台原生/Web 编辑器、可编辑文字、选中像素缩放/透视、曲线、修复笔刷、
-  内容感知填充、对象选择等。此处依据文档和界面说明，不将上游宣传视为测试证明。
-- [paint.c README](https://github.com/vancevoj/paint.c/blob/master/README.md)：
-  声明 Paint.NET 5.1 工作流、笔压、分支撤销、原生插件和多种图像/工程格式。
-  master 是可变来源，本文记录本次查阅状态，不声称逐项运行验证。
+- [paint.rs README（提交 `0aecc981a6ae0cd183caf3d7f9afc467f2abd8ec`）](https://github.com/daijro/paint.rs/blob/0aecc981a6ae0cd183caf3d7f9afc467f2abd8ec/README.md)：
+  描述跨平台原生/Web、可编辑文字、透视变形、液化、对象选择、内容感知工具、
+  多格式及 Paint.NET DLL 插件。其 [PLUGINS.md](https://github.com/daijro/paint.rs/blob/0aecc981a6ae0cd183caf3d7f9afc467f2abd8ec/PLUGINS.md)
+  进一步描述嵌入 CoreCLR、替代 Paint.NET API、WinForms/GPU/FileType 支持，并明确
+  仍有 API 与平台限制；文档中的插件数量和成功率属于上游自报，未在本项目复测。
+- [paint.c README（提交 `d35776d9da210e5e55baf9b9a9c7800d99f10acc`）](https://github.com/vancevoj/paint.c/blob/d35776d9da210e5e55baf9b9a9c7800d99f10acc/README.md)：
+  声明 Paint.NET 5.1 工作流、笔压、分支撤销、原生 C 插件及 PNG/JPEG/BMP/GIF/TGA/TIFF/WebP/DDS/ORA/PDN。
+  README 明确写明它不加载 Paint.NET .NET 插件，只加载自身 C API 插件。
+- [paintdotjs README（提交 `5193554bacf8233446664b335a4c4d32c47efd17`）](https://github.com/LabyStudio/paintdotjs/blob/5193554bacf8233446664b335a4c4d32c47efd17/README.md)：
+  描述 Web/Electron、触控、字体与快捷键设置、JavaScript 插件 API、离线工作流及
+  PDN/PSD/多种格式；也明确列出原生 Paint.NET DLL 插件不能加载及性能限制。
 - [Paint.NET Move Tools](https://www.getpaint.net/doc/latest/MoveTools.html)、
   [History Window](https://www.getpaint.net/doc/latest/HistoryWindow.html)：
   区分移动选中像素与移动选区，支持缩放、旋转及点击历史条目导航。
@@ -40,12 +48,13 @@ Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不�
 | 选区 | 矩形/椭圆/套索/魔棒、五种组合、反选/扩展/羽化；移动选区与移动像素分离；角点/边/旋转手柄自由变换 | 具备 Paint.NET 式两种移动模式；尚无透视/网格变形 | P1 |
 | 变换 | 整图最近邻/双线性/双三次缩放、裁剪/翻转/90°旋转；选区仿射（平移/缩放/旋转/镜像）共享逆向采样 | 与 Paint.NET 选区变换相当；paint.rs 的透视角点变形仍缺 | P1 |
 | 历史 | 分支式历史树、按稳定 id 跳转、每节点仅存受影响 tile、64 节点上限、可点击历史面板 | 已具备 paint.c 式多分支保留；无历史缩略图 | P2 |
-| 绘制 | 软笔刷/铅笔/橡皮/形状/渐变/桶/图章/修复/涂抹；逐采样笔压 | 已有逐采样笔压与修复，仍缺液化、高级笔刷预设、跨层图章采样 | P1 |
+| 绘制 | 软笔刷/铅笔/橡皮/形状/渐变/桶/图章/修复/涂抹；逐采样笔压；图章可选活动图层或合成图像 | 已有跨层采样；仍缺液化、笔刷预设、对齐/非对齐采样模式 | P1 |
 | 色彩/效果 | 19 效果（含色阶、曲线、通道）、选区混合、最多 64 阶段 pipeline、后台可取消 Web Worker 预览、每通道直方图、ICC 校验与 sRGB/Display P3 转换 | 曲线仅有分段线性控制点；paint.rs 的修复、液化等更丰富 | P1 |
 | 文字 | 原文与渲染像素保存，可继续编辑；CLI 内置 ASCII 位图字体 | 浏览器用系统 sans-serif；缺字体/样式/对齐持久化，原生中文渲染不成立 | P1 |
 | 文件 | Zig PNG/BMP/TGA/PPM；CRC 工程 PZDOC001–004；OpenRaster `.ora` 图层导入/导出（严格 ZIP/XML 校验、原子失败） | JPEG/WebP 等依赖浏览器；不支持 PDN/PSD；`.ora` 不保留文字可编辑性、选区、锁定、组与偏移；PNG 使用 flate 压缩 | P1 |
 | 性能 | 稀疏存储及 COW 快照；后台可取消预览；`tests/benchmark.mjs` 记录 composite/编码基线 | composite/多数算法仍扫描全画布；无局部重绘、GPU 或已证实大图性能 | P1 |
-| 交互/交付 | 暗色 Web 单文档、标尺/网格/缩放、CLI | 无原生 GUI、安装包、插件、离线/自动恢复、偏好持久化；paintdotjs 是有价值的 Web 工作流参照 | P2 |
+| 插件 | 有 .NET 8 独立进程原型、自定义 `IPaintZEffect` ABI、RGBA 尺寸校验和反相样本测试；尚未接入 Zig CLI/Wasm | 不支持原生 Paint.NET `.dll`、Paint.NET API/属性 UI/FileType/GPU；进程边界不是安全沙箱；paint.c C API 与 paintdotjs JS API 也未实现 | P0 |
+| 交互/交付 | 暗色 Web 单文档、标尺/网格/缩放、CLI | 无原生 GUI、安装包、多文档、离线/自动恢复、偏好持久化；paintdotjs 是有价值的 Web 工作流参照 | P2 |
 
 ## 本轮选择及架构理由
 
@@ -64,7 +73,11 @@ Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不�
    覆盖率加权，只读、不进入历史，浏览器面板可切换各通道或亮度。
 
 不选择先增加几十个效果：那不能修复编辑基础的断层。
-不选择直接接入 PDN/.NET 插件：格式/安全/授权边界复杂，需要独立的兼容性样本与设计。
+**Paint.NET 插件兼容仍是当前最高优先级架构缺口之一。** paint.rs 的证据表明，
+兼容不是把 DLL 交给 CLR 反射即可：需要实现 PaintDotNet 程序集身份/API 面、经典
+Effect 与属性系统、设置窗桥接、FileType、GPU API、区域渲染/取消，以及 Windows 与
+其他平台的运行时部署。本轮侧车仅证明进程和自定义效果协议可工作。paint.c 明确
+选择自身 C API，paintdotjs 选择 JS API；二者都不能作为 PDN DLL 兼容的替代证明。
 不选择一次移植内容感知填充或 SAM：运行时/模型/质量验证成本远高于本轮基础能力收益。
 
 ## 验收与后续
@@ -73,9 +86,10 @@ Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不�
 锁/文字层、空选区和非有限/退化参数、重叠移动、撤销重做、分配失败回滚；
 历史跳转及分支丢弃；Wasm 预览隔离和真实浏览器操作。
 
-完成后仍不能宣称与 paint.rs 等价。下一阶段推荐：局部重绘与 GPU 加速 →
-字体元数据/桌面包装与插件体系 → PDN/PSD 兼容。
-透视、液化与内容感知操作应另设画质样本、算法基准和性能门槛。
+当前仍不能宣称与 paint.rs、paint.c 或 paintdotjs 等价。推荐次序：
+Paint.NET 插件宿主原型与兼容矩阵 → PDN/PSD 文件互操作 → 文字样式与笔刷预设、
+缩略图和多文档 → 透视/网格变形与液化 → 局部重绘/GPU、大图性能和桌面包装。
+内容感知及高级变形须另设画质样本、算法基准、取消行为和性能门槛。
 
 OpenRaster 互操作已在本轮补齐（见
 `docs/decisions/implemented/feature/2026-12-13-openraster.md`）；PNG 写出使用

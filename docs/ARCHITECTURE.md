@@ -60,6 +60,16 @@ replaces the pixels and the record atomically, `rasterizeText` drops the record
 to make the layer ordinary, and the project format persists both so a text
 layer stays editable across save/load.
 
+## Clone sampling
+
+`clone_stamp` snapshots either the active layer or, when `sample_merged` is set,
+the visible document composite. The composite is remapped into active-layer
+coordinates using the accumulated group/layer offset before stamping, so the
+source and destination use the same local coordinate space. The browser exposes
+the option only while the Clone Stamp tool is active; JSON and the CLI `image`
+suffix expose the same behavior to scripts. Healing retains its existing
+active-layer source behavior.
+
 ## Blending
 
 `src/blend.zig` implements 20 separable modes based on Paint.NET 3.36, ported
@@ -97,6 +107,28 @@ moves along the current path. `labels()` returns the current path
 oldest-to-newest, and `branches()` reports every node with its parent, label
 and tile count. Dropping an uncommitted `Edit` deinitializes the working copy,
 which is the rollback path.
+
+## Plugins
+
+`pdn-host/` contains an experimental .NET 8 sidecar and a small `IPaintZEffect`
+plug-in ABI. It loads one managed effect assembly in a separate
+process, exchanges a versioned JSON/base64 RGBA request, validates the returned
+dimensions and byte count, and writes the result only after the effect succeeds.
+`tests/pdn-host.mjs` builds the sample invert effect and checks success plus
+malformed-input failure.
+
+This is a host boundary prototype, **not a Paint.NET DLL loader**. The contract
+does not reproduce `PaintDotNet.*` assembly identities or APIs, nor does it yet
+support Paint.NET property tokens, IndirectUI, WinForms configuration, FileType,
+GPU APIs, region rendering or cooperative cancellation over the process
+protocol. A separate process is a lifecycle boundary, not a security sandbox;
+plugin code still has the operating-system permissions of its host. The CLI and
+Wasm editor do not yet dispatch effects to this sidecar. Paint.NET compatibility
+therefore remains unproven. The staged boundary and compatibility matrix are
+tracked in
+`docs/decisions/proposed/architecture/2026-12-13-plugin-compatibility-boundary.md`.
+The Zig core continues to own document transactions and must validate a full
+result before committing it.
 
 ## Tools
 
@@ -211,5 +243,7 @@ tool geometry, selections, text, effects, transforms, codec round trips,
 corrupt project data, and `checkAllAllocationFailures` for the history and
 project codecs. `tests/wasm.mjs` checks the WebAssembly ABI and
 `tests/browser.mjs` drives the UI end to end with Playwright.
+`tests/pdn-host.mjs` builds and exercises the experimental .NET sidecar and
+sample plug-in ABI; it does not test Paint.NET DLL compatibility.
 `tests/benchmark.mjs` measures composite and project-encode latency (median and
 p95) on a 512x512 document as a lightweight regression baseline.

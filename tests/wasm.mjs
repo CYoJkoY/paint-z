@@ -19,6 +19,19 @@ function render() { check(wasm.pz_render()); return result(); }
 
 command({ op: 'new', width: 32, height: 24 });
 command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 32, bottom: 24, filled: true, color: '#ff0000' });
+command({ op: 'add_layer', name: 'Stamp target' });
+command({ op: 'clone_stamp', points: [{ horizontal: 20, vertical: 20 }], horizontal: -20, vertical: -20, diameter: 1, sample_merged: true });
+assert.equal(render()[(20 * 32 + 20) * 4], 255, 'clone stamp can sample the visible composite');
+command({ op: 'undo' });
+command({ op: 'delete_layer', index: 1 });
+command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 32, bottom: 24, filled: true, color: '#404040' });
+command({ op: 'dodge', points: [{ horizontal: 10, vertical: 10 }], diameter: 5, strength: 1 });
+assert.ok(render()[(10 * 32 + 10) * 4] > 64, 'dodge lightens painted pixels');
+command({ op: 'burn', points: [{ horizontal: 10, vertical: 10 }], diameter: 5, strength: 1 });
+assert.ok(render()[(10 * 32 + 10) * 4] < 255, 'burn darkens painted pixels');
+command({ op: 'undo' });
+command({ op: 'undo' });
+command({ op: 'undo' });
 const before = render();
 const history = state().undo;
 command({ op: 'effect', effect: 'invert' }, true);

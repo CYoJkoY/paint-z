@@ -269,6 +269,39 @@ pub fn cloneStamp(destination: *Surface, source: Surface, points: []const Point,
     };
 }
 
+pub const DodgeBurn = enum { dodge, burn };
+
+/// Lighten (`dodge`) or darken (`burn`) the painted pixels toward white or
+/// black without moving their hue, keeping alpha untouched. `strength`
+/// (0..1) is the maximum lightness change at full brush coverage.
+pub fn dodgeBurn(destination: *Surface, points: []const Point, mode: DodgeBurn, strength: f64, brush: Brush) !void {
+    try brush.validate();
+    if (!std.math.isFinite(strength) or strength < 0 or strength > 1) return error.InvalidStrength;
+    if (points.len == 0) return;
+    var coverage = try Surface.init(destination.allocator, destination.width, destination.height);
+    defer coverage.deinit();
+    var stencil = brush;
+    stencil.color = .white;
+    stencil.erase = false;
+    try stroke(&coverage, points, stencil);
+    for (0..destination.height) |row| for (0..destination.width) |column| {
+        const horizontal: i32 = @intCast(column);
+        const vertical: i32 = @intCast(row);
+        const weight = coverage.get(horizontal, vertical).alpha;
+        if (weight == 0) continue;
+        const original = destination.get(horizontal, vertical);
+        if (original.alpha == 0) continue;
+        const amount = strength * @as(f64, @floatFromInt(weight)) / 255;
+        var shaded = original;
+        inline for (.{ "red", "green", "blue" }) |field| {
+            const value = @as(f64, @floatFromInt(@field(original, field)));
+            const target: f64 = if (mode == .dodge) 255 else 0;
+            @field(shaded, field) = @intFromFloat(@round(std.math.clamp(value + (target - value) * amount, 0, 255)));
+        }
+        try destination.set(horizontal, vertical, shaded);
+    };
+}
+
 test "continuous brush coverage does not accumulate at overlapping path segments" {
     var surface = try Surface.init(std.testing.allocator, 20, 20);
     defer surface.deinit();
@@ -313,4 +346,23 @@ test "stroke uses per-sample pressure and retouch tools alter only painted pixel
     try retouch(&surface, &dab, -4, 0, .{ .diameter = 3, .hardness = 1 }, true);
     try std.testing.expect(!surface.get(12, 6).eql(before));
     try std.testing.expect(surface.get(0, 0).eql(untouched));
+}
+test "dodge and burn change lightness only under the brush" {
+    var surface = try Surface.init(std.testing.allocator, 16, 8);
+    defer surface.deinit();
+    const base = Color.rgba(80, 120, 40, 200);
+    try surface.set(8, 4, base);
+    const untouched = surface.get(0, 0);
+    const dab = [_]Point{.{ .horizontal = 8.5, .vertical = 4.5, .pressure = 1 }};
+    try dodgeBurn(&surface, &dab, .dodge, 1, .{ .diameter = 3, .hardness = 1 });
+    const lightened = surface.get(8, 4);
+    try std.testing.expect(lightened.red > base.red and lightened.green > base.green and lightened.blue > base.blue);
+    try std.testing.expectEqual(base.alpha, lightened.alpha);
+    try dodgeBurn(&surface, &dab, .burn, 1, .{ .diameter = 3, .hardness = 1 });
+    try dodgeBurn(&surface, &dab, .burn, 1, .{ .diameter = 3, .hardness = 1 });
+    const darkened = surface.get(8, 4);
+    try std.testing.expect(darkened.red < base.red and darkened.green < base.green and darkened.blue < base.blue);
+    try std.testing.expectEqual(base.alpha, darkened.alpha);
+    try std.testing.expect(surface.get(0, 0).eql(untouched));
+    try std.testing.expectError(error.InvalidStrength, dodgeBurn(&surface, &dab, .dodge, 2, .{ .diameter = 3 }));
 }

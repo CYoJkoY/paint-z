@@ -52,7 +52,8 @@ const usage =
     \\  rasterize-text | merge-down | lock-layer <true|false>
     \\  effect <name> [amount=<n>] [radius=<n>] [seed=<n>]
     \\  effect-pipeline <name> [amount=<n>] [radius=<n>] [seed=<n>] ; <name> ...
-    \\  clone-stamp <x1> <y1> [<x2> <y2> ...] <offset-x> <offset-y> <diameter>
+    \\  clone-stamp <x1> <y1> [<x2> <y2> ...] <offset-x> <offset-y> <diameter> [image]
+    \\  dodge | burn <x1> <y1> [<x2> <y2> ...] <diameter> [strength]
     \\  json <shared frontend command JSON; supports all architecture features>
     \\  icc <profile.icc>
     \\  history-id <stable-node-id>
@@ -155,6 +156,31 @@ fn requireArguments(comptime minimum: usize, count: usize) !void {
     if (count < minimum) return error.MissingArgument;
 }
 
+fn applyCloneStamp(document: *paintz.Document, arguments: []const []const u8) !void {
+    if (arguments.len < 5) return error.MissingArgument;
+    const sample_merged = std.mem.eql(u8, arguments[arguments.len - 1], "image");
+    const value_count = arguments.len - @intFromBool(sample_merged);
+    const point_count = @divTrunc(value_count - 3, 2);
+    if (value_count - 3 != point_count * 2 or point_count == 0) return error.MissingArgument;
+    const points = try document.allocator.alloc(paintz.tools.Point, point_count);
+    defer document.allocator.free(points);
+    for (points, 0..) |*point, index| point.* = .{ .horizontal = try parseFloat(arguments[index * 2]), .vertical = try parseFloat(arguments[index * 2 + 1]) };
+    var source = if (sample_merged) try document.mergedSamplePixels() else try document.activePixels().clone();
+    defer source.deinit();
+    try paintz.tools.cloneStamp(try document.editablePixels(), source, points, try parseNumber(i32, arguments[point_count * 2]), try parseNumber(i32, arguments[point_count * 2 + 1]), .{ .diameter = try parseFloat(arguments[point_count * 2 + 2]), .mask = if (document.selection) |*selection| selection else null });
+}
+
+fn applyDodgeBurn(document: *paintz.Document, mode: paintz.tools.DodgeBurn, arguments: []const []const u8) !void {
+    if (arguments.len < 3) return error.MissingArgument;
+    const has_strength = arguments.len % 2 == 0;
+    const value_count = arguments.len - @intFromBool(has_strength);
+    const point_count = @divTrunc(value_count - 1, 2);
+    if (point_count == 0) return error.MissingArgument;
+    const points = try document.allocator.alloc(paintz.tools.Point, point_count);
+    defer document.allocator.free(points);
+    for (points, 0..) |*point, index| point.* = .{ .horizontal = try parseFloat(arguments[index * 2]), .vertical = try parseFloat(arguments[index * 2 + 1]) };
+    try paintz.tools.dodgeBurn(try document.editablePixels(), points, mode, if (has_strength) try parseFloat(arguments[arguments.len - 1]) else 0.5, .{ .diameter = try parseFloat(arguments[point_count * 2]), .mask = if (document.selection) |*selection| selection else null });
+}
 fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, arguments: []const []const u8) !void {
     const command = arguments[0];
     const count = arguments.len - 1;
@@ -389,15 +415,9 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
         layer.pixels.deinit();
         layer.pixels = replacement;
     } else if (std.mem.eql(u8, command, "clone-stamp")) {
-        if (count < 5) return error.MissingArgument;
-        const point_count = @divTrunc(count - 3, 2);
-        if (count - 3 != point_count * 2) return error.MissingArgument;
-        const points = try init.gpa.alloc(paintz.tools.Point, point_count);
-        defer init.gpa.free(points);
-        for (points, 0..) |*point, index| point.* = .{ .horizontal = try parseFloat(arguments[1 + index * 2]), .vertical = try parseFloat(arguments[2 + index * 2]) };
-        var source = try document.activePixels().clone();
-        defer source.deinit();
-        try paintz.tools.cloneStamp(try document.editablePixels(), source, points, try parseNumber(i32, arguments[1 + point_count * 2]), try parseNumber(i32, arguments[2 + point_count * 2]), .{ .diameter = try parseFloat(arguments[3 + point_count * 2]), .mask = if (document.selection) |*selection| selection else null });
+        try applyCloneStamp(document, arguments[1..]);
+    } else if (std.mem.eql(u8, command, "dodge") or std.mem.eql(u8, command, "burn")) {
+        try applyDodgeBurn(document, if (std.mem.eql(u8, command, "dodge")) .dodge else .burn, arguments[1..]);
     } else {
         return error.UnknownCommand;
     }
@@ -521,4 +541,30 @@ test "colour and mode parsing helpers reject garbage" {
     try std.testing.expectError(error.InvalidColor, parseColor("nope"));
     try std.testing.expectEqual(paintz.blend.Mode.color_dodge, try parseMode("color_dodge"));
     try std.testing.expectError(error.InvalidMode, parseMode("sparkle"));
+}
+
+test "CLI clone-stamp image suffix samples the composite into the active layer" {
+    var document = try paintz.Document.init(std.testing.allocator, 5, 5);
+    defer document.deinit();
+    try document.activePixels().set(0, 0, Color.rgba(240, 40, 20, 255));
+    try document.addLayer("Stamp target");
+    const arguments = [_][]const u8{ "2.5", "2.5", "-2", "-2", "1", "image" };
+    try applyCloneStamp(&document, &arguments);
+    try std.testing.expect(document.activePixels().get(2, 2).eql(Color.rgba(240, 40, 20, 255)));
+}
+
+test "CLI dodge brightens and burn darkens a painted point" {
+    var document = try paintz.Document.init(std.testing.allocator, 9, 9);
+    defer document.deinit();
+    const source = Color.rgba(90, 120, 60, 255);
+    try document.activePixels().set(4, 4, source);
+    const dab = [_][]const u8{ "4.5", "4.5", "3" };
+    try applyDodgeBurn(&document, .dodge, &dab);
+    const lightened = document.activePixels().get(4, 4);
+    try std.testing.expect(lightened.red > source.red and lightened.green > source.green and lightened.blue > source.blue);
+    const burn_dab = [_][]const u8{ "4.5", "4.5", "3", "1" };
+    try applyDodgeBurn(&document, .burn, &burn_dab);
+    try applyDodgeBurn(&document, .burn, &burn_dab);
+    const darkened = document.activePixels().get(4, 4);
+    try std.testing.expect(darkened.red < lightened.red and darkened.green < lightened.green and darkened.blue < lightened.blue);
 }

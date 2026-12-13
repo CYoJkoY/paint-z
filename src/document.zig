@@ -254,6 +254,21 @@ pub const Document = struct {
         return self.compositeChildren(null, 0, 0, 0);
     }
 
+    pub fn mergedSamplePixels(self: Document) !Surface {
+        if (self.active >= self.layers.items.len or self.layers.items[self.active].group) return error.InvalidLayer;
+        var composite_pixels = try self.composite();
+        defer composite_pixels.deinit();
+        var sampled = try Surface.init(self.allocator, self.width, self.height);
+        errdefer sampled.deinit();
+        const layer_offset = self.offset(self.active);
+        for (0..self.height) |row| for (0..self.width) |column| {
+            const horizontal: i32 = @intCast(column);
+            const vertical: i32 = @intCast(row);
+            try sampled.set(horizontal, vertical, composite_pixels.get(horizontal + layer_offset.horizontal, vertical + layer_offset.vertical));
+        };
+        return sampled;
+    }
+
     fn compositeChildren(self: Document, parent: ?u32, offset_x: i32, offset_y: i32, depth: usize) anyerror!Surface {
         if (depth > 32) return error.InvalidParent;
         var result = try Surface.init(self.allocator, self.width, self.height);
@@ -322,4 +337,18 @@ test "groups composite child offsets and inherit edit locks" {
     defer output.deinit();
     try std.testing.expectEqual(@as(u8, 255), output.get(3, 1).red);
     try std.testing.expectEqual(@as(u8, 0), output.get(0, 1).alpha);
+}
+
+test "merged sampling maps the visible composite into the active layer coordinates" {
+    var doc = try Document.init(std.testing.allocator, 8, 4);
+    defer doc.deinit();
+    try doc.activePixels().set(3, 1, .{ .red = 255, .alpha = 255 });
+    try doc.addLayer("Offset target");
+    doc.layers.items[doc.active].offset_x = 2;
+    doc.layers.items[doc.active].offset_y = -1;
+
+    var sampled = try doc.mergedSamplePixels();
+    defer sampled.deinit();
+    try std.testing.expectEqual(@as(u8, 255), sampled.get(1, 2).red);
+    try std.testing.expectEqual(@as(u8, 0), sampled.get(3, 1).alpha);
 }

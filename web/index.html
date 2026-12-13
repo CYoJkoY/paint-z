@@ -28,6 +28,8 @@
     <label>容差 <input id="tolerance" type="number" min="0" max="255" value="24"></label>
     <label><input id="filled" type="checkbox">实心</label>
     <label><input id="contiguous" type="checkbox" checked>连续</label>
+    <label id="sample-merged-label" hidden><input id="sample-merged" type="checkbox">图章采样合成图像</label>
+    <label id="strength-label" hidden>强度 <input id="strength" type="range" min="0" max="100" value="50"></label>
     <label>选区 <select id="combine"><option value="replace">替换</option><option value="add">相加</option><option value="subtract">减去</option><option value="intersect">相交</option><option value="xor">异或</option></select></label>
   </section>
   <main>

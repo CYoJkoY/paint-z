@@ -17,6 +17,8 @@ pub const Operation = enum {
     clone_stamp,
     heal,
     smudge,
+    dodge,
+    burn,
     add_group,
     color_profile,
     select_rectangle,
@@ -106,6 +108,8 @@ pub const Command = struct {
     offset_y: ?i32 = null,
     profile: core.profile.Profile = .srgb,
     convert: bool = false,
+    sample_merged: bool = false,
+    strength: f64 = 0.5,
 };
 
 pub const Session = struct {
@@ -179,7 +183,7 @@ pub const Session = struct {
         var local_points: ?[]core.tools.Point = null;
         defer if (local_points) |points| allocator.free(points);
         const local_operation = switch (command.op) {
-            .stroke, .pencil, .erase, .line, .rectangle, .ellipse, .gradient, .flood, .clone_stamp, .heal, .smudge, .effect, .clear => true,
+            .stroke, .pencil, .erase, .line, .rectangle, .ellipse, .gradient, .flood, .clone_stamp, .heal, .smudge, .dodge, .burn, .effect, .clear => true,
             else => false,
         };
         if (local_operation) {
@@ -226,11 +230,12 @@ pub const Session = struct {
             .flood => _ = try core.tools.floodFill(try document.editablePixels(), command.horizontal, command.vertical, brush, command.tolerance),
             .gradient => try core.tools.gradientMasked(try document.editablePixels(), .{ .horizontal = @floatFromInt(command.horizontal), .vertical = @floatFromInt(command.vertical) }, .{ .horizontal = @floatFromInt(command.right), .vertical = @floatFromInt(command.bottom) }, brush.color, try core.Color.parse(command.secondary), null, mask),
             .clone_stamp => {
-                var source = try document.activePixels().clone();
+                var source = if (command.sample_merged) try document.mergedSamplePixels() else try document.activePixels().clone();
                 defer source.deinit();
                 try core.tools.cloneStamp(try document.editablePixels(), source, command.points, command.horizontal, command.vertical, brush);
             },
             .heal, .smudge => try core.tools.retouch(try document.editablePixels(), command.points, command.horizontal, command.vertical, brush, command.op == .heal),
+            .dodge, .burn => try core.tools.dodgeBurn(try document.editablePixels(), command.points, if (command.op == .dodge) .dodge else .burn, command.strength, brush),
             .color_profile => {
                 if (rgba.len > 0) try document.assignIcc(rgba) else if (command.convert) try document.convertProfile(command.profile) else {
                     if (document.icc) |old| allocator.free(old);

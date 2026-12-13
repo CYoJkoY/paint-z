@@ -35,6 +35,16 @@ node web/serve.mjs 8080
 # open http://127.0.0.1:8080
 ```
 
+## Experimental .NET effect host
+
+The optional `pdn-host/` prototype demonstrates a separate .NET 8 process and
+a sample RGBA effect protocol. It uses paint-z's own `IPaintZEffect` contract; it
+does not load Paint.NET DLLs or claim Paint.NET API compatibility. Run its
+protocol and failure-validation check with `node tests/pdn-host.mjs` when the
+.NET 8 SDK is installed. See
+[`docs/decisions/proposed/architecture/2026-12-13-plugin-compatibility-boundary.md`](docs/decisions/proposed/architecture/2026-12-13-plugin-compatibility-boundary.md)
+for the compatibility gaps and next stages.
+
 ## CLI
 
 ```
@@ -78,7 +88,7 @@ committed to the undo history. See `examples/poster.txt`.
 | `rasterize-text`, `merge-down`, `lock-layer <true\|false>` | Layer operations |
 | `effect <name> [amount=<n>] [radius=<n>] [seed=<n>]` | Apply one effect to the active layer |
 | `effect-pipeline <name> ... ; <name> ...` | Chain several effects in one transaction |
-| `clone-stamp <x> <y> ... <offset-x> <offset-y> <diameter>` | Clone-stamp strokes |
+| `clone-stamp <x> <y> ... <offset-x> <offset-y> <diameter> [image]` | Clone-stamp strokes; append `image` to sample the visible composite instead of only the active layer |
 | `undo`, `redo`, `history <position>` | History navigation; position 0 is the oldest retained state and the current state is the history length |
 
 Colors are `#rrggbb` or `#rrggbbaa`. Blend modes: `normal`, `multiply`,
@@ -93,7 +103,9 @@ listed by `paint-z effects`.
 Paint.NET-flavoured dark UI (`index.html`, `style.css`, `app.js`) and a small
 static server. The UI exposes brush, pencil, eraser, colour picker, bucket,
 gradient, line, rectangle, ellipse, rectangular/elliptical/lasso/magic-wand
-selection, text, clone stamp, healing brush, smudge, move-pixels,
+selection, text, clone stamp (active layer or visible composite sampling),
+healing brush, smudge, dodge and burn (brighten or darken painted pixels
+without shifting hue, with an adjustable strength), move-pixels,
 move-selection and hand tools; layer visibility, name, blend mode, opacity,
 lock and grouping (nest/unnest into groups); ruler, pixel grid, zoom and pan;
 and dialogs for new/resize, text, effects (with a cancellable background
@@ -176,6 +188,7 @@ Playwright-compatible browser):
 zig build web
 node tests/wasm.mjs      # WebAssembly ABI and codecs, no browser needed
 node tests/browser.mjs   # full UI flow via Playwright
+node tests/pdn-host.mjs  # experimental .NET sidecar ABI, not Paint.NET DLL compatibility
 node tests/benchmark.mjs # composite / project-encode timings (after zig build web)
 python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
                          # independent Python ZIP/XML/PNG interoperability check

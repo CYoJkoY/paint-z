@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+
+const dotnet = process.env.DOTNET || 'dotnet';
+const output = '.tmp_azskills-work-30a1ce605186e7441c3f75bb08bfc40e75ed92b382d77296919b188c978db3aa-pdn-artifacts';
+const build = (project) => {
+  const result = spawnSync(dotnet, ['build', project, '--artifacts-path', output, '--nologo'], { encoding: 'utf8' });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+};
+
+build('pdn-host/PaintZ.PdnHost/PaintZ.PdnHost.csproj');
+build('pdn-host/PaintZ.SamplePlugin/PaintZ.SamplePlugin.csproj');
+
+const host = `${output}/bin/PaintZ.PdnHost/debug/PaintZ.PdnHost.dll`;
+const plugin = `${output}/bin/PaintZ.SamplePlugin/debug/PaintZ.SamplePlugin.dll`;
+const request = {
+  protocolVersion: 1,
+  effectId: 'paintz.sample.invert',
+  width: 2,
+  height: 1,
+  pixels: Buffer.from([12, 34, 56, 255, 200, 150, 100, 128]).toString('base64'),
+  properties: {},
+};
+const run = (value) => spawnSync(dotnet, [host, plugin], { input: JSON.stringify(value), encoding: 'utf8' });
+
+const result = run(request);
+assert.equal(result.status, 0, result.stderr);
+const response = JSON.parse(result.stdout);
+assert.equal(response.protocolVersion, 1);
+assert.equal(response.width, 2);
+assert.equal(response.height, 1);
+assert.deepEqual([...Buffer.from(response.pixels, 'base64')], [243, 221, 199, 255, 55, 105, 155, 128]);
+
+const malformed = run({ ...request, pixels: Buffer.from([1, 2]).toString('base64') });
+assert.notEqual(malformed.status, 0, 'invalid input must fail before invoking an effect');
+assert.equal(malformed.stdout, '', 'failed plugin requests must not return a partial surface');
+console.log('PASS: separate-process .NET effect protocol, sample plugin, RGBA validation and failure atomicity');
