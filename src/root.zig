@@ -1,6 +1,9 @@
 pub const Color = @import("color.zig").Color;
+pub const color = @import("color.zig");
+pub const profile = @import("profile.zig");
 pub const blend = @import("blend.zig");
 pub const Surface = @import("surface.zig").Surface;
+pub const surface = @import("surface.zig");
 pub const Document = @import("document.zig").Document;
 pub const Editor = @import("history.zig").Editor;
 pub const tools = @import("tools.zig");

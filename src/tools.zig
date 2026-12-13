@@ -4,7 +4,7 @@ const Color = @import("color.zig").Color;
 const scale = @import("color.zig").scale;
 const blend = @import("blend.zig");
 
-pub const Point = struct { horizontal: f64, vertical: f64 };
+pub const Point = struct { horizontal: f64, vertical: f64, pressure: f64 = 1 };
 pub const Rect = struct {
     left: i32,
     top: i32,
@@ -32,6 +32,7 @@ pub const Brush = struct {
 };
 
 fn validatePoint(point: Point) !void {
+    if (!std.math.isFinite(point.pressure) or point.pressure < 0 or point.pressure > 1) return error.InvalidPressure;
     if (!std.math.isFinite(point.horizontal) or !std.math.isFinite(point.vertical) or @abs(point.horizontal) > 1_000_000 or @abs(point.vertical) > 1_000_000) return error.InvalidCoordinate;
 }
 
@@ -43,6 +44,19 @@ fn distanceSquared(point: Point, start: Point, end: Point) f64 {
     const horizontal = point.horizontal - start.horizontal - fraction * delta_horizontal;
     const vertical = point.vertical - start.vertical - fraction * delta_vertical;
     return horizontal * horizontal + vertical * vertical;
+}
+
+fn segmentCoverage(point: Point, start: Point, end: Point, brush: Brush) f64 {
+    const delta_x = end.horizontal - start.horizontal;
+    const delta_y = end.vertical - start.vertical;
+    const length = delta_x * delta_x + delta_y * delta_y;
+    const fraction = if (length == 0) 0 else std.math.clamp(((point.horizontal - start.horizontal) * delta_x + (point.vertical - start.vertical) * delta_y) / length, 0, 1);
+    const pressure = start.pressure * (1 - fraction) + end.pressure * fraction;
+    if (pressure == 0) return 0;
+    const radius = brush.diameter * pressure / 2;
+    const distance = distanceSquared(point, start, end);
+    if (brush.pixelated) return if (distance <= radius * radius) pressure else 0;
+    return pressure * std.math.clamp((radius + 0.5 - @sqrt(distance)) / @max(1, radius * (1 - brush.hardness)), 0, 1);
 }
 
 fn apply(surface: *Surface, horizontal: i32, vertical: i32, brush: Brush, coverage: u8) !void {
@@ -77,17 +91,65 @@ pub fn stroke(surface: *Surface, points: []const Point, brush: Brush) !void {
         bottom = @max(bottom, point.vertical);
     }
     const radius = brush.diameter / 2;
-    const feather = @max(1, radius * (1 - brush.hardness));
     const minimum_horizontal: usize = @intFromFloat(std.math.clamp(@floor(left - radius - 1), 0, @as(f64, @floatFromInt(surface.width))));
     const maximum_horizontal: usize = @intFromFloat(std.math.clamp(@ceil(right + radius + 1), 0, @as(f64, @floatFromInt(surface.width))));
     const minimum_vertical: usize = @intFromFloat(std.math.clamp(@floor(top - radius - 1), 0, @as(f64, @floatFromInt(surface.height))));
     const maximum_vertical: usize = @intFromFloat(std.math.clamp(@ceil(bottom + radius + 1), 0, @as(f64, @floatFromInt(surface.height))));
     for (minimum_vertical..maximum_vertical) |row| for (minimum_horizontal..maximum_horizontal) |column| {
         const sample: Point = .{ .horizontal = @as(f64, @floatFromInt(column)) + 0.5, .vertical = @as(f64, @floatFromInt(row)) + 0.5 };
-        var nearest = distanceSquared(sample, points[0], points[0]);
-        for (points[0 .. points.len - 1], points[1..]) |start, end| nearest = @min(nearest, distanceSquared(sample, start, end));
-        const coverage = if (brush.pixelated) @as(f64, if (nearest <= radius * radius) 1 else 0) else std.math.clamp((radius + 0.5 - @sqrt(nearest)) / feather, 0, 1);
+        var coverage = segmentCoverage(sample, points[0], points[0], brush);
+        for (points[0 .. points.len - 1], points[1..]) |start, end| coverage = @max(coverage, segmentCoverage(sample, start, end, brush));
         try apply(surface, @intCast(column), @intCast(row), brush, @intFromFloat(@round(255 * coverage)));
+    };
+}
+
+pub fn retouch(destination: *Surface, points: []const Point, offset_x: i32, offset_y: i32, brush: Brush, healing: bool) !void {
+    try brush.validate();
+    if (points.len == 0) return;
+    var snapshot = try destination.clone();
+    defer snapshot.deinit();
+    var coverage = try Surface.init(destination.allocator, destination.width, destination.height);
+    defer coverage.deinit();
+    var coverage_brush = brush;
+    coverage_brush.color = .white;
+    coverage_brush.erase = false;
+    try stroke(&coverage, points, coverage_brush);
+    const drag_x = points[points.len - 1].horizontal - points[0].horizontal;
+    const drag_y = points[points.len - 1].vertical - points[0].vertical;
+    if (@abs(@as(i64, offset_x)) > 1000000 or @abs(@as(i64, offset_y)) > 1000000) return error.InvalidCoordinate;
+    const reach: i32 = @intFromFloat(@min(32, @max(1, brush.diameter / 2)));
+    for (0..destination.height) |row| for (0..destination.width) |column| {
+        const horizontal: i32 = @intCast(column);
+        const vertical: i32 = @intCast(row);
+        const weight = coverage.get(horizontal, vertical).alpha;
+        if (weight == 0) continue;
+        const source_x = horizontal + if (healing) offset_x else -@as(i32, @intFromFloat(@round(drag_x)));
+        const source_y = vertical + if (healing) offset_y else -@as(i32, @intFromFloat(@round(drag_y)));
+        if (source_x < 0 or source_y < 0 or source_x >= destination.width or source_y >= destination.height) continue;
+        var value = snapshot.get(source_x, source_y);
+        if (healing) {
+            var source_sum: [3]i64 = @splat(0);
+            var target_sum: [3]i64 = @splat(0);
+            var count: i64 = 0;
+            var delta_y: i32 = -reach;
+            while (delta_y <= reach) : (delta_y += 1) {
+                var delta_x: i32 = -reach;
+                while (delta_x <= reach) : (delta_x += 1) {
+                    const source = snapshot.get(source_x + delta_x, source_y + delta_y);
+                    const target = snapshot.get(horizontal + delta_x, vertical + delta_y);
+                    if (source.alpha == 0 or target.alpha == 0) continue;
+                    inline for (.{ "red", "green", "blue" }, 0..) |field, index| {
+                        source_sum[index] += @field(source, field);
+                        target_sum[index] += @field(target, field);
+                    }
+                    count += 1;
+                }
+            }
+            if (count > 0) inline for (.{ "red", "green", "blue" }, 0..) |field, index| {
+                @field(value, field) = @intCast(std.math.clamp(@as(i64, @field(value, field)) + @divTrunc(target_sum[index] - source_sum[index], count), 0, 255));
+            };
+        }
+        try destination.set(horizontal, vertical, blend.composite(snapshot.get(horizontal, vertical), value, .normal, weight));
     };
 }
 
@@ -235,4 +297,20 @@ test "ellipse outline and premultiplied gradient" {
     try std.testing.expectEqual(0, surface.get(5, 5).alpha);
     try gradient(&surface, .{ .horizontal = 0, .vertical = 0 }, .{ .horizontal = 10, .vertical = 0 }, .transparent, Color.rgba(255, 0, 0, 255), null);
     try std.testing.expectEqual(255, surface.get(5, 5).red);
+}
+
+test "stroke uses per-sample pressure and retouch tools alter only painted pixels" {
+    var surface = try Surface.init(std.testing.allocator, 24, 12);
+    defer surface.deinit();
+    try fill(&surface, .{ .color = Color.rgba(100, 100, 100, 255) });
+    const untouched = surface.get(0, 0);
+    const points = [_]Point{ .{ .horizontal = 2.5, .vertical = 6.5, .pressure = 1 }, .{ .horizontal = 20.5, .vertical = 6.5, .pressure = 0.1 } };
+    try stroke(&surface, &points, .{ .diameter = 8, .hardness = 1, .color = .black });
+    try std.testing.expect(surface.get(3, 6).red < surface.get(19, 6).red);
+    try surface.set(8, 6, .{ .red = 255, .alpha = 255 });
+    const before = surface.get(12, 6);
+    const dab = [_]Point{.{ .horizontal = 12.5, .vertical = 6.5, .pressure = 1 }};
+    try retouch(&surface, &dab, -4, 0, .{ .diameter = 3, .hardness = 1 }, true);
+    try std.testing.expect(!surface.get(12, 6).eql(before));
+    try std.testing.expect(surface.get(0, 0).eql(untouched));
 }

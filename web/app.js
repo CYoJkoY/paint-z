@@ -24,12 +24,13 @@ let previewTimer = 0;
 let textIsNew = true;
 let sizeOperation = 'new';
 let transformCorner = null;
+let previewWorker = null;
 
 const tools = [
   ['stroke', '画笔', 'B', '●'], ['pencil', '铅笔', 'P', '✎'], ['erase', '橡皮', 'E', '▰'], ['picker', '取色', 'K', '◉'],
   ['flood', '油漆桶', 'F', '▾'], ['gradient', '渐变', 'G', '◧'], ['line', '直线', '', '╱'], ['rectangle', '矩形', '', '□'],
   ['ellipse', '椭圆', '', '○'], ['select_rectangle', '矩形选区', 'S', '▧'], ['select_ellipse', '椭圆选区', '', '◌'], ['select_lasso', '套索', 'L', '⌁'],
-  ['select_wand', '魔棒', 'W', '✧'], ['text', '文字', 'T', 'T'], ['clone_stamp', '仿制图章', 'C', '♟'], ['move_pixels', '移动像素', 'M', '↔'], ['hand', '抓手', 'H', '✋'],
+  ['select_wand', '魔棒', 'W', '✧'], ['text', '文字', 'T', 'T'], ['clone_stamp', '仿制图章', 'C', '♟'], ['heal', '修复画笔', '', '✚'], ['smudge', '涂抹', '', '≈'], ['move_pixels', '移动像素', 'M', '↔'], ['move_selection', '移动选区', 'V', '⬚'], ['hand', '抓手', 'H', '✋'],
 ];
 const blendNames = {
   normal: '正常', multiply: '正片叠底', additive: '相加', color_burn: '颜色加深', color_dodge: '颜色减淡', reflect: '反射', glow: '发光', overlay: '叠加',
@@ -37,7 +38,7 @@ const blendNames = {
 };
 const effectNames = {
   invert: '反色', grayscale: '灰度', sepia: '怀旧', brightness: '亮度', contrast: '对比度', saturation: '饱和度', hue: '色相', gamma: '伽马', threshold: '阈值', posterize: '色调分离',
-  levels: '色阶', noise: '噪点', vignette: '暗角', box_blur: '方框模糊', gaussian_blur: '高斯模糊', sharpen: '锐化', emboss: '浮雕', edge: '边缘检测', pixelate: '像素化',
+  levels: '色阶', curves: '曲线', noise: '噪点', vignette: '暗角', box_blur: '方框模糊', gaussian_blur: '高斯模糊', sharpen: '锐化', emboss: '浮雕', edge: '边缘检测', pixelate: '像素化',
 };
 
 function status(message, error = false) {
@@ -74,9 +75,11 @@ function send(command, rgba, preview = false) {
 
 function command(command, rgba, message) {
   try {
+    previewWorker?.terminate();
+    previewWorker = null;
     send(command, rgba);
     if (!['copy', 'new'].includes(command.op)) dirty = true;
-    cloneOffset = command.op === 'clone_stamp' ? cloneOffset : null;
+    cloneOffset = ['clone_stamp', 'heal'].includes(command.op) ? cloneOffset : null;
     refresh();
     status(message || '就绪 · 拖动画布使用工具');
     return true;
@@ -122,7 +125,8 @@ function drawHistogram() {
   const chart = target.getContext('2d');
   chart.clearRect(0, 0, target.width, target.height);
   chart.fillStyle = '#111416'; chart.fillRect(0, 0, target.width, target.height);
-  const channels = [['red', '#ff5c56'], ['green', '#65d68a'], ['blue', '#5e9cff'], ['luminance', '#e6e2d8']];
+  const selected = element('histogram-channel')?.value || 'all';
+  const channels = [['red', '#ff5c56'], ['green', '#65d68a'], ['blue', '#5e9cff'], ['luminance', '#e6e2d8']].filter(([name]) => selected === 'all' || selected === name);
   const maximum = Math.max(1, ...channels.flatMap(([name]) => bins[name]));
   for (const [name, color] of channels) {
     chart.beginPath(); chart.strokeStyle = color; chart.globalAlpha = name === 'luminance' ? 0.9 : 0.55;
@@ -138,14 +142,21 @@ function drawHistogram() {
 function updateHistory() {
   const list = element('history-list');
   list.replaceChildren();
-  state.history.forEach((label, index) => {
+  const nodes = state.history_nodes ?? [];
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const path = new Set();
+  for (let id = state.history_id; id != null && byId.has(id); id = byId.get(id).parent) path.add(id);
+  nodes.forEach((node) => {
     const row = document.createElement('button');
-    row.textContent = `${index} · ${label}`;
-    row.className = index === state.history_position ? 'active' : '';
+    let depth = 0;
+    for (let id = node.parent; id != null && byId.has(id); id = byId.get(id).parent) depth += 1;
+    row.textContent = `${'· '.repeat(depth)}${node.label}${path.has(node.id) ? '' : ' ⑂'}`;
+    row.className = node.id === state.history_id ? 'active' : '';
     row.setAttribute('role', 'option');
-    row.setAttribute('aria-selected', index === state.history_position);
-    row.disabled = index === state.history_position;
-    row.onclick = () => command({ op: 'history_jump', history: index });
+    row.setAttribute('aria-selected', node.id === state.history_id);
+    row.disabled = node.id === state.history_id;
+    row.title = `节点 ${node.id} · 差量 ${node.tiles} 个 tile${path.has(node.id) ? '' : ' · 其他分支'}`;
+    row.onclick = () => command({ op: 'history_jump', history_id: node.id });
     list.append(row);
   });
 }
@@ -155,10 +166,24 @@ function restoreImage() {
 }
 
 function preview(command) {
+  previewWorker?.terminate();
   try {
-    send(command, null, true);
-    context.putImageData(new ImageData(new Uint8ClampedArray(resultBytes()), state.width, state.height), 0, 0);
+    check(wasm.pz_encode(0));
+    const project = resultBytes();
+    const transferable = project.buffer;
+    const worker = new Worker('preview-worker.js', { type: 'module' });
+    previewWorker = worker;
+    worker.onmessage = ({ data }) => {
+      if (previewWorker !== worker) return;
+      previewWorker = null;
+      worker.terminate();
+      if (data.error) { status(data.error, true); return; }
+      if (data.width === state.width && data.height === state.height) context.putImageData(new ImageData(new Uint8ClampedArray(data.pixels), data.width, data.height), 0, 0);
+    };
+    worker.onerror = (error) => { if (previewWorker === worker) { previewWorker = null; status(error.message, true); worker.terminate(); } };
+    worker.postMessage({ command, project: transferable, width: state.width, height: state.height }, [transferable]);
   } catch (error) {
+    previewWorker = null;
     status(error.message, true);
   }
 }
@@ -251,13 +276,13 @@ function drawOverlay() {
     }
     overlayContext.setLineDash([]);
   }
-  if (gesture?.tool === 'move_pixels' && state.selection) {
+  if (['move_pixels', 'move_selection'].includes(currentTool) && state.bounds) {
     overlayContext.strokeStyle = '#d23e36';
     overlayContext.fillStyle = '#fff';
     overlayContext.lineWidth = 1.5 / zoom;
     const { left, top, right, bottom } = state.bounds;
     overlayContext.strokeRect(left, top, right - left, bottom - top);
-    for (const [horizontal, vertical] of [[left, top], [right, top], [left, bottom], [right, bottom]]) {
+    for (const { horizontal, vertical } of selectionHandles(state.bounds)) {
       overlayContext.beginPath();
       overlayContext.arc(horizontal, vertical, 4 / zoom, 0, Math.PI * 2);
       overlayContext.fill();
@@ -290,7 +315,8 @@ function updateLayers() {
     const name = document.createElement('span');
     name.textContent = layer.name;
     const kind = document.createElement('small');
-    kind.textContent = `${layer.locked ? '锁 ' : ''}${layer.text ? 'T' : 'RGBA'}`;
+    kind.textContent = `${layer.group ? '组' : layer.text ? 'T' : 'RGBA'}${layer.locked ? ' 锁' : ''} · ${layer.offset_x},${layer.offset_y}`;
+    row.style.paddingLeft = `${8 + layerDepth(layer.id, state.layers) * 14}px`;
     row.append(visibility, name, kind);
     row.tabIndex = 0;
     row.onclick = () => command({ op: 'layer', index });
@@ -304,7 +330,16 @@ function updateLayers() {
   element('layer-opacity').value = layer.opacity;
   element('layer-opacity-value').value = `${Math.round(layer.opacity / 255 * 100)}%`;
   element('layer-lock').checked = layer.locked;
+  element('layer-offset-x').value = layer.offset_x;
+  element('layer-offset-y').value = layer.offset_y;
   element('edit-text').disabled = !layer.text;
+}
+
+function layerDepth(id, layers) {
+  let depth = 0;
+  let item = layers.find((layer) => layer.id === id);
+  while (item?.parent != null && depth < 32) { item = layers.find((layer) => layer.id === item.parent); depth += 1; }
+  return depth;
 }
 
 function selectTool(tool) {
@@ -313,6 +348,17 @@ function selectTool(tool) {
   element('tool-name').textContent = tools.find(([value]) => value === tool)[1];
   overlay.style.cursor = tool === 'hand' ? 'grab' : tool === 'text' ? 'text' : 'crosshair';
   status(tool === 'clone_stamp' ? 'Alt+点击设置图章采样源' : `${element('tool-name').textContent} · 拖动画布使用工具`);
+  drawOverlay();
+}
+
+function selectionHandles({ left, top, right, bottom }) {
+  const centerX = (left + right) / 2, centerY = (top + bottom) / 2;
+  const corners = [[left, top, right, bottom], [right, top, left, bottom], [left, bottom, right, top], [right, bottom, left, top]];
+  return [
+    ...corners.map(([horizontal, vertical, anchor_horizontal, anchor_vertical]) => ({ horizontal, vertical, grip: { corner: { horizontal, vertical, anchor_horizontal, anchor_vertical } } })),
+    ...[[left, centerY, 'left'], [right, centerY, 'right'], [centerX, top, 'top'], [centerX, bottom, 'bottom']].map(([horizontal, vertical, side]) => ({ horizontal, vertical, grip: { edge: { side, position: horizontal } } })),
+    { horizontal: centerX, vertical: top - 24 / zoom, grip: { rotation: { horizontal: centerX, vertical: top - 24 / zoom } } },
+  ];
 }
 
 function point(event) {
@@ -328,26 +374,16 @@ function brushSettings() {
 function gestureCommand() {
   const start = gesture.points[0];
   const end = gesture.points.at(-1);
-  const operation = { ...gesture.settings, op: gesture.tool, points: gesture.points, combine: gesture.combine, pressure: gesture.pressures.length ? gesture.pressures.reduce((total, pressure) => total + pressure, 0) / gesture.pressures.length : 1 };
+  const operation = { ...gesture.settings, op: gesture.tool, points: gesture.points, combine: gesture.combine, pressure: 1 };
   if (gesture.tool === 'gradient') Object.assign(operation, { horizontal: Math.round(start.horizontal), vertical: Math.round(start.vertical), right: Math.round(end.horizontal), bottom: Math.round(end.vertical) });
-  else if (gesture.tool === 'move_pixels') {
+  else if (gesture.tool === 'move_pixels' || gesture.tool === 'move_selection') {
     Object.assign(operation, { horizontal: Math.round(end.horizontal - start.horizontal), vertical: Math.round(end.vertical - start.vertical) });
     if (transformCorner && gesture.bounds) {
-      const { left, top, right, bottom } = gesture.bounds;
-      const corner = { horizontal: transformCorner[0] === 'left' ? left : right, vertical: transformCorner[1] === 'top' ? top : bottom };
-      const anchor = { horizontal: transformCorner[0] === 'left' ? right : left, vertical: transformCorner[1] === 'top' ? bottom : top };
-      const center = { horizontal: (left + right) / 2, vertical: (top + bottom) / 2 };
-      const ratio = (value, origin, cornerValue) => Math.abs(cornerValue - origin) < 0.01 ? 1 : Math.max(0.01, Math.abs((value - origin) / (cornerValue - origin)));
-      const scale_x = ratio(end.horizontal, anchor.horizontal, corner.horizontal);
-      const scale_y = ratio(end.vertical, anchor.vertical, corner.vertical);
-      Object.assign(operation, {
-        horizontal: Math.round((anchor.horizontal - center.horizontal) * (1 - scale_x)),
-        vertical: Math.round((anchor.vertical - center.vertical) * (1 - scale_y)),
-        scale_x, scale_y,
-      });
+      Object.assign(operation, { grip: transformCorner, drag: end });
     }
   }
   else if (gesture.tool === 'clone_stamp') Object.assign(operation, cloneOffset);
+  else if (gesture.tool === 'heal') Object.assign(operation, { horizontal: Math.round(cloneSource.horizontal - start.horizontal), vertical: Math.round(cloneSource.vertical - start.vertical) });
   else Object.assign(operation, { horizontal: Math.floor(Math.min(start.horizontal, end.horizontal)), vertical: Math.floor(Math.min(start.vertical, end.vertical)), right: Math.ceil(Math.max(start.horizontal, end.horizontal)) + 1, bottom: Math.ceil(Math.max(start.vertical, end.vertical)) + 1 });
   if (gesture.tool === 'line') operation.points = [start, end];
   return operation;
@@ -366,11 +402,9 @@ function queuePreview() {
 overlay.addEventListener('pointerdown', (event) => {
   if (!wasm || event.button !== 0 || gesture) return;
   const start = point(event);
-  if (currentTool === 'move_pixels' && state.selection && state.bounds) {
-    const { left, top, right, bottom } = state.bounds;
+  if (['move_pixels', 'move_selection'].includes(currentTool) && state.bounds) {
     const reach = 6 / zoom;
-    transformCorner = [[left, top, 'left', 'top'], [right, top, 'right', 'top'], [left, bottom, 'left', 'bottom'], [right, bottom, 'right', 'bottom']]
-      .find(([horizontal, vertical]) => Math.abs(start.horizontal - horizontal) <= reach && Math.abs(start.vertical - vertical) <= reach)?.slice(2) || null;
+    transformCorner = selectionHandles(state.bounds).find(({ horizontal, vertical }) => Math.abs(start.horizontal - horizontal) <= reach && Math.abs(start.vertical - vertical) <= reach)?.grip || null;
   } else transformCorner = null;
   if (spaceDown || currentTool === 'hand') {
     overlay.setPointerCapture(event.pointerId);
@@ -389,7 +423,7 @@ overlay.addEventListener('pointerdown', (event) => {
     return;
   }
   if (currentTool === 'text') { openText(start, true); return; }
-  if (currentTool === 'clone_stamp') {
+  if (currentTool === 'clone_stamp' || currentTool === 'heal') {
     if (event.altKey) { cloneSource = start; cloneOffset = null; drawOverlay(); status('采样源已设置 · 拖动绘画'); return; }
     if (!cloneSource) { status('先 Alt+点击设置采样源', true); return; }
     cloneOffset ||= { horizontal: Math.round(cloneSource.horizontal - start.horizontal), vertical: Math.round(cloneSource.vertical - start.vertical) };
@@ -399,7 +433,8 @@ overlay.addEventListener('pointerdown', (event) => {
     return;
   }
   overlay.setPointerCapture(event.pointerId);
-  gesture = { pointer: event.pointerId, tool: currentTool, points: [start], pressures: event.pointerType === 'pen' ? [event.pressure] : [], settings: brushSettings(), bounds: state.bounds, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey ? 'subtract' : event.shiftKey ? 'add' : element('combine').value };
+  start.pressure = event.pointerType === 'pen' ? event.pressure : 1;
+  gesture = { pointer: event.pointerId, tool: currentTool, points: [start], settings: brushSettings(), bounds: state.bounds, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey ? 'subtract' : event.shiftKey ? 'add' : element('combine').value };
   queuePreview();
 });
 
@@ -412,11 +447,11 @@ overlay.addEventListener('pointermove', (event) => {
   const events = event.getCoalescedEvents?.() || [event];
   for (const sample of events.length ? events : [event]) {
     const next = point(sample);
+    next.pressure = sample.pointerType === 'pen' ? sample.pressure : 1;
     const previous = gesture.points.at(-1);
     if (Math.hypot(next.horizontal - previous.horizontal, next.vertical - previous.vertical) < 0.5) continue;
-    if (['stroke', 'pencil', 'erase', 'clone_stamp', 'select_lasso'].includes(gesture.tool)) gesture.points.push(next);
+    if (['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'select_lasso'].includes(gesture.tool)) gesture.points.push(next);
     else gesture.points = [gesture.points[0], next];
-    if (sample.pointerType === 'pen') gesture.pressures.push(sample.pressure);
   }
   queuePreview();
 });
@@ -469,12 +504,20 @@ function textRgba(operation) {
 }
 
 function effectCommand() {
-  return { op: 'effect', effect: element('effect-kind').value, amount: +element('effect-amount').value, radius: +element('effect-radius').value, seed: +element('effect-seed').value, black: +element('effect-black').value, white: +element('effect-white').value, gamma: +element('effect-gamma').value };
+  const curve = element('effect-kind').value === 'curves' ? element('curve-points').value.trim().split(/\s+/).map((pair) => {
+    const [input, output] = pair.split(':').map(Number);
+    if (!Number.isInteger(input) || !Number.isInteger(output)) throw new Error(`曲线控制点无效：${pair}`);
+    return { input, output };
+  }) : undefined;
+  return { op: 'effect', effect: element('effect-kind').value, amount: +element('effect-amount').value, radius: +element('effect-radius').value, seed: +element('effect-seed').value, black: +element('effect-black').value, white: +element('effect-white').value, gamma: +element('effect-gamma').value, channel: element('curve-channel').value, curve };
 }
 
 function effectsPreview() {
   clearTimeout(previewTimer);
-  previewTimer = setTimeout(() => { if (element('effects-dialog').open) preview(effectCommand()); }, 120);
+  previewTimer = setTimeout(() => {
+    if (!element('effects-dialog').open) return;
+    try { preview(effectCommand()); } catch (error) { status(error.message, true); }
+  }, 120);
 }
 
 function download(bytes, name, type = 'application/octet-stream') {
@@ -611,9 +654,26 @@ element('effect-kind').onchange = () => {
   element('effect-amount').value = defaults[element('effect-kind').value] ?? 0;
   effectsPreview();
 };
-for (const id of ['effect-amount', 'effect-radius', 'effect-seed', 'effect-black', 'effect-white', 'effect-gamma']) element(id).oninput = effectsPreview;
+for (const id of ['effect-amount', 'effect-radius', 'effect-seed', 'effect-black', 'effect-white', 'effect-gamma', 'curve-points', 'curve-channel']) element(id).oninput = effectsPreview;
+element('layer-offset-x').onchange = () => command({ op: 'layer', offset_x: +element('layer-offset-x').value });
+element('layer-offset-y').onchange = () => command({ op: 'layer', offset_y: +element('layer-offset-y').value });
+element('histogram-channel').onchange = drawHistogram;
+element('color-profile').onchange = () => command({ op: 'color_profile', profile: element('color-profile').value });
+element('convert-profile').onclick = () => command({ op: 'color_profile', profile: element('color-profile').value, convert: true });
+element('assign-profile').onclick = () => element('icc-input').click();
+element('icc-input').onchange = async () => {
+  const file = element('icc-input').files[0];
+  if (file) command({ op: 'color_profile' }, new Uint8Array(await file.arrayBuffer()), 'ICC 配置已指定');
+  element('icc-input').value = '';
+};
+element('layer-nest').onclick = () => {
+  const group = [...state.layers.slice(0, state.active)].reverse().find((layer) => layer.group);
+  if (!group) return status('请在当前层下方先建立图层组', true);
+  command({ op: 'layer', index: state.active, parent: group.id });
+};
+element('layer-unnest').onclick = () => command({ op: 'layer', index: state.active, ungroup: true });
 element('effects-dialog').addEventListener('close', () => {
-  clearTimeout(previewTimer); restoreImage();
+  clearTimeout(previewTimer); previewWorker?.terminate(); previewWorker = null; restoreImage();
   if (element('effects-dialog').returnValue === 'ok') command(effectCommand());
 });
 element('swap').onclick = () => { const previous = element('color').value; element('color').value = element('secondary').value; element('secondary').value = previous; };

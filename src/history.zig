@@ -1,41 +1,72 @@
 const std = @import("std");
 const Document = @import("document.zig").Document;
 const Allocator = std.mem.Allocator;
+const Surface = @import("surface.zig").Surface;
+const Patch = @import("surface.zig").Patch;
 
-const Entry = struct { document: Document, label: []u8 };
+/// One committed state in the history tree. Documents share their pixel tiles
+/// through copy-on-write surfaces, so a node only costs layer metadata and the
+/// tile pointer arrays, never a copy of unchanged pixels.
+const Node = struct {
+    document: Document,
+    label: []u8,
+    parent: ?usize,
+    children: std.ArrayListUnmanaged(usize) = .empty,
+    patches: []const []Patch = &.{},
+    id: usize = 0,
+};
+
+pub const Branch = struct { id: usize, parent: ?usize, label: []const u8, tiles: usize };
 
 pub const Editor = struct {
     document: Document,
-    undo_stack: std.ArrayList(Entry) = .empty,
-    redo_stack: std.ArrayList(Entry) = .empty,
+    /// Index 0 is the initial state; every later node is one committed edit.
+    nodes: std.ArrayList(Node) = .empty,
+    current: usize = 0,
     history_limit: usize = 64,
     editing: bool = false,
+    next_id: usize = 1,
 
     pub fn init(allocator: Allocator, width: u32, height: u32) !Editor {
-        return .{ .document = try Document.init(allocator, width, height) };
+        var document = try Document.init(allocator, width, height);
+        errdefer document.deinit();
+        var snapshot = try document.clone();
+        errdefer snapshot.deinit();
+        var nodes: std.ArrayList(Node) = .empty;
+        errdefer nodes.deinit(allocator);
+        const label = try allocator.dupe(u8, "Open");
+        errdefer allocator.free(label);
+        try nodes.append(allocator, .{ .document = snapshot, .label = label, .parent = null });
+        return .{ .document = document, .nodes = nodes };
     }
 
     pub fn deinit(self: *Editor) void {
         std.debug.assert(!self.editing);
-        self.clearStack(&self.undo_stack);
-        self.clearStack(&self.redo_stack);
-        self.undo_stack.deinit(self.document.allocator);
-        self.redo_stack.deinit(self.document.allocator);
+        for (self.nodes.items) |*node| {
+            for (node.patches) |patches| {
+                for (patches) |patch| patch.deinit(self.document.allocator);
+                self.document.allocator.free(patches);
+            }
+            self.document.allocator.free(node.patches);
+            node.document.deinit();
+            self.document.allocator.free(node.label);
+            node.children.deinit(self.document.allocator);
+        }
+        self.nodes.deinit(self.document.allocator);
         self.document.deinit();
     }
 
     pub fn replaceDocument(self: *Editor, document: Document) !void {
         if (self.editing) return error.EditInProgress;
+        var snapshot = try document.clone();
+        errdefer snapshot.deinit();
+        const label = try document.allocator.dupe(u8, "Open");
+        errdefer document.allocator.free(label);
+        var nodes: std.ArrayList(Node) = .empty;
+        errdefer nodes.deinit(document.allocator);
+        try nodes.append(document.allocator, .{ .document = snapshot, .label = label, .parent = null });
         self.deinit();
-        self.* = .{ .document = document };
-    }
-
-    fn clearStack(self: *Editor, stack: *std.ArrayList(Entry)) void {
-        for (stack.items) |*entry| {
-            entry.document.deinit();
-            self.document.allocator.free(entry.label);
-        }
-        stack.clearRetainingCapacity();
+        self.* = .{ .document = document, .nodes = nodes };
     }
 
     pub fn begin(self: *Editor, label: []const u8) !Edit {
@@ -47,63 +78,214 @@ pub const Editor = struct {
         return .{ .editor = self, .document = working, .label = owned_label };
     }
 
+    /// Current position as an index into `labels()`, matching the browser UI.
+    pub fn position(self: *const Editor) usize {
+        var depth: usize = 0;
+        var index: ?usize = self.nodes.items[self.current].parent;
+        while (index) |value| : (index = self.nodes.items[value].parent) depth += 1;
+        return depth;
+    }
+
+    pub fn undoCount(self: *const Editor) usize {
+        return self.position();
+    }
+
+    /// Number of retained nodes reachable from the current node by redo.
+    pub fn redoCount(self: *const Editor) usize {
+        var count: usize = 0;
+        var index = self.current;
+        while (self.nodes.items[index].children.items.len > 0) {
+            index = self.nodes.items[index].children.items[self.nodes.items[index].children.items.len - 1];
+            count += 1;
+        }
+        return count;
+    }
+
     pub fn undo(self: *Editor) !bool {
-        return self.transfer(&self.undo_stack, &self.redo_stack);
+        if (self.editing) return error.EditInProgress;
+        const parent = self.nodes.items[self.current].parent orelse return false;
+        var replacement = try self.materialize(parent);
+        errdefer replacement.deinit();
+        self.document.deinit();
+        self.current = parent;
+        self.document = replacement;
+        return true;
     }
 
     pub fn redo(self: *Editor) !bool {
-        return self.transfer(&self.redo_stack, &self.undo_stack);
+        if (self.editing) return error.EditInProgress;
+        const children = self.nodes.items[self.current].children.items;
+        if (children.len == 0) return false;
+        const next = children[children.len - 1];
+        var replacement = try self.materialize(next);
+        errdefer replacement.deinit();
+        self.document.deinit();
+        self.current = next;
+        self.document = replacement;
+        return true;
     }
 
-    /// Moves the document to `target` past edits, where 0 is the oldest retained
-    /// state and `undo_stack.items.len` is the current one.
+    /// Moves to the node at `target` on the current path, where 0 is the
+    /// initial state and `position()` is the current one.
     pub fn jump(self: *Editor, target: usize) !void {
         if (self.editing) return error.EditInProgress;
-        const total = self.undo_stack.items.len;
-        if (target > total + self.redo_stack.items.len) return error.InvalidHistoryPosition;
-        const allocator = self.document.allocator;
-        if (target < total) {
-            const count = total - target;
-            try self.redo_stack.ensureUnusedCapacity(allocator, count);
-            var index: usize = 0;
-            while (index < count) : (index += 1) {
-                const previous = self.undo_stack.pop().?;
-                self.redo_stack.appendAssumeCapacity(.{ .document = self.document, .label = previous.label });
-                self.document = previous.document;
+        const depth = self.position();
+        if (target == depth) return;
+        if (target > depth + self.redoCount()) return error.InvalidHistoryPosition;
+        var index = self.current;
+        if (target < depth) {
+            var remaining = depth - target;
+            while (remaining > 0) : (remaining -= 1) index = self.nodes.items[index].parent.?;
+        } else {
+            var remaining = target - depth;
+            while (remaining > 0) : (remaining -= 1) {
+                const children = self.nodes.items[index].children.items;
+                index = children[children.len - 1];
             }
-        } else if (target > total) {
-            const count = target - total;
-            try self.undo_stack.ensureTotalCapacity(allocator, target);
-            var index: usize = 0;
-            while (index < count) : (index += 1) {
-                const next = self.redo_stack.pop().?;
-                self.undo_stack.appendAssumeCapacity(.{ .document = self.document, .label = next.label });
-                self.document = next.document;
-            }
+        }
+        try self.seek(self.nodes.items[index].id);
+    }
+
+    pub fn seek(self: *Editor, id: usize) !void {
+        if (self.editing) return error.EditInProgress;
+        var target: ?usize = null;
+        for (self.nodes.items, 0..) |node, index| if (node.id == id) {
+            target = index;
+            break;
+        };
+        const index = target orelse return error.InvalidHistoryPosition;
+        const replacement = try self.materialize(index);
+        self.document.deinit();
+        self.document = replacement;
+        self.current = index;
+        var child = index;
+        while (self.nodes.items[child].parent) |parent| {
+            const siblings = self.nodes.items[parent].children.items;
+            for (siblings, 0..) |value, slot| if (value == child) {
+                std.mem.swap(usize, &siblings[slot], &siblings[siblings.len - 1]);
+                break;
+            };
+            child = parent;
         }
     }
 
-    pub fn labels(self: Editor) !std.ArrayListUnmanaged([]const u8) {
-        var result: std.ArrayListUnmanaged([]const u8) = .empty;
-        errdefer result.deinit(self.document.allocator);
-        try result.ensureTotalCapacity(self.document.allocator, self.undo_stack.items.len + self.redo_stack.items.len);
-        for (self.undo_stack.items) |entry| result.appendAssumeCapacity(entry.label);
-        var index = self.redo_stack.items.len;
-        while (index > 0) {
-            index -= 1;
-            result.appendAssumeCapacity(self.redo_stack.items[index].label);
+    fn materialize(self: *const Editor, index: usize) !Document {
+        const node = self.nodes.items[index];
+        var result = try node.document.clone();
+        errdefer result.deinit();
+        if (node.parent) |parent| {
+            var previous = try self.materialize(parent);
+            defer previous.deinit();
+            for (result.layers.items, 0..) |*layer, slot| {
+                if (previous.layerIndex(layer.id)) |previous_slot| {
+                    const old = previous.layers.items[previous_slot].pixels;
+                    if (old.width == layer.pixels.width and old.height == layer.pixels.height) {
+                        const pixels = try old.clone();
+                        layer.pixels.deinit();
+                        layer.pixels = pixels;
+                    }
+                }
+                layer.pixels.applyPatches(node.patches[slot]);
+            }
         }
         return result;
     }
 
-    fn transfer(self: *Editor, source: *std.ArrayList(Entry), destination: *std.ArrayList(Entry)) !bool {
-        if (self.editing) return error.EditInProgress;
-        if (source.items.len == 0) return false;
-        try destination.ensureUnusedCapacity(self.document.allocator, 1);
-        const previous = source.pop().?;
-        destination.appendAssumeCapacity(.{ .document = self.document, .label = previous.label });
-        self.document = previous.document;
-        return true;
+    pub fn branches(self: *const Editor, allocator: Allocator) ![]Branch {
+        const result = try allocator.alloc(Branch, self.nodes.items.len);
+        for (self.nodes.items, result) |node, *branch| {
+            var tiles: usize = 0;
+            for (node.patches) |patches| tiles += patches.len;
+            branch.* = .{ .id = node.id, .parent = if (node.parent) |parent| self.nodes.items[parent].id else null, .label = node.label, .tiles = tiles };
+        }
+        return result;
+    }
+
+    /// Labels along the current path, oldest first; index `position()` is the
+    /// current state.
+    pub fn labels(self: *const Editor) !std.ArrayListUnmanaged([]const u8) {
+        const allocator = self.document.allocator;
+        var result: std.ArrayListUnmanaged([]const u8) = .empty;
+        errdefer result.deinit(allocator);
+        try result.ensureTotalCapacity(allocator, self.position() + self.redoCount() + 1);
+        var index: ?usize = self.current;
+        var slot = self.position() + 1;
+        while (index) |value| {
+            slot -= 1;
+            result.items.len = @max(result.items.len, slot + 1);
+            result.items[slot] = self.nodes.items[value].label;
+            index = self.nodes.items[value].parent;
+        }
+        var next = self.current;
+        while (self.nodes.items[next].children.items.len > 0) {
+            const children = self.nodes.items[next].children.items;
+            next = children[children.len - 1];
+            result.appendAssumeCapacity(self.nodes.items[next].label);
+        }
+        return result;
+    }
+
+    /// Drops the oldest leaf branches until at most `history_limit` nodes
+    /// remain. The current node and its ancestors are never pruned.
+    fn prune(self: *Editor) void {
+        while (self.nodes.items.len > @max(2, self.history_limit + 1)) {
+            var candidate: ?usize = null;
+            var seen: usize = 0;
+            while (seen < self.nodes.items.len) : (seen += 1) {
+                if (seen == 0 or seen == self.current) continue;
+                if (self.nodes.items[seen].children.items.len != 0) continue;
+                if (candidate == null or seen < candidate.?) candidate = seen;
+            }
+            const index = candidate orelse {
+                const child = self.nodes.items[0].children.items[0];
+                const snapshot = self.materialize(child) catch return;
+                self.nodes.items[child].document.deinit();
+                self.nodes.items[child].document = snapshot;
+                self.freePatches(child);
+                self.nodes.items[child].parent = null;
+                self.detach(0);
+                continue;
+            };
+            self.detach(index);
+        }
+    }
+
+    fn freePatches(self: *Editor, index: usize) void {
+        const allocator = self.document.allocator;
+        for (self.nodes.items[index].patches) |patches| {
+            for (patches) |patch| patch.deinit(allocator);
+            allocator.free(patches);
+        }
+        allocator.free(self.nodes.items[index].patches);
+        self.nodes.items[index].patches = &.{};
+    }
+
+    fn detach(self: *Editor, index: usize) void {
+        const allocator = self.document.allocator;
+        const node = &self.nodes.items[index];
+        if (node.parent) |parent| {
+            const siblings = &self.nodes.items[parent].children;
+            for (siblings.items, 0..) |child, sibling_index| {
+                if (child == index) {
+                    _ = siblings.orderedRemove(sibling_index);
+                    break;
+                }
+            }
+        }
+        node.document.deinit();
+        self.freePatches(index);
+        allocator.free(node.label);
+        node.children.deinit(allocator);
+        _ = self.nodes.orderedRemove(index);
+        if (self.current > index) self.current -= 1;
+        for (self.nodes.items) |*remaining| {
+            if (remaining.parent) |*parent| {
+                if (parent.* > index) parent.* -= 1;
+            }
+            for (remaining.children.items) |*child| {
+                if (child.* > index) child.* -= 1;
+            }
+        }
     }
 };
 
@@ -121,25 +303,45 @@ pub const Edit = struct {
         self.finished = true;
     }
 
+    /// Appends the edited document as a child of the current node. Previous
+    /// redo branches stay in the tree instead of being discarded.
     pub fn commit(self: *Edit) !void {
         if (self.finished) return error.EditFinished;
         const editor = self.editor;
         const allocator = editor.document.allocator;
-        try editor.undo_stack.ensureUnusedCapacity(allocator, 1);
-        editor.clearStack(&editor.redo_stack);
-        editor.undo_stack.appendAssumeCapacity(.{ .document = editor.document, .label = self.label });
+        var snapshot = try self.document.clone();
+        errdefer snapshot.deinit();
+        const patches = try allocator.alloc([]Patch, snapshot.layers.items.len);
+        var initialized: usize = 0;
+        errdefer {
+            for (patches[0..initialized]) |layer_patches| {
+                for (layer_patches) |patch| patch.deinit(allocator);
+                allocator.free(layer_patches);
+            }
+            allocator.free(patches);
+        }
+        for (snapshot.layers.items, 0..) |*layer, slot| {
+            const previous_slot = editor.document.layerIndex(layer.id);
+            patches[slot] = try layer.pixels.changes(if (previous_slot) |index| editor.document.layers.items[index].pixels else null);
+            initialized += 1;
+            layer.pixels.clearTiles();
+        }
+        try editor.nodes.ensureUnusedCapacity(allocator, 1);
+        try editor.nodes.items[editor.current].children.ensureUnusedCapacity(allocator, 1);
+        const index = editor.nodes.items.len;
+        editor.nodes.appendAssumeCapacity(.{ .document = snapshot, .label = self.label, .parent = editor.current, .patches = patches, .id = editor.next_id });
+        editor.next_id += 1;
+        editor.nodes.items[editor.current].children.appendAssumeCapacity(index);
+        editor.current = index;
+        editor.document.deinit();
         editor.document = self.document;
         editor.editing = false;
         self.finished = true;
-        while (editor.undo_stack.items.len > editor.history_limit) {
-            var oldest = editor.undo_stack.orderedRemove(0);
-            oldest.document.deinit();
-            allocator.free(oldest.label);
-        }
+        editor.prune();
     }
 };
 
-test "transactions roll back, undo metadata and invalidate redo on branching" {
+test "transactions roll back and branching keeps abandoned redo nodes" {
     var editor = try Editor.init(std.testing.allocator, 8, 8);
     defer editor.deinit();
     {
@@ -161,14 +363,18 @@ test "transactions roll back, undo metadata and invalidate redo on branching" {
     try std.testing.expect(try editor.redo());
     try std.testing.expectEqual(2, editor.document.layers.items.len);
     try std.testing.expect(try editor.undo());
-    var edit = try editor.begin("New branch");
-    defer edit.deinit();
-    try edit.document.renameLayer(0, "Paper");
-    try edit.commit();
+    {
+        var edit = try editor.begin("New branch");
+        defer edit.deinit();
+        try edit.document.renameLayer(0, "Paper");
+        try edit.commit();
+    }
     try std.testing.expect(!try editor.redo());
+    try std.testing.expectEqual(3, editor.nodes.items.len);
+    try std.testing.expectEqual(2, editor.nodes.items[0].children.items.len);
 }
 
-test "history jumps in both directions preserving order" {
+test "history jumps along the current path and rejects invalid positions" {
     var editor = try Editor.init(std.testing.allocator, 4, 4);
     defer editor.deinit();
     for ([_][]const u8{ "one", "two", "three" }) |label| {
@@ -179,14 +385,58 @@ test "history jumps in both directions preserving order" {
     }
     var names = try editor.labels();
     defer names.deinit(std.testing.allocator);
-    try std.testing.expectEqualStrings("one", names.items[0]);
-    try std.testing.expectEqualStrings("three", names.items[2]);
+    try std.testing.expectEqual(4, names.items.len);
+    try std.testing.expectEqualStrings("one", names.items[1]);
+    try std.testing.expectEqualStrings("three", names.items[3]);
+    try std.testing.expectEqual(3, editor.position());
     try editor.jump(1);
     try std.testing.expectEqual(2, editor.document.layers.items.len);
-    try std.testing.expectEqual(2, editor.redo_stack.items.len);
+    try std.testing.expectEqual(2, editor.redoCount());
     try editor.jump(3);
     try std.testing.expectEqual(4, editor.document.layers.items.len);
     try std.testing.expectError(error.InvalidHistoryPosition, editor.jump(9));
+}
+
+test "history limit keeps the active path even when it exceeds the branch budget" {
+    var editor = try Editor.init(std.testing.allocator, 4, 4);
+    defer editor.deinit();
+    editor.history_limit = 4;
+    for ([_][]const u8{ "one", "two", "three", "four" }) |label| {
+        var edit = try editor.begin(label);
+        defer edit.deinit();
+        try edit.document.addLayer(label);
+        try edit.commit();
+    }
+    try std.testing.expectEqual(5, editor.nodes.items.len);
+    try std.testing.expectEqual(4, editor.position());
+    try std.testing.expect(try editor.undo());
+    try std.testing.expectEqualStrings("three", editor.nodes.items[editor.current].label);
+}
+
+test "patches record only affected tiles and seek restores abandoned branches" {
+    var editor = try Editor.init(std.testing.allocator, 96, 64);
+    defer editor.deinit();
+    var edit = try editor.begin("Corner");
+    defer edit.deinit();
+    try edit.document.activePixels().set(2, 3, .black);
+    try edit.commit();
+    try std.testing.expectEqual(1, editor.nodes.items[1].patches[0].len);
+
+    var second = try editor.begin("Other corner");
+    defer second.deinit();
+    try second.document.activePixels().set(70, 40, .white);
+    try second.commit();
+    const branch_id = editor.nodes.items[2].id;
+    try editor.seek(editor.nodes.items[1].id);
+    try std.testing.expectEqual(0, editor.document.activePixels().get(70, 40).alpha);
+    try std.testing.expectEqual(255, editor.document.activePixels().get(2, 3).alpha);
+    const branches = try editor.branches(std.testing.allocator);
+    defer std.testing.allocator.free(branches);
+    try std.testing.expectEqual(3, branches.len);
+    try editor.seek(branch_id);
+    try std.testing.expectEqual(255, editor.document.activePixels().get(70, 40).alpha);
+    try std.testing.expectEqual(255, editor.document.activePixels().get(2, 3).alpha);
+    try std.testing.expectError(error.InvalidHistoryPosition, editor.seek(999));
 }
 
 fn allocationScenario(allocator: Allocator) !void {

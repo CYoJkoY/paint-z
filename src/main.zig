@@ -1,5 +1,6 @@
 const std = @import("std");
 const paintz = @import("paintz");
+const frontend = @import("frontend");
 const Color = paintz.Color;
 const Io = std.Io;
 
@@ -52,6 +53,9 @@ const usage =
     \\  effect <name> [amount=<n>] [radius=<n>] [seed=<n>]
     \\  effect-pipeline <name> [amount=<n>] [radius=<n>] [seed=<n>] ; <name> ...
     \\  clone-stamp <x1> <y1> [<x2> <y2> ...] <offset-x> <offset-y> <diameter>
+    \\  json <shared frontend command JSON; supports all architecture features>
+    \\  icc <profile.icc>
+    \\  history-id <stable-node-id>
     \\
 ;
 const effect_names = "invert grayscale sepia brightness contrast saturation hue gamma levels threshold posterize noise vignette box_blur gaussian_blur sharpen emboss edge pixelate";
@@ -154,6 +158,24 @@ fn requireArguments(comptime minimum: usize, count: usize) !void {
 fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, arguments: []const []const u8) !void {
     const command = arguments[0];
     const count = arguments.len - 1;
+    if (std.mem.eql(u8, command, "json") or std.mem.eql(u8, command, "icc")) {
+        try requireArguments(1, count);
+        var session: frontend.Session = .{ .editor = editor.* };
+        defer editor.* = session.editor;
+        if (std.mem.eql(u8, command, "icc")) {
+            const bytes = try readFile(init, arguments[1], 4 * 1024 * 1024);
+            defer init.gpa.free(bytes);
+            try session.apply(.{ .op = .color_profile }, bytes);
+        } else {
+            try session.applyJson(std.mem.trimStart(u8, line[4..], " \t"), &.{});
+        }
+        if (session.clipboard) |*clipboard| clipboard.deinit();
+        return;
+    }
+    if (std.mem.eql(u8, command, "history-id")) {
+        try requireArguments(1, count);
+        return editor.seek(try parseNumber(usize, arguments[1]));
+    }
     if (std.mem.eql(u8, command, "new")) {
         try requireArguments(2, count);
         var document = try paintz.Document.init(editor.document.allocator, try parseNumber(u32, arguments[1]), try parseNumber(u32, arguments[2]));
@@ -391,7 +413,10 @@ fn openProject(init: std.process.Init, path: []const u8) !paintz.Document {
 fn editorFromProject(init: std.process.Init, path: []const u8) !paintz.Editor {
     var document = try openProject(init, path);
     errdefer document.deinit();
-    return .{ .document = document };
+    var editor = try paintz.Editor.init(init.gpa, 1, 1);
+    errdefer editor.deinit();
+    try editor.replaceDocument(document);
+    return editor;
 }
 
 fn demo(init: std.process.Init, output: ?[]const u8) !void {

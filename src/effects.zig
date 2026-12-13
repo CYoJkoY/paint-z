@@ -3,11 +3,26 @@ const Surface = @import("surface.zig").Surface;
 const Color = @import("color.zig").Color;
 const Selection = @import("selection.zig").Selection;
 
-pub const Kind = enum { invert, grayscale, sepia, brightness, contrast, saturation, hue, gamma, levels, threshold, posterize, noise, vignette, box_blur, gaussian_blur, sharpen, emboss, edge, pixelate };
-pub const Options = struct { amount: f64 = 0, radius: u8 = 2, seed: u64 = 1, black: u8 = 0, white: u8 = 255, gamma: f64 = 1 };
+pub const Kind = enum { invert, grayscale, sepia, brightness, contrast, saturation, hue, gamma, levels, curves, threshold, posterize, noise, vignette, box_blur, gaussian_blur, sharpen, emboss, edge, pixelate };
+pub const CurvePoint = struct { input: u8, output: u8 };
+pub const Channel = enum { rgb, red, green, blue };
+pub const Options = struct { amount: f64 = 0, radius: u8 = 2, seed: u64 = 1, black: u8 = 0, white: u8 = 255, gamma: f64 = 1, channel: Channel = .rgb, curve: []const CurvePoint = &.{ .{ .input = 0, .output = 0 }, .{ .input = 255, .output = 255 } } };
 pub const Stage = struct { kind: Kind, options: Options = .{} };
 
 pub const Histogram = struct { red: [256]u64 = @splat(0), green: [256]u64 = @splat(0), blue: [256]u64 = @splat(0), luminance: [256]u64 = @splat(0), total_weight: u64 = 0 };
+
+pub fn curveTable(points: []const CurvePoint) ![256]u8 {
+    if (points.len < 2 or points.len > 32 or points[0].input != 0 or points[points.len - 1].input != 255) return error.InvalidCurve;
+    for (points[0 .. points.len - 1], points[1..]) |first, next| if (first.input >= next.input) return error.InvalidCurve;
+    var table: [256]u8 = undefined;
+    for (points[0 .. points.len - 1], points[1..]) |first, next| {
+        for (first.input..@as(usize, next.input) + 1) |index| {
+            const fraction = @as(f64, @floatFromInt(index - first.input)) / @as(f64, @floatFromInt(next.input - first.input));
+            table[index] = byte(@as(f64, @floatFromInt(first.output)) * (1 - fraction) + @as(f64, @floatFromInt(next.output)) * fraction);
+        }
+    }
+    return table;
+}
 
 pub fn histogram(source: Surface, selection: ?*const Selection) !Histogram {
     if (selection) |mask| if (mask.mask.width != source.width or mask.mask.height != source.height) return error.DimensionMismatch;
@@ -90,6 +105,7 @@ fn convolve(source: Surface, horizontal: i32, vertical: i32, kind: Kind, radius:
 }
 
 pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const Selection) !Surface {
+    const table = if (kind == .curves) try curveTable(options.curve) else undefined;
     if (!std.math.isFinite(options.amount) or @abs(options.amount) > 1000 or options.radius == 0 or options.radius > 32) return error.InvalidEffectOptions;
     if (kind == .gamma and (options.amount <= 0 or options.amount > 10)) return error.InvalidEffectOptions;
     if (kind == .levels and (options.black >= options.white or !std.math.isFinite(options.gamma) or options.gamma <= 0 or options.gamma > 10)) return error.InvalidEffectOptions;
@@ -111,6 +127,11 @@ pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const S
         const blue: f64 = @floatFromInt(original.blue);
         const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
         switch (kind) {
+            .curves => {
+                inline for (.{ "red", "green", "blue" }) |field| {
+                    if (options.channel == .rgb or std.mem.eql(u8, @tagName(options.channel), field)) @field(value, field) = table[@field(original, field)];
+                }
+            },
             .invert => {
                 value.red = 255 - original.red;
                 value.green = 255 - original.green;
@@ -214,4 +235,17 @@ test "histogram weights visible alpha and selected coverage" {
     try std.testing.expectEqual(@as(u64, 128), stats.total_weight);
     try std.testing.expectEqual(@as(u64, 128), stats.red[200]);
     try std.testing.expectEqual(@as(u64, 128), stats.luminance[58]);
+}
+
+test "curves interpolate control points and isolate selected channels" {
+    var source = try Surface.init(std.testing.allocator, 1, 1);
+    defer source.deinit();
+    try source.set(0, 0, Color.rgba(64, 128, 192, 77));
+    const points = [_]CurvePoint{ .{ .input = 0, .output = 0 }, .{ .input = 128, .output = 200 }, .{ .input = 255, .output = 255 } };
+    var adjusted = try apply(source, .curves, .{ .curve = &points, .channel = .red }, null);
+    defer adjusted.deinit();
+    try std.testing.expectEqual(@as(u8, 100), adjusted.get(0, 0).red);
+    try std.testing.expectEqual(@as(u8, 128), adjusted.get(0, 0).green);
+    try std.testing.expectEqual(@as(u8, 77), adjusted.get(0, 0).alpha);
+    try std.testing.expectError(error.InvalidCurve, curveTable(&.{}));
 }

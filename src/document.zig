@@ -12,6 +12,11 @@ pub const Layer = struct {
     mode: blend.Mode = .normal,
     text: ?@import("text.zig").Text = null,
     locked: bool = false,
+    id: u32 = 0,
+    parent: ?u32 = null,
+    group: bool = false,
+    offset_x: i32 = 0,
+    offset_y: i32 = 0,
 
     fn deinit(self: *Layer, allocator: Allocator) void {
         allocator.free(self.name);
@@ -24,9 +29,11 @@ pub const Layer = struct {
         errdefer allocator.free(name);
         var pixels = try self.pixels.clone();
         errdefer pixels.deinit();
-        return .{ .name = name, .pixels = pixels, .visible = self.visible, .opacity = self.opacity, .mode = self.mode, .locked = self.locked, .text = if (self.text) |text| try text.clone(allocator) else null };
+        return .{ .name = name, .pixels = pixels, .visible = self.visible, .opacity = self.opacity, .mode = self.mode, .locked = self.locked, .id = self.id, .parent = self.parent, .group = self.group, .offset_x = self.offset_x, .offset_y = self.offset_y, .text = if (self.text) |text| try text.clone(allocator) else null };
     }
 };
+
+pub const Offset = struct { horizontal: i32, vertical: i32 };
 
 pub const Document = struct {
     allocator: Allocator,
@@ -35,6 +42,9 @@ pub const Document = struct {
     layers: std.ArrayList(Layer) = .empty,
     active: usize = 0,
     selection: ?Selection = null,
+    next_layer_id: u32 = 1,
+    profile: @import("profile.zig").Profile = .srgb,
+    icc: ?[]u8 = null,
 
     pub fn init(allocator: Allocator, width: u32, height: u32) !Document {
         try @import("surface.zig").validateDimensions(width, height);
@@ -45,6 +55,7 @@ pub const Document = struct {
     }
 
     pub fn deinit(self: *Document) void {
+        if (self.icc) |bytes| self.allocator.free(bytes);
         if (self.selection) |*selection| selection.deinit();
         for (self.layers.items) |*layer| layer.deinit(self.allocator);
         self.layers.deinit(self.allocator);
@@ -52,8 +63,9 @@ pub const Document = struct {
     }
 
     pub fn clone(self: Document) !Document {
-        var result: Document = .{ .allocator = self.allocator, .width = self.width, .height = self.height, .active = self.active };
+        var result: Document = .{ .allocator = self.allocator, .width = self.width, .height = self.height, .active = self.active, .next_layer_id = self.next_layer_id, .profile = self.profile };
         errdefer result.deinit();
+        if (self.icc) |bytes| result.icc = try self.allocator.dupe(u8, bytes);
         if (self.selection) |selection| result.selection = try selection.clone();
         try result.layers.ensureTotalCapacity(self.allocator, self.layers.items.len);
         for (self.layers.items) |layer| result.layers.appendAssumeCapacity(try layer.clone(self.allocator));
@@ -66,6 +78,13 @@ pub const Document = struct {
 
     pub fn editablePixels(self: *Document) !*Surface {
         const layer = &self.layers.items[self.active];
+        if (layer.group) return error.GroupHasNoPixels;
+        var ancestor = layer.parent;
+        while (ancestor) |id| {
+            const parent = self.layers.items[self.layerIndex(id) orelse return error.InvalidParent];
+            if (parent.locked) return error.LayerLocked;
+            ancestor = parent.parent;
+        }
         if (layer.locked) return error.LayerLocked;
         if (layer.text != null) return error.RasterizeTextFirst;
         return &layer.pixels;
@@ -94,6 +113,7 @@ pub const Document = struct {
         if (self.active == 0) return error.NoLayerBelow;
         const lower = &self.layers.items[self.active - 1];
         const upper = &self.layers.items[self.active];
+        if (lower.group or upper.group or lower.parent != upper.parent or lower.offset_x != upper.offset_x or lower.offset_y != upper.offset_y) return error.IncompatibleMerge;
         if (lower.locked or upper.locked) return error.LayerLocked;
         if (!lower.visible or !upper.visible or lower.mode != .normal or lower.opacity != 255) return error.IncompatibleMerge;
         var merged = try lower.pixels.clone();
@@ -129,22 +149,31 @@ pub const Document = struct {
         errdefer pixels.deinit();
         const owned_name = try self.allocator.dupe(u8, name);
         errdefer self.allocator.free(owned_name);
-        try self.layers.append(self.allocator, .{ .name = owned_name, .pixels = pixels });
+        if (self.next_layer_id == std.math.maxInt(u32)) return error.TooManyLayers;
+        try self.layers.append(self.allocator, .{ .name = owned_name, .pixels = pixels, .id = self.next_layer_id });
+        self.next_layer_id += 1;
         self.active = self.layers.items.len - 1;
     }
 
     pub fn duplicateLayer(self: *Document, index: usize) !void {
         if (index >= self.layers.items.len) return error.InvalidLayer;
         if (self.layers.items.len >= 256) return error.TooManyLayers;
+        if (self.layers.items[index].group) return error.CannotDuplicateGroup;
         var duplicate = try self.layers.items[index].clone(self.allocator);
         errdefer duplicate.deinit(self.allocator);
+        duplicate.id = self.next_layer_id;
         try self.layers.insert(self.allocator, index + 1, duplicate);
+        self.next_layer_id += 1;
         self.active = index + 1;
     }
 
     pub fn removeLayer(self: *Document, index: usize) !void {
         if (index >= self.layers.items.len) return error.InvalidLayer;
         if (self.layers.items.len == 1) return error.LastLayer;
+        const removed_id = self.layers.items[index].id;
+        for (self.layers.items) |*layer| if (layer.parent == removed_id) {
+            layer.parent = self.layers.items[index].parent;
+        };
         var removed = self.layers.orderedRemove(index);
         removed.deinit(self.allocator);
         if (self.active > index) self.active -= 1;
@@ -171,15 +200,76 @@ pub const Document = struct {
         self.layers.items[index].name = replacement;
     }
 
-    pub fn composite(self: Document) !Surface {
-        var result = try Surface.init(self.allocator, self.width, self.height);
-        errdefer result.deinit();
-        for (self.layers.items) |layer| {
-            if (!layer.visible or layer.opacity == 0) continue;
+    pub fn layerIndex(self: Document, id: u32) ?usize {
+        for (self.layers.items, 0..) |layer, index| if (layer.id == id) return index;
+        return null;
+    }
+
+    pub fn setParent(self: *Document, index: usize, parent: ?u32) !void {
+        if (index >= self.layers.items.len) return error.InvalidLayer;
+        var ancestor = parent;
+        var depth: usize = 0;
+        while (ancestor) |id| {
+            if (id == self.layers.items[index].id or depth >= 32) return error.InvalidParent;
+            const item = self.layers.items[self.layerIndex(id) orelse return error.InvalidParent];
+            if (!item.group) return error.InvalidParent;
+            ancestor = item.parent;
+            depth += 1;
+        }
+        self.layers.items[index].parent = parent;
+    }
+
+    pub fn offset(self: Document, index: usize) Offset {
+        var result: Offset = .{ .horizontal = self.layers.items[index].offset_x, .vertical = self.layers.items[index].offset_y };
+        var parent = self.layers.items[index].parent;
+        while (parent) |id| {
+            const layer = self.layers.items[self.layerIndex(id).?];
+            result.horizontal += layer.offset_x;
+            result.vertical += layer.offset_y;
+            parent = layer.parent;
+        }
+        return result;
+    }
+
+    pub fn assignIcc(self: *Document, bytes: []const u8) !void {
+        try @import("profile.zig").validate(bytes);
+        const owned = try self.allocator.dupe(u8, bytes);
+        if (self.icc) |old| self.allocator.free(old);
+        self.icc = owned;
+    }
+
+    pub fn convertProfile(self: *Document, destination: @import("profile.zig").Profile) !void {
+        if (self.icc != null) return error.CustomIccConversionUnsupported;
+        for (self.layers.items) |*layer| {
             for (0..self.height) |row| for (0..self.width) |column| {
                 const horizontal: i32 = @intCast(column);
                 const vertical: i32 = @intCast(row);
-                try result.set(horizontal, vertical, blend.composite(result.get(horizontal, vertical), layer.pixels.get(horizontal, vertical), layer.mode, layer.opacity));
+                try layer.pixels.set(horizontal, vertical, @import("profile.zig").convert(layer.pixels.get(horizontal, vertical), self.profile, destination));
+            };
+        }
+        self.profile = destination;
+    }
+
+    pub fn composite(self: Document) !Surface {
+        return self.compositeChildren(null, 0, 0, 0);
+    }
+
+    fn compositeChildren(self: Document, parent: ?u32, offset_x: i32, offset_y: i32, depth: usize) anyerror!Surface {
+        if (depth > 32) return error.InvalidParent;
+        var result = try Surface.init(self.allocator, self.width, self.height);
+        errdefer result.deinit();
+        for (self.layers.items) |layer| {
+            if (layer.parent != parent) continue;
+            if (!layer.visible or layer.opacity == 0) continue;
+            const horizontal_offset = offset_x + layer.offset_x;
+            const vertical_offset = offset_y + layer.offset_y;
+            var children: ?Surface = if (layer.group) try self.compositeChildren(layer.id, horizontal_offset, vertical_offset, depth + 1) else null;
+            defer if (children) |*pixels| pixels.deinit();
+            for (0..self.height) |row| for (0..self.width) |column| {
+                const horizontal: i32 = @intCast(column);
+                const vertical: i32 = @intCast(row);
+                const pixel = if (children) |pixels| pixels.get(horizontal, vertical) else layer.pixels.get(horizontal - horizontal_offset, vertical - vertical_offset);
+                try result.set(horizontal, vertical, blend.composite(result.get(horizontal, vertical), pixel, layer.mode, layer.opacity));
             };
         }
         return result;
@@ -212,4 +302,24 @@ test "layer ordering, visibility, opacity and flatten" {
     try doc.flatten();
     try std.testing.expect(doc.activePixels().get(1, 1).eql(.white));
     try std.testing.expectError(error.LastLayer, doc.removeLayer(0));
+}
+
+test "groups composite child offsets and inherit edit locks" {
+    var doc = try Document.init(std.testing.allocator, 8, 4);
+    defer doc.deinit();
+    try doc.addLayer("Group");
+    const group_id = doc.layers.items[doc.active].id;
+    doc.layers.items[doc.active].group = true;
+    doc.layers.items[doc.active].offset_x = 1;
+    try doc.addLayer("Child");
+    try doc.setParent(doc.active, group_id);
+    doc.layers.items[doc.active].offset_x = 2;
+    try doc.activePixels().set(0, 1, .{ .red = 255, .alpha = 255 });
+    doc.layers.items[1].locked = true;
+    try std.testing.expectError(error.LayerLocked, doc.editablePixels());
+    doc.layers.items[1].locked = false;
+    var output = try doc.composite();
+    defer output.deinit();
+    try std.testing.expectEqual(@as(u8, 255), output.get(3, 1).red);
+    try std.testing.expectEqual(@as(u8, 0), output.get(0, 1).alpha);
 }

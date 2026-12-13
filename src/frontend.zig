@@ -1,5 +1,5 @@
 const std = @import("std");
-const core = @import("root.zig");
+const core = @import("paintz");
 const Allocator = std.mem.Allocator;
 
 pub const Operation = enum {
@@ -15,6 +15,10 @@ pub const Operation = enum {
     flood,
     gradient,
     clone_stamp,
+    heal,
+    smudge,
+    add_group,
+    color_profile,
     select_rectangle,
     select_ellipse,
     select_lasso,
@@ -91,6 +95,17 @@ pub const Command = struct {
     scale_y: f64 = 1,
     angle: f64 = 0,
     history: ?usize = null,
+    history_id: ?usize = null,
+    grip: ?core.transform.Handle = null,
+    drag: ?core.tools.Point = null,
+    channel: core.effects.Channel = .rgb,
+    curve: []const core.effects.CurvePoint = &.{ .{ .input = 0, .output = 0 }, .{ .input = 255, .output = 255 } },
+    parent: ?u32 = null,
+    ungroup: bool = false,
+    offset_x: ?i32 = null,
+    offset_y: ?i32 = null,
+    profile: core.profile.Profile = .srgb,
+    convert: bool = false,
 };
 
 pub const Session = struct {
@@ -116,16 +131,16 @@ pub const Session = struct {
         const allocator = self.editor.document.allocator;
         var replacement = try core.formats.decode(allocator, bytes);
         errdefer replacement.deinit();
-        self.editor.deinit();
-        self.editor = .{ .document = replacement };
+        try self.editor.replaceDocument(replacement);
     }
 
-    pub fn apply(self: *Session, command: Command, rgba: []const u8) !void {
+    pub fn apply(self: *Session, incoming: Command, rgba: []const u8) !void {
+        var command = incoming;
         const allocator = self.editor.document.allocator;
         if (command.op == .new) {
-            const replacement = try core.Editor.init(allocator, command.width, command.height);
-            self.editor.deinit();
-            self.editor = replacement;
+            var replacement = try core.Document.init(allocator, command.width, command.height);
+            errdefer replacement.deinit();
+            try self.editor.replaceDocument(replacement);
             return;
         }
         if (command.op == .undo) {
@@ -137,6 +152,10 @@ pub const Session = struct {
             return;
         }
         if (command.op == .history_jump) {
+            if (command.history_id) |id| {
+                try self.editor.seek(id);
+                return;
+            }
             try self.editor.jump(command.history orelse return error.InvalidHistoryPosition);
             return;
         }
@@ -144,21 +163,55 @@ pub const Session = struct {
         if (command.op == .image and !command.as_layer) {
             var pixels = try surfaceFromRgba(allocator, command.width, command.height, rgba);
             errdefer pixels.deinit();
-            var replacement = try core.Editor.init(allocator, command.width, command.height);
-            replacement.document.activePixels().deinit();
-            replacement.document.layers.items[0].pixels = pixels;
-            self.editor.deinit();
-            self.editor = replacement;
+            var replacement = try core.Document.init(allocator, command.width, command.height);
+            replacement.activePixels().deinit();
+            replacement.layers.items[0].pixels = pixels;
+            errdefer replacement.layers.deinit(allocator);
+            errdefer allocator.free(replacement.layers.items[0].name);
+            try self.editor.replaceDocument(replacement);
             return;
         }
         var edit = try self.editor.begin(@tagName(command.op));
         defer edit.deinit();
         const document = &edit.document;
-        const mask: ?*const core.Selection = if (document.selection) |*selection| selection else null;
+        var local_selection: ?core.Selection = null;
+        defer if (local_selection) |*selection| selection.deinit();
+        var local_points: ?[]core.tools.Point = null;
+        defer if (local_points) |points| allocator.free(points);
+        const local_operation = switch (command.op) {
+            .stroke, .pencil, .erase, .line, .rectangle, .ellipse, .gradient, .flood, .clone_stamp, .heal, .smudge, .effect, .clear => true,
+            else => false,
+        };
+        if (local_operation) {
+            const offset = document.offset(document.active);
+            if (offset.horizontal != 0 or offset.vertical != 0) {
+                command.horizontal -= offset.horizontal;
+                command.vertical -= offset.vertical;
+                command.right -= offset.horizontal;
+                command.bottom -= offset.vertical;
+                if (command.op == .clone_stamp or command.op == .heal) {
+                    command.horizontal = incoming.horizontal;
+                    command.vertical = incoming.vertical;
+                }
+                local_points = try allocator.dupe(core.tools.Point, command.points);
+                for (local_points.?) |*point| {
+                    point.horizontal -= @floatFromInt(offset.horizontal);
+                    point.vertical -= @floatFromInt(offset.vertical);
+                }
+                command.points = local_points.?;
+                if (document.selection) |selection| {
+                    local_selection = try core.Selection.init(allocator, document.width, document.height);
+                    for (0..document.height) |row| for (0..document.width) |column| {
+                        try local_selection.?.mask.set(@intCast(column), @intCast(row), .{ .alpha = selection.coverage(@as(i32, @intCast(column)) + offset.horizontal, @as(i32, @intCast(row)) + offset.vertical) });
+                    };
+                }
+            }
+        }
+        const mask: ?*const core.Selection = if (local_selection) |*selection| selection else if (document.selection) |*selection| selection else null;
         if (!std.math.isFinite(command.pressure) or command.pressure < 0 or command.pressure > 1) return error.InvalidPressure;
         const brush: core.tools.Brush = .{
             .color = try core.Color.parse(command.color),
-            .diameter = command.diameter * @max(0.05, command.pressure),
+            .diameter = command.diameter * @max(0.001, command.pressure),
             .hardness = command.hardness,
             .opacity = command.opacity orelse 255,
             .erase = command.op == .erase or command.op == .clear or command.op == .cut,
@@ -176,6 +229,14 @@ pub const Session = struct {
                 var source = try document.activePixels().clone();
                 defer source.deinit();
                 try core.tools.cloneStamp(try document.editablePixels(), source, command.points, command.horizontal, command.vertical, brush);
+            },
+            .heal, .smudge => try core.tools.retouch(try document.editablePixels(), command.points, command.horizontal, command.vertical, brush, command.op == .heal),
+            .color_profile => {
+                if (rgba.len > 0) try document.assignIcc(rgba) else if (command.convert) try document.convertProfile(command.profile) else {
+                    if (document.icc) |old| allocator.free(old);
+                    document.icc = null;
+                    document.profile = command.profile;
+                }
             },
             .select_rectangle, .select_ellipse, .select_lasso, .select_wand, .select_all => {
                 var selection = try core.Selection.init(allocator, document.width, document.height);
@@ -208,6 +269,10 @@ pub const Session = struct {
                 } else return error.NoSelection;
             },
             .add_layer => try document.addLayer(command.name orelse "Layer"),
+            .add_group => {
+                try document.addLayer(command.name orelse "Group");
+                document.layers.items[document.active].group = true;
+            },
             .duplicate_layer => try document.duplicateLayer(command.index orelse document.active),
             .delete_layer => try document.removeLayer(command.index orelse document.active),
             .move_layer => try document.moveLayer(command.index orelse document.active, command.destination),
@@ -216,7 +281,16 @@ pub const Session = struct {
                 if (index >= document.layers.items.len) return error.InvalidLayer;
                 document.active = index;
                 if (command.name) |name| try document.renameLayer(index, name);
+                if (command.ungroup or command.parent != null) try document.setParent(index, if (command.ungroup) null else command.parent);
                 const layer = &document.layers.items[index];
+                if (command.offset_x) |offset| {
+                    if (@abs(@as(i64, offset)) > 1000000) return error.InvalidCoordinate;
+                    layer.offset_x = offset;
+                }
+                if (command.offset_y) |offset| {
+                    if (@abs(@as(i64, offset)) > 1000000) return error.InvalidCoordinate;
+                    layer.offset_y = offset;
+                }
                 if (command.opacity) |opacity| layer.opacity = opacity;
                 if (command.visible) |visible| layer.visible = visible;
                 if (command.locked) |locked| layer.locked = locked;
@@ -246,7 +320,7 @@ pub const Session = struct {
                 const replacement = if (command.stages.len > 0)
                     try core.effects.pipeline(pixels.*, command.stages, mask)
                 else
-                    try core.effects.apply(pixels.*, command.effect, .{ .amount = command.amount, .radius = command.radius, .seed = command.seed, .black = command.black, .white = command.white, .gamma = command.gamma }, mask);
+                    try core.effects.apply(pixels.*, command.effect, .{ .amount = command.amount, .radius = command.radius, .seed = command.seed, .black = command.black, .white = command.white, .gamma = command.gamma, .channel = command.channel, .curve = command.curve }, mask);
                 pixels.deinit();
                 pixels.* = replacement;
             },
@@ -274,7 +348,13 @@ pub const Session = struct {
                 try blit(document.activePixels(), clipboard, command.horizontal, command.vertical);
                 document.clearSelection();
             },
-            .move_pixels, .move_selection => try core.transform.selected(document, .{
+            .move_pixels, .move_selection => try core.transform.selected(document, if (command.grip) |grip| geometry: {
+                const selection_bounds = if (document.selection) |selection| selection.bounds() orelse return error.EmptySelection else return error.NoSelection;
+                const drag = command.drag orelse return error.InvalidTransform;
+                var affine = core.transform.dragAffine(selection_bounds, grip, drag.horizontal, drag.vertical);
+                affine.filter = command.filter;
+                break :geometry affine;
+            } else .{
                 .horizontal = @floatFromInt(command.horizontal),
                 .vertical = @floatFromInt(command.vertical),
                 .scale_x = command.scale_x,
@@ -296,7 +376,7 @@ pub const Session = struct {
             const horizontal = bounds.left + @as(i32, @intCast(column));
             const vertical = bounds.top + @as(i32, @intCast(row));
             var value = document.activePixels().get(horizontal, vertical);
-            if (document.selection) |selection| value.alpha = @import("color.zig").scale(value.alpha, selection.coverage(horizontal, vertical));
+            if (document.selection) |selection| value.alpha = core.color.scale(value.alpha, selection.coverage(horizontal, vertical));
             try clipboard.set(@intCast(column), @intCast(row), value);
         };
         if (self.clipboard) |*old| old.deinit();
@@ -304,22 +384,28 @@ pub const Session = struct {
     }
 
     pub fn state(self: Session, allocator: Allocator) ![]u8 {
-        const LayerState = struct { name: []const u8, visible: bool, locked: bool, opacity: u8, mode: core.blend.Mode, text: ?core.Text };
+        const LayerState = struct { name: []const u8, visible: bool, locked: bool, opacity: u8, mode: core.blend.Mode, text: ?core.Text, id: u32, parent: ?u32, group: bool, offset_x: i32, offset_y: i32 };
         const document = self.editor.document;
         const layers = try allocator.alloc(LayerState, document.layers.items.len);
         defer allocator.free(layers);
-        for (layers, document.layers.items) |*output, layer| output.* = .{ .name = layer.name, .visible = layer.visible, .locked = layer.locked, .opacity = layer.opacity, .mode = layer.mode, .text = layer.text };
+        for (layers, document.layers.items) |*output, layer| output.* = .{ .name = layer.name, .visible = layer.visible, .locked = layer.locked, .opacity = layer.opacity, .mode = layer.mode, .text = layer.text, .id = layer.id, .parent = layer.parent, .group = layer.group, .offset_x = layer.offset_x, .offset_y = layer.offset_y };
         var labels = try self.editor.labels();
-        defer labels.deinit(allocator);
+        defer labels.deinit(document.allocator);
+        const branches = try self.editor.branches(allocator);
+        defer allocator.free(branches);
         return std.json.Stringify.valueAlloc(allocator, .{
             .width = document.width,
             .height = document.height,
+            .profile = document.profile,
+            .icc_bytes = if (document.icc) |bytes| bytes.len else @as(usize, 0),
             .active = document.active,
             .layers = layers,
             .history = labels.items,
-            .history_position = self.editor.undo_stack.items.len,
-            .undo = self.editor.undo_stack.items.len,
-            .redo = self.editor.redo_stack.items.len,
+            .history_nodes = branches,
+            .history_id = self.editor.nodes.items[self.editor.current].id,
+            .history_position = self.editor.position(),
+            .undo = self.editor.undoCount(),
+            .redo = self.editor.redoCount(),
             .selection = document.selection != null,
             .bounds = if (document.selection) |selection| selection.bounds() else null,
         }, .{});
@@ -341,7 +427,7 @@ pub const Session = struct {
 };
 
 pub fn surfaceFromRgba(allocator: Allocator, width: u32, height: u32, bytes: []const u8) !core.Surface {
-    try @import("surface.zig").validateDimensions(width, height);
+    try core.surface.validateDimensions(width, height);
     if (bytes.len != @as(usize, width) * height * 4) return error.InvalidRgbaLength;
     var result = try core.Surface.init(allocator, width, height);
     errdefer result.deinit();
@@ -382,10 +468,10 @@ fn movePixels(document: *core.Document, horizontal: i32, vertical: i32) !void {
         const original = source.get(@intCast(column), @intCast(row));
         const coverage = if (document.selection) |selection| selection.coverage(@intCast(column), @intCast(row)) else 255;
         var retained = original;
-        retained.alpha = @import("color.zig").scale(original.alpha, 255 - @as(u32, coverage));
+        retained.alpha = core.color.scale(original.alpha, 255 - @as(u32, coverage));
         try pixels.set(@intCast(column), @intCast(row), retained);
         var selected = original;
-        selected.alpha = @import("color.zig").scale(original.alpha, coverage);
+        selected.alpha = core.color.scale(original.alpha, coverage);
         try moved.set(@intCast(column), @intCast(row), selected);
         const destination_horizontal = @as(i64, @intCast(column)) + horizontal;
         const destination_vertical = @as(i64, @intCast(row)) + vertical;
@@ -432,7 +518,7 @@ test "editable text, selection and lock survive project round trip" {
     try std.testing.expectEqualStrings("A", session.editor.document.layers.items[0].text.?.content);
     try std.testing.expect(session.editor.document.layers.items[0].locked);
     try std.testing.expectEqual(255, session.editor.document.selection.?.coverage(15, 15));
-    try std.testing.expectEqual(0, session.editor.undo_stack.items.len);
+    try std.testing.expectEqual(0, session.editor.undoCount());
     try std.testing.expectError(error.InvalidProject, session.open("PZDOCinvalid"));
     try std.testing.expect(session.editor.document.layers.items[0].locked);
 }
@@ -475,12 +561,39 @@ test "move pixels scales a selection and history can jump" {
     try session.apply(.{ .op = .move_pixels, .scale_x = 2, .scale_y = 2, .filter = .nearest }, &.{});
     try std.testing.expectEqual(255, session.editor.document.activePixels().get(2, 2).alpha);
     try std.testing.expect(session.editor.document.selection.?.bounds().?.right >= 4);
-    const undo = session.editor.undo_stack.items.len;
+    const undo = session.editor.undoCount();
     try std.testing.expect(undo >= 2);
     try session.apply(.{ .op = .history_jump, .history = 1 }, &.{});
-    try std.testing.expectEqual(1, session.editor.undo_stack.items.len);
+    try std.testing.expectEqual(1, session.editor.undoCount());
     const json = try session.state(std.testing.allocator);
     defer std.testing.allocator.free(json);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"history_position\":1") != null);
     try std.testing.expectError(error.InvalidHistoryPosition, session.apply(.{ .op = .history_jump, .history = 99 }, &.{}));
+}
+
+test "branching history keeps abandoned states reachable by id" {
+    var session = try Session.init(std.testing.allocator, 8, 8);
+    defer session.deinit();
+    try session.apply(.{ .op = .select_all }, &.{});
+    try session.apply(.{ .op = .rectangle, .right = 4, .bottom = 4, .filled = true, .color = "#ff0000" }, &.{});
+    const abandoned = session.editor.nodes.items[session.editor.current].id;
+    try session.apply(.{ .op = .undo }, &.{});
+    try session.apply(.{ .op = .rectangle, .right = 2, .bottom = 2, .filled = true, .color = "#00ff00" }, &.{});
+    try std.testing.expectEqual(2, session.editor.nodes.items[1].children.items.len);
+    try session.apply(.{ .op = .history_jump, .history_id = abandoned }, &.{});
+    try std.testing.expectEqual(255, session.editor.document.activePixels().get(3, 3).red);
+    try std.testing.expectEqual(0, session.editor.document.activePixels().get(1, 1).green);
+}
+
+test "mask grips keep locked pixels fixed while pixel grips reject locks" {
+    var session = try Session.init(std.testing.allocator, 16, 16);
+    defer session.deinit();
+    try session.apply(.{ .op = .rectangle, .right = 4, .bottom = 4, .filled = true, .color = "#ff0000" }, &.{});
+    try session.apply(.{ .op = .select_rectangle, .right = 4, .bottom = 4 }, &.{});
+    try session.apply(.{ .op = .layer, .locked = true }, &.{});
+    const grip: core.transform.Handle = .{ .edge = .{ .side = .right, .position = 2 } };
+    try session.apply(.{ .op = .move_selection, .grip = grip, .drag = .{ .horizontal = 8, .vertical = 2 }, .filter = .nearest }, &.{});
+    try std.testing.expectEqual(8, session.editor.document.selection.?.bounds().?.right);
+    try std.testing.expectEqual(0, session.editor.document.activePixels().get(6, 2).alpha);
+    try std.testing.expectError(error.LayerLocked, session.apply(.{ .op = .move_pixels, .horizontal = 2 }, &.{}));
 }

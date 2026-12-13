@@ -32,6 +32,17 @@ an optional selection mask. The active index can be moved, and `composite`
 folds the visible layers bottom to top through `blend.composite`. Layer count
 is capped at 256.
 
+Layers may also form groups: a layer with `group = true` carries no pixels of
+its own and composites its children recursively (`compositeChildren`), which
+may themselves be groups up to a depth of 32. Every layer has a stable `id` and
+an optional `parent` group id; `editablePixels` rejects a group or an ancestor
+that is locked, and `mergeDown` refuses layers with different parents or
+offsets. Layers also carry signed `offset_x`/`offset_y`, accumulated through
+the group chain by `offset`, so a child is drawn shifted relative to its
+group's origin. `PZDOC004` persists the ids, parents, group flag, offsets, the
+document colour profile and an optional ICC byte blob; older project versions
+still decode.
+
 ## Selection
 
 `Selection` (`src/selection.zig`) wraps an 8-bit coverage mask. Rectangles,
@@ -68,17 +79,24 @@ shared by blending, brushes and erasing.
 
 ## Transactional history
 
-`Editor` (`src/history.zig`) owns the live document and two stacks of
-snapshots. `begin(label)` clones the document into a working copy; the caller
-edits that copy. `commit` pushes the previous document onto the undo stack,
-installs the working copy and clears the redo stack (a new edit is a new
-branch). `jump(position)` moves through the retained states in either
-direction without creating a new edit; position zero is the oldest retained
-state and `undo_stack.len` is current. `labels()` returns the matching
-oldest-to-newest labels for history panels. Dropping an uncommitted `Edit`
-deinitializes the working copy, which is the rollback path. Because snapshots
-share tiles, keeping 64 mementos is usually far cheaper than 64 full copies.
-The history limit is enforced by dropping the oldest entry.
+`Editor` (`src/history.zig`) keeps a branching tree of committed states, not a
+pair of linear stacks. Each `Node` holds a document snapshot, a label, its
+`parent`, its `children`, a stable `id` and the tile `patches` that produced it.
+`begin(label)` clones the document into a working copy; the caller edits that
+copy. `commit` appends the edited document as a new child of the current node
+instead of discarding existing redo branches, then prunes the oldest leaf
+branches once the node count exceeds the limit (the current node and its
+ancestors are never pruned).
+
+Because a `Surface` patch records only the changed 32x32 tiles (refcounted),
+each node stores just the touched tiles rather than a full pixel copy;
+`applyPatches` replays them when a state is materialised. `undo`/`redo` walk
+parent/child; `seek(id)` jumps to any node by its stable id (used by the
+`history-id` CLI command and the clickable history panel); `jump(position)`
+moves along the current path. `labels()` returns the current path
+oldest-to-newest, and `branches()` reports every node with its parent, label
+and tile count. Dropping an uncommitted `Edit` deinitializes the working copy,
+which is the rollback path.
 
 ## Tools
 
@@ -86,7 +104,9 @@ The history limit is enforced by dropping the oldest entry.
 
 - `stroke` walks a polyline and computes the distance from each pixel centre
   to the nearest segment, so overlapping segments do not accumulate opacity;
-  coverage is feathered by brush hardness.
+  coverage is feathered by brush hardness. Each point carries its own
+  `pressure`, interpolated along the segment, so a pen stroke changes width
+  per sample rather than averaging one value over the stroke.
 - `shape` renders rectangle/ellipse outlines or fills with anti-aliased edges.
 - `floodFill` is a 4-connected BFS with optional colour tolerance and a
   rectangular selection clip.
@@ -94,6 +114,9 @@ The history limit is enforced by dropping the oldest entry.
   bleed dark fringes.
 - `cloneStamp` copies from a snapshot of the surface so overlapping source and
   destination regions do not smear.
+- `retouch` implements both the healing brush (`healing = true`, sampling an
+  offset source and matching local colour) and the smudge tool (dragging
+  colour along the stroke); both act only inside the painted coverage mask.
 
 Every tool takes an optional selection mask and respects layer bounds.
 
@@ -108,6 +131,22 @@ points to the full range and then applies gamma. `histogram` accumulates
 alpha-weighted RGB and luminance bins (multiplied by selection coverage) for
 the UI, and is exposed through the read-only `pz_histogram` Wasm entry point.
 
+`curves` is also available: `curveTable` validates 2–32 monotonic control
+points that span input 0 to 255 and interpolates them piecewise-linearly into a
+256-entry lookup, and the `channel` option (`rgb`, `red`, `green`, `blue`)
+restricts the curve to one channel. The browser histogram panel can show any
+single channel or luminance, not just the combined view.
+
+## Colour management
+
+`src/profile.zig` validates an ICC profile structurally (declared size,
+`acsp` signature, RGB/XYZ data space, tag table bounds) and converts between
+sRGB and Display P3 with a linear-light matrix and the sRGB transfer curve,
+preserving alpha. `Document.assignIcc` stores a validated profile blob and
+`convertProfile` remaps every layer between the two built-in profiles; a
+custom ICC blob cannot be converted yet and returns
+`CustomIccConversionUnsupported`.
+
 ## Transforms
 
 `src/transform.zig` applies an operation to a surface or every layer of a
@@ -121,12 +160,13 @@ failed allocation leaves the original untouched.
 ## Codecs
 
 `src/codec.zig` contains a hand-written PNG encoder (RGBA8, single IDAT,
-zlib-wrapped stored deflate blocks) and decoder (all five filters, 8/16-bit
+zlib-wrapped deflate via `std.compress.flate`) and decoder (all five filters, 8/16-bit
 grayscale, gray+alpha, RGB, RGBA, palette at 1/2/4/8 bits, `tRNS` transparency,
 strict CRC, trailing-data and truncation checks), plus BMP (24/32-bit,
 `BI_BITFIELDS` alpha masks), TGA (true-colour, RLE, both origins) and PPM P6
-codecs. `src/project.zig` defines the native `PZDOC001`-`PZDOC003` formats with
-a CRC32 trailer and length validation on decode.
+codecs. `src/project.zig` defines the native `PZDOC001`-`PZDOC004` formats with
+a CRC32 trailer and length validation on decode; `PZDOC004` adds layer ids,
+group parents, offsets, the colour profile and an optional ICC blob.
 
 `src/openraster.zig` adds OpenRaster (`.ora`) layered interchange.
 `src/ora_zip.zig` is a strict ZIP reader (stored/deflate, data descriptors,
@@ -136,7 +176,10 @@ subset needed for `stack.xml` without accepting DTDs. Export reverses the
 layer list (OpenRaster stacks are top-first) and writes `mimetype` first,
 per-layer PNGs, a merged image and a thumbnail. Import maps signed layer
 offsets onto the canvas with clipping, accepts only flat stacks, and builds a
-new document before replacing anything, so corrupt input is atomic.
+new document before replacing anything, so corrupt input is atomic. Export
+rejects groups, non-zero offsets and non-sRGB profiles with
+`UnsupportedOraStructure`/`UnsupportedOraProfile` rather than flattening them
+silently.
 `src/formats.zig` sniffs `PZDOC`, `PK` and image signatures so the CLI, the
 JSON front end and the browser share one dispatch.
 
@@ -149,8 +192,15 @@ JSON front end and the browser share one dispatch.
   (editor plus clipboard), which keeps the browser and tests on the same code
   paths as the CLI.
 - `src/web.zig` exports a small C ABI (`pz_alloc`, `pz_apply`, `pz_open`,
-  `pz_preview`, `pz_state`, `pz_render`, `pz_mask`, `pz_histogram`, `pz_encode`, ...) built for
-  `wasm32-freestanding`; `web/app.js` drives it from a Canvas UI.
+  `pz_open_preview_snapshot`, `pz_preview`, `pz_state`, `pz_render`, `pz_mask`,
+  `pz_histogram`, `pz_encode`, ...) built for `wasm32-freestanding`;
+  `web/app.js` drives it from a Canvas UI. Live previews (strokes, effect
+  dialogs) run in `web/preview-worker.js`, a Web Worker with its own Wasm
+  instance: the main thread encodes the current project, transfers it to the
+  worker, which reopens it with `pz_open_preview_snapshot` and applies the
+  preview command there. A newer preview or a cancel simply terminates the
+  worker, so a stale preview can never commit to history and a slow one never
+  blocks the UI.
 
 ## Error handling and testing
 
@@ -161,3 +211,5 @@ tool geometry, selections, text, effects, transforms, codec round trips,
 corrupt project data, and `checkAllAllocationFailures` for the history and
 project codecs. `tests/wasm.mjs` checks the WebAssembly ABI and
 `tests/browser.mjs` drives the UI end to end with Playwright.
+`tests/benchmark.mjs` measures composite and project-encode latency (median and
+p95) on a 512x512 document as a lightweight regression baseline.

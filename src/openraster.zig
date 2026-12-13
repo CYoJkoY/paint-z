@@ -36,6 +36,8 @@ pub fn isPath(path: []const u8) bool {
 }
 
 pub fn encode(allocator: Allocator, document: Document) ![]u8 {
+    for (document.layers.items) |layer| if (layer.group or layer.parent != null or layer.offset_x != 0 or layer.offset_y != 0) return error.UnsupportedOraStructure;
+    if (document.profile != .srgb or document.icc != null) return error.UnsupportedOraProfile;
     return encodeInternal(allocator, document) catch |err| switch (err) {
         error.WriteFailed => error.OutOfMemory,
         else => err,

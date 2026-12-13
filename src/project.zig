@@ -5,14 +5,15 @@ const Mode = @import("blend.zig").Mode;
 const Allocator = std.mem.Allocator;
 const magic_v1 = "PZDOC001";
 const magic_v2 = "PZDOC002";
-const magic = "PZDOC003";
+const magic_v3 = "PZDOC003";
+const magic = "PZDOC004";
 pub const max_file_size = 256 * 1024 * 1024;
 
 pub fn encode(allocator: Allocator, document: Document) ![]u8 {
     const pixels: u64 = @as(u64, document.width) * document.height * 4;
-    var total: u64 = 28;
+    var total: u64 = 37 + if (document.icc) |bytes| @as(u64, @intCast(bytes.len)) else 0;
     for (document.layers.items) |layer| {
-        total += pixels + layer.name.len + 6;
+        total += pixels + layer.name.len + 23;
         if (layer.text) |text| total += 18 + text.content.len;
     }
     if (document.selection != null) total += pixels / 4;
@@ -33,7 +34,21 @@ pub fn encode(allocator: Allocator, document: Document) ![]u8 {
     bytes[cursor] = @intFromBool(document.selection != null);
     @memset(bytes[cursor + 1 ..][0..3], 0);
     cursor += 4;
+    bytes[cursor] = @backingInt(document.profile);
+    std.mem.writeInt(u32, bytes[cursor + 1 ..][0..4], document.next_layer_id, .little);
+    std.mem.writeInt(u32, bytes[cursor + 5 ..][0..4], if (document.icc) |profile| @intCast(profile.len) else 0, .little);
+    cursor += 9;
+    if (document.icc) |profile| {
+        @memcpy(bytes[cursor..][0..profile.len], profile);
+        cursor += profile.len;
+    }
     for (document.layers.items) |layer| {
+        std.mem.writeInt(u32, bytes[cursor..][0..4], layer.id, .little);
+        std.mem.writeInt(u32, bytes[cursor + 4 ..][0..4], layer.parent orelse 0, .little);
+        bytes[cursor + 8] = @intFromBool(layer.group);
+        std.mem.writeInt(i32, bytes[cursor + 9 ..][0..4], layer.offset_x, .little);
+        std.mem.writeInt(i32, bytes[cursor + 13 ..][0..4], layer.offset_y, .little);
+        cursor += 17;
         std.mem.writeInt(u16, bytes[cursor..][0..2], @intCast(layer.name.len), .little);
         cursor += 2;
         bytes[cursor] = @intFromBool(layer.visible);
@@ -86,9 +101,10 @@ const Cursor = struct {
 
 pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
     if (bytes.len > max_file_size) return error.ProjectTooLarge;
-    if (bytes.len < 24 or (!std.mem.startsWith(u8, bytes, magic) and !std.mem.startsWith(u8, bytes, magic_v2) and !std.mem.startsWith(u8, bytes, magic_v1))) return error.InvalidProject;
+    if (bytes.len < 24 or (!std.mem.startsWith(u8, bytes, magic) and !std.mem.startsWith(u8, bytes, magic_v3) and !std.mem.startsWith(u8, bytes, magic_v2) and !std.mem.startsWith(u8, bytes, magic_v1))) return error.InvalidProject;
     if (std.hash.Crc32.hash(bytes[0 .. bytes.len - 4]) != std.mem.readInt(u32, bytes[bytes.len - 4 ..][0..4], .little)) return error.ProjectChecksumMismatch;
-    const version_three = std.mem.startsWith(u8, bytes, magic);
+    const version_four = std.mem.startsWith(u8, bytes, magic);
+    const version_three = version_four or std.mem.startsWith(u8, bytes, magic_v3);
     const version_two = version_three or std.mem.startsWith(u8, bytes, magic_v2);
     var cursor: Cursor = .{ .bytes = bytes[0 .. bytes.len - 4], .offset = magic.len };
     const width = try cursor.integer(u32);
@@ -106,13 +122,34 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
     if (@as(u64, width) * height * 4 * layer_count > bytes.len) return error.TruncatedProject;
     var document = try Document.init(allocator, width, height);
     errdefer document.deinit();
+    var next_id: u32 = 0;
+    if (version_four) {
+        const profile = try cursor.integer(u8);
+        if (profile > 1) return error.InvalidProject;
+        document.profile = @fromBackingInt(@intCast(profile));
+        next_id = try cursor.integer(u32);
+        const length = try cursor.integer(u32);
+        if (length > 0) try document.assignIcc(try cursor.take(length));
+    }
     for (0..layer_count) |index| {
+        const id = if (version_four) try cursor.integer(u32) else @as(u32, @intCast(index + 1));
+        const parent_id = if (version_four) try cursor.integer(u32) else 0;
+        const group = if (version_four) try cursor.integer(u8) else 0;
+        const offset_x = if (version_four) try cursor.integer(i32) else 0;
+        const offset_y = if (version_four) try cursor.integer(i32) else 0;
+        if (id == 0 or group > 1 or @abs(@as(i64, offset_x)) > 1000000 or @abs(@as(i64, offset_y)) > 1000000) return error.InvalidProject;
         const name_length = try cursor.integer(u16);
         const metadata = try cursor.take(4);
         if (metadata[0] > 1 or metadata[2] >= std.enums.values(Mode).len or metadata[3] > (if (version_three) @as(u8, 3) else 0)) return error.InvalidProject;
         const name = try cursor.take(name_length);
         if (index == 0) try document.renameLayer(0, name) else try document.addLayer(name);
         const layer = &document.layers.items[index];
+        for (document.layers.items[0..index]) |previous| if (previous.id == id) return error.InvalidProject;
+        layer.id = id;
+        layer.parent = if (parent_id == 0) null else parent_id;
+        layer.group = group == 1;
+        layer.offset_x = offset_x;
+        layer.offset_y = offset_y;
         layer.visible = metadata[0] != 0;
         layer.opacity = metadata[1];
         layer.mode = @fromBackingInt(@intCast(metadata[2]));
@@ -143,6 +180,13 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
     }
     if (cursor.offset != cursor.bytes.len) return error.InvalidProject;
     document.active = active;
+    if (version_four) {
+        for (document.layers.items, 0..) |layer, index| {
+            if (layer.id >= next_id) return error.InvalidProject;
+            try document.setParent(index, layer.parent);
+        }
+        document.next_layer_id = next_id;
+    }
     return document;
 }
 
@@ -175,4 +219,24 @@ test "project rejects corrupt and truncated data" {
     defer std.testing.allocator.free(bytes);
     bytes[8] ^= 1;
     try std.testing.expectError(error.ProjectChecksumMismatch, decode(std.testing.allocator, bytes));
+}
+
+test "project v4 preserves group ancestry offsets and color profile" {
+    var document = try Document.init(std.testing.allocator, 3, 2);
+    defer document.deinit();
+    try document.addLayer("Group");
+    const group_id = document.layers.items[document.active].id;
+    document.layers.items[document.active].group = true;
+    try document.addLayer("Offset child");
+    try document.setParent(document.active, group_id);
+    document.layers.items[document.active].offset_x = -3;
+    document.profile = .display_p3;
+    const bytes = try encode(std.testing.allocator, document);
+    defer std.testing.allocator.free(bytes);
+    var decoded = try decode(std.testing.allocator, bytes);
+    defer decoded.deinit();
+    try std.testing.expectEqual(@as(?u32, group_id), decoded.layers.items[2].parent);
+    try std.testing.expect(decoded.layers.items[1].group);
+    try std.testing.expectEqual(@as(i32, -3), decoded.layers.items[2].offset_x);
+    try std.testing.expectEqual(@import("profile.zig").Profile.display_p3, decoded.profile);
 }

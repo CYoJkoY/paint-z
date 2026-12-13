@@ -1,6 +1,6 @@
 const std = @import("std");
-const frontend = @import("frontend.zig");
-const core = @import("root.zig");
+const frontend = @import("frontend");
+const core = @import("paintz");
 const allocator = std.heap.wasm_allocator;
 var session: ?frontend.Session = null;
 var output: ?[]u8 = null;
@@ -47,10 +47,21 @@ export fn pz_open(pointer: usize, length: usize) u32 {
     return 1;
 }
 
+export fn pz_open_preview_snapshot(pointer: usize, length: usize) u32 {
+    const active = current() catch |err| return failure(err);
+    active.open(input(pointer, length)) catch |err| return failure(err);
+    return 1;
+}
+
 export fn pz_preview(pointer: usize, length: usize, rgba_pointer: usize, rgba_length: usize) u32 {
     const active = current() catch |err| return failure(err);
-    var preview: frontend.Session = .{ .editor = .{ .document = active.editor.document.clone() catch |err| return failure(err) } };
+    var preview = frontend.Session.init(allocator, 1, 1) catch |err| return failure(err);
     defer preview.deinit();
+    var snapshot = active.editor.document.clone() catch |err| return failure(err);
+    preview.editor.replaceDocument(snapshot) catch |err| {
+        snapshot.deinit();
+        return failure(err);
+    };
     preview.applyJson(input(pointer, length), input(rgba_pointer, rgba_length)) catch |err| return failure(err);
     replaceOutput(preview.render(allocator) catch |err| return failure(err));
     return 1;

@@ -30,6 +30,74 @@ pub const Operation = union(enum) {
     rotate_clockwise,
 };
 
+pub const Handle = union(enum) {
+    corner: struct { horizontal: f64, vertical: f64, anchor_horizontal: f64, anchor_vertical: f64 },
+    edge: struct { side: enum { left, right, top, bottom }, position: f64 },
+    rotation: @import("tools.zig").Point,
+};
+
+pub fn hitHandle(bounds: Rect, horizontal: f64, vertical: f64, reach: f64) ?Handle {
+    if (reach <= 0 or !std.math.isFinite(horizontal) or !std.math.isFinite(vertical)) return null;
+    const left: f64 = @floatFromInt(bounds.left);
+    const top: f64 = @floatFromInt(bounds.top);
+    const right: f64 = @floatFromInt(bounds.right);
+    const bottom: f64 = @floatFromInt(bounds.bottom);
+    const near = struct {
+        fn at(value: f64, target: f64, reach_value: f64) bool {
+            return @abs(value - target) <= reach_value;
+        }
+    }.at;
+    const corners = [_][4]f64{ .{ left, top, right, bottom }, .{ right, top, left, bottom }, .{ left, bottom, right, top }, .{ right, bottom, left, top } };
+    for (corners) |corner| {
+        if (near(horizontal, corner[0], reach) and near(vertical, corner[1], reach)) return .{ .corner = .{ .horizontal = corner[0], .vertical = corner[1], .anchor_horizontal = corner[2], .anchor_vertical = corner[3] } };
+    }
+    const inside_horizontal = horizontal >= left - reach and horizontal <= right + reach;
+    const inside_vertical = vertical >= top - reach and vertical <= bottom + reach;
+    if (inside_horizontal and near(vertical, top, reach)) return .{ .edge = .{ .side = .top, .position = horizontal } };
+    if (inside_horizontal and near(vertical, bottom, reach)) return .{ .edge = .{ .side = .bottom, .position = horizontal } };
+    if (inside_vertical and near(horizontal, left, reach)) return .{ .edge = .{ .side = .left, .position = vertical } };
+    if (inside_vertical and near(horizontal, right, reach)) return .{ .edge = .{ .side = .right, .position = vertical } };
+    return null;
+}
+
+pub fn dragAffine(bounds: Rect, handle: Handle, horizontal: f64, vertical: f64) Affine {
+    var result: Affine = .{};
+    const width: f64 = @floatFromInt(@as(i64, bounds.right) - bounds.left);
+    const height: f64 = @floatFromInt(@as(i64, bounds.bottom) - bounds.top);
+    switch (handle) {
+        .rotation => |start| {
+            const center_x = @as(f64, @floatFromInt(bounds.left)) + width / 2;
+            const center_y = @as(f64, @floatFromInt(bounds.top)) + height / 2;
+            result.angle = (std.math.atan2(vertical - center_y, horizontal - center_x) - std.math.atan2(start.vertical - center_y, start.horizontal - center_x)) * 180 / std.math.pi;
+        },
+        .corner => |corner| {
+            const span_x = corner.horizontal - corner.anchor_horizontal;
+            const span_y = corner.vertical - corner.anchor_vertical;
+            result.scale_x = std.math.clamp(if (@abs(span_x) < 0.001) 1 else (horizontal - corner.anchor_horizontal) / span_x, 0.01, 1000);
+            result.scale_y = std.math.clamp(if (@abs(span_y) < 0.001) 1 else (vertical - corner.anchor_vertical) / span_y, 0.01, 1000);
+            const center_horizontal = corner.anchor_horizontal + span_x / 2;
+            const center_vertical = corner.anchor_vertical + span_y / 2;
+            result.horizontal = (corner.anchor_horizontal - center_horizontal) * (1 - result.scale_x);
+            result.vertical = (corner.anchor_vertical - center_vertical) * (1 - result.scale_y);
+        },
+        .edge => |edge| {
+            switch (edge.side) {
+                .left, .right => {
+                    const anchor = if (edge.side == .left) @as(f64, @floatFromInt(bounds.right)) else @as(f64, @floatFromInt(bounds.left));
+                    result.scale_x = std.math.clamp(if (width < 0.001) 1 else @abs(horizontal - anchor) / width, 0.01, 1000);
+                    result.horizontal = (anchor - (anchor + if (edge.side == .left) -width / 2 else width / 2)) * (1 - result.scale_x);
+                },
+                .top, .bottom => {
+                    const anchor = if (edge.side == .top) @as(f64, @floatFromInt(bounds.bottom)) else @as(f64, @floatFromInt(bounds.top));
+                    result.scale_y = std.math.clamp(if (height < 0.001) 1 else @abs(vertical - anchor) / height, 0.01, 1000);
+                    result.vertical = (anchor - (anchor + if (edge.side == .top) -height / 2 else height / 2)) * (1 - result.scale_y);
+                },
+            }
+        },
+    }
+    return result;
+}
+
 fn cubic(distance: f64) f64 {
     const absolute = @abs(distance);
     if (absolute <= 1) return (1.5 * absolute - 2.5) * absolute * absolute + 1;
@@ -260,4 +328,19 @@ test "affine rejects empty selections and leaves locked layers untouched" {
     defer selection.deinit();
     try canvas.setSelection(selection);
     try std.testing.expectError(error.EmptySelection, selected(&canvas, .{ .horizontal = 1 }, false));
+}
+
+test "corner edge and rotation grips share affine geometry" {
+    const bounds: Rect = .{ .left = 2, .top = 2, .right = 6, .bottom = 6 };
+    const corner = hitHandle(bounds, 6, 6, 0.5).?;
+    const scaled = dragAffine(bounds, corner, 10, 10);
+    try std.testing.expectEqual(2, scaled.scale_x);
+    try std.testing.expectEqual(2, scaled.scale_y);
+    try std.testing.expectEqual(2, scaled.horizontal);
+    const edge = hitHandle(bounds, 4, 2, 0.5).?;
+    const stretched = dragAffine(bounds, edge, 4, -2);
+    try std.testing.expectEqual(1, stretched.scale_x);
+    try std.testing.expectEqual(2, stretched.scale_y);
+    const rotated = dragAffine(bounds, .{ .rotation = .{ .horizontal = 4, .vertical = 0 } }, 8, 4);
+    try std.testing.expectApproxEqAbs(90, rotated.angle, 0.0001);
 }

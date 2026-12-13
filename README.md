@@ -93,12 +93,14 @@ listed by `paint-z effects`.
 Paint.NET-flavoured dark UI (`index.html`, `style.css`, `app.js`) and a small
 static server. The UI exposes brush, pencil, eraser, colour picker, bucket,
 gradient, line, rectangle, ellipse, rectangular/elliptical/lasso/magic-wand
-selection, text, clone stamp, move-pixels and hand tools; layer visibility,
-name, blend mode, opacity and lock; ruler, pixel grid, zoom and pan; and
-dialogs for new/resize, text, effects (with live preview and levels
-black/white/gamma fields), an RGB/luminance histogram of the composite, export and
-shortcuts. It accepts drag-and-drop files (including `.ora`) and averages pen
-pressure over a stroke.
+selection, text, clone stamp, healing brush, smudge, move-pixels,
+move-selection and hand tools; layer visibility, name, blend mode, opacity,
+lock and grouping (nest/unnest into groups); ruler, pixel grid, zoom and pan;
+and dialogs for new/resize, text, effects (with a cancellable background
+preview, levels black/white/gamma fields and curves control points), a
+per-channel or luminance histogram of the composite, colour-profile
+assignment/conversion, export and shortcuts. It accepts drag-and-drop files
+(including `.ora`) and applies pen pressure per sample along a stroke.
 
 ## Architecture
 
@@ -108,8 +110,9 @@ See `docs/ARCHITECTURE.md`. In short:
   cheap snapshot and a write copies only the touched tile.
 - `src/document.zig` - layers (name, pixels, visibility, opacity, blend mode)
   and compositing, plus selection state and editable text layers.
-- `src/history.zig` - transactional editing: `begin` clones, `commit` pushes a
-  memento, dropping the edit rolls back; a new commit clears redo.
+- `src/history.zig` - transactional editing on a branching history tree:
+  `begin` clones, `commit` appends a child node (existing redo branches are
+  kept), dropping the edit rolls back; each node stores only its changed tiles.
 - `src/blend.zig` / `src/color.zig` - 20 separable blend modes and
   Paint.NET-style 8-bit alpha compositing.
 - `src/tools.zig` - brush strokes, shapes, flood fill, gradients, clone stamp.
@@ -120,7 +123,8 @@ See `docs/ARCHITECTURE.md`. In short:
   chained, plus an alpha-weighted RGB/luminance histogram.
 - `src/transform.zig` - resize (nearest/bilinear/bicubic), crop, flip, rotate, affine selection transforms.
 - `src/codec.zig` - hand-written PNG encoder/decoder and BMP/TGA/PPM codecs.
-- `src/project.zig` - `PZDOC001`-`PZDOC003` project format with CRC32 integrity check.
+- `src/project.zig` - `PZDOC001`-`PZDOC004` project format with CRC32 integrity check.
+- `src/profile.zig` - ICC profile validation and sRGB/Display P3 conversion.
 - `src/openraster.zig` - OpenRaster `.ora` layer import/export on a strict ZIP
   reader (`src/ora_zip.zig`) and a small XML parser (`src/ora_xml.zig`).
 - `src/formats.zig` - sniffs and dispatches project, OpenRaster and image files.
@@ -133,6 +137,8 @@ See `docs/ARCHITECTURE.md`. In short:
 visibility/opacity/blend byte, UTF-8 name and straight RGBA8 pixels, followed
 by a little-endian CRC32 of everything before it. `PZDOC002` adds the
 selection mask; `PZDOC003` adds layer lock flags and editable text records.
+`PZDOC004` adds stable layer ids, group parents, layer offsets, the document
+colour profile and an optional ICC profile blob. Older versions still decode.
 Files are capped at 256 MiB and documents at 256 layers / 64 million pixels.
 
 ## OpenRaster
@@ -170,6 +176,7 @@ Playwright-compatible browser):
 zig build web
 node tests/wasm.mjs      # WebAssembly ABI and codecs, no browser needed
 node tests/browser.mjs   # full UI flow via Playwright
+node tests/benchmark.mjs # composite / project-encode timings (after zig build web)
 python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
                          # independent Python ZIP/XML/PNG interoperability check
 ```
