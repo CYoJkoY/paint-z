@@ -653,7 +653,7 @@ test "CLI clone-stamp layer suffix follows the chosen layer through reordering a
     try editor.document.addLayer("Stamp target");
     editor.document.layers.items[1].offset_x = 2;
     try editor.document.moveLayer(1, 0);
-    const arguments = [_][]const u8{ "0.5", "2.5", "0", "0", "1", try std.fmt.allocPrint(std.testing.allocator, "layer={d}", .{reference}) };
+    const arguments = [_][]const u8{ "2.5", "2.5", "0", "0", "1", try std.fmt.allocPrint(std.testing.allocator, "layer={d}", .{reference}) };
     defer std.testing.allocator.free(arguments[5]);
     try applyCloneStamp(&editor, &arguments);
     try std.testing.expect(editor.document.activePixels().get(0, 2).eql(Color.rgba(250, 10, 10, 255)));
