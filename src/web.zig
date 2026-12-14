@@ -2,8 +2,10 @@ const std = @import("std");
 const frontend = @import("frontend");
 const core = @import("paintz");
 const allocator = std.heap.wasm_allocator;
-var session: ?frontend.Session = null;
 var output: ?[]u8 = null;
+const max_documents = 32;
+var sessions: [max_documents]?frontend.Session = @splat(null);
+var active_index: usize = 0;
 
 fn replaceOutput(bytes: []u8) void {
     if (output) |old| allocator.free(old);
@@ -16,9 +18,9 @@ fn failure(err: anyerror) u32 {
 }
 
 fn current() !*frontend.Session {
-    if (session) |*active| return active;
-    session = try frontend.Session.init(allocator, 800, 600);
-    return &session.?;
+    const slot = &sessions[active_index];
+    if (slot.* == null) slot.* = try frontend.Session.init(allocator, 800, 600);
+    return &slot.*.?;
 }
 
 export fn pz_alloc(length: usize) usize {
@@ -38,6 +40,44 @@ fn input(pointer: usize, length: usize) []const u8 {
 export fn pz_apply(pointer: usize, length: usize, rgba_pointer: usize, rgba_length: usize) u32 {
     const active = current() catch |err| return failure(err);
     active.applyJson(input(pointer, length), input(rgba_pointer, rgba_length)) catch |err| return failure(err);
+    return 1;
+}
+
+export fn pz_document_limit() usize {
+    return sessions.len;
+}
+
+fn selectDocument(index: usize, bytes: []const u8) !void {
+    if (index >= sessions.len) return error.InvalidDocument;
+    if (sessions[index] == null) {
+        var next = try frontend.Session.init(allocator, 1, 1);
+        errdefer next.deinit();
+        if (bytes.len != 0) try next.open(bytes);
+        sessions[index] = next;
+    } else if (bytes.len != 0) return error.DocumentAlreadyOpen;
+    if (index == active_index) return;
+    if (sessions[active_index]) |*previous| {
+        sessions[index].?.clipboard = previous.clipboard;
+        previous.clipboard = null;
+    }
+    active_index = index;
+}
+
+export fn pz_select(index: usize, pointer: usize, length: usize) u32 {
+    selectDocument(index, input(pointer, length)) catch |err| return failure(err);
+    return 1;
+}
+
+export fn pz_close(index: usize) u32 {
+    if (index >= sessions.len or index == active_index) return failure(error.InvalidDocument);
+    if (sessions[index]) |*item| item.deinit();
+    sessions[index] = null;
+    return 1;
+}
+
+export fn pz_snapshot(index: usize) u32 {
+    if (index >= sessions.len or sessions[index] == null) return failure(error.InvalidDocument);
+    replaceOutput(core.project.encode(allocator, sessions[index].?.editor.document) catch |err| return failure(err));
     return 1;
 }
 
@@ -135,8 +175,11 @@ export fn pz_length() usize {
 }
 
 export fn pz_dispose() void {
-    if (session) |*active| active.deinit();
-    session = null;
+    for (&sessions) |*slot| {
+        if (slot.*) |*item| item.deinit();
+        slot.* = null;
+    }
+    active_index = 0;
     if (output) |bytes| allocator.free(bytes);
     output = null;
 }

@@ -61,7 +61,19 @@ combine mode). They restore on load and never enter the document or its
 history; storage failures are ignored so painting keeps working with storage
 disabled.
 
-The browser's `paint-z-session` IndexedDB database stores a debounced snapshot
+Each open tab owns a stable slot in the Wasm session table. Tab order and
+filenames cannot identify an editor, since closing a neighbor shifts indices
+and names can repeat. `pz_select` moves the clipboard to the selected session
+and leaves both history trees intact. It accepts project bytes only for an
+unused slot. The UI opens files in a new slot and rolls back to the previous
+one on decode failure. `pz_close` requires a different active slot, so closing
+the current tab first selects its successor. Closing the last tab replaces its
+document with a blank one. Retaining up to 32 live histories costs more memory
+than reopening a serialized project on each switch.
+
+`pz_snapshot` encodes a slot without changing the active editor. The browser
+invalidates its cached snapshot on edits and loads inactive recovered tabs on
+first use. The `paint-z-session` IndexedDB database stores a debounced snapshot
 of every open document and the active tab under one `latest` session record.
 Each snapshot uses the regular PZDOC encoder, so document content, layers,
 selection, and text recover after reload, while undo history does not. Writes
@@ -130,7 +142,9 @@ parent/child; `seek(id)` jumps to any node by its stable id (used by the
 `history-id` CLI command and the clickable history panel); `jump(position)`
 moves along the current path. `labels()` returns the current path
 oldest-to-newest, and `branches()` reports every node with its parent, label
-and tile count. `materializedDocument(id)` rebuilds a node's full state so the
+and tile count. Each node exposes its own canvas dimensions so thumbnails
+keep the correct aspect ratio across crops, resizes and tab switches.
+`materializedDocument(id)` rebuilds a node's full state so the
 history panel can render a small thumbnail per entry through the
 `pz_history_thumbnail` Wasm export. Dropping an uncommitted `Edit` deinitializes the working copy,
 which is the rollback path.
@@ -160,7 +174,9 @@ which is the rollback path.
   radius property and checks the red/blue blend. It needs `PAINTNET_DIR`, a
   .NET 11 SDK (`PAINTZ_DOTNET` or `dotnet`), and sets `DOTNET_ReadyToRun=0`;
   without them it is skipped. CI installs .NET 11 and the pinned, hash-checked
-  Paint.NET 5.2.1 portable archive and runs it, so the evidence is reproducible.
+  Paint.NET 5.2.1 portable archive. For CLI coverage, `CLASSIC_PDN_DIR` points
+  to the pinned 5.1.12 compile references. Only the newer installation supplies
+  runtime API assemblies, including when loading the classic sample DLL.
   This covers only the classic `Effect` API; the Paint.NET 5 SDK's
   `BitmapEffect`/`GpuEffect` APIs have no adapter here yet.
 

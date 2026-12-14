@@ -16,9 +16,9 @@ let gesture = null;
 let spaceDown = false;
 let dirty = false;
 let documentName = '未命名';
-let documents = [{ name: '未命名', dirty: false, project: null }];
+const documentMessages = { full: '已达到文档数量上限，请先关闭一个标签', empty: '文件内容为空', changed: '当前文档已切换，请重新导入图层' };
+let documents = [{ name: '未命名', dirty: false, slot: 0, live: true }];
 let activeDocument = 0;
-let documentKey = '';
 let sessionDatabase = null;
 let sessionSaveTimer = 0;
 let sessionRevision = 0;
@@ -87,7 +87,7 @@ function command(command, rgba, message) {
     previewWorker = null;
     send(command, rgba);
     if (command.op === 'new') historyPreviews.clear();
-    if (!['copy', 'new'].includes(command.op)) dirty = true;
+    if (command.op !== 'copy') markEdited();
     cloneOffset = ['clone_stamp', 'heal'].includes(command.op) ? cloneOffset : null;
     refresh();
     status(message || '就绪 · 拖动画布使用工具');
@@ -103,11 +103,6 @@ function command(command, rgba, message) {
 function refresh() {
   check(wasm.pz_state());
   state = JSON.parse(decoder.decode(resultBytes()));
-  const nextDocumentKey = `${activeDocument}\u0000${documentName}`;
-  if (nextDocumentKey !== documentKey) {
-    documentKey = nextDocumentKey;
-    if (element('sample-layer').value.startsWith('layer:')) element('sample-layer').value = '';
-  }
   check(wasm.pz_render());
   imageBytes = resultBytes();
   check(wasm.pz_mask());
@@ -165,7 +160,7 @@ function updateHistory() {
     const row = document.createElement('button');
     let depth = 0;
     for (let id = node.parent; id != null && byId.has(id); id = byId.get(id).parent) depth += 1;
-    const preview = historyPreview(node.id);
+    const preview = historyPreview(node);
     if (preview) row.append(preview);
     const caption = document.createElement('span');
     caption.textContent = `${'· '.repeat(depth)}${node.label}${path.has(node.id) ? '' : ' ⑂'}`;
@@ -182,16 +177,18 @@ function updateHistory() {
 
 const historyPreviews = new Map();
 
-function historyPreview(id) {
+function historyPreview(node) {
   if (!wasm.pz_history_thumbnail) return null;
+  const { id } = node;
   let bytes = historyPreviews.get(id);
   if (!bytes) {
     if (wasm.pz_history_thumbnail(id) !== 1) return null;
     bytes = resultBytes();
     historyPreviews.set(id, bytes);
   }
-  const width = Math.max(1, Math.round(24 * state.width / Math.max(state.width, state.height)));
-  const height = Math.max(1, Math.round(24 * state.height / Math.max(state.width, state.height)));
+  const longest = Math.max(node.width, node.height);
+  const width = Math.max(1, Math.round(24 * node.width / longest));
+  const height = Math.max(1, Math.round(24 * node.height / longest));
   if (bytes.length !== width * height * 4) throw new Error(`历史缩略图尺寸不匹配：${bytes.length} bytes, ${width}×${height}`);
   const buffer = document.createElement('canvas');
   buffer.width = width; buffer.height = height;
@@ -711,9 +708,22 @@ function save() {
   } catch (error) { status(error.message, true); }
 }
 
-function captureDocument() {
-  check(wasm.pz_encode(0));
-  return resultBytes();
+function markEdited() {
+  const item = documents[activeDocument];
+  item.project = null;
+  item.dirty = true;
+  if (!dirty) {
+    dirty = true;
+    renderTabs();
+  }
+}
+
+function recoverySnapshot(item) {
+  if (!item.project) {
+    check(wasm.pz_snapshot(item.slot));
+    item.project = resultBytes();
+  }
+  return { name: item.name, dirty: item.dirty, project: item.project };
 }
 
 function openSessionDatabase() {
@@ -751,13 +761,7 @@ async function persistSession() {
   if (!wasm || !sessionDatabase) return;
   const revision = ++sessionRevision;
   try {
-    const activeSnapshot = captureDocument();
-    const sessionDocuments = documents.map((item, index) => ({
-      name: index === activeDocument ? documentName : item.name,
-      dirty: index === activeDocument ? dirty : item.dirty,
-      project: index === activeDocument ? activeSnapshot : item.project,
-    }));
-    if (sessionDocuments.some((item) => !item.project)) return;
+    const sessionDocuments = documents.map(recoverySnapshot);
     const session = { version: 1, savedAt: Date.now(), activeDocument, documents: sessionDocuments };
     await writeSession(session);
     if (revision !== sessionRevision) scheduleSessionSave();
@@ -772,26 +776,38 @@ function scheduleSessionSave() {
 
 async function restoreSession() {
   const session = await readSession();
-  if (!session || session.version !== 1 || !Array.isArray(session.documents) || !session.documents.length || session.documents.length > 32) return false;
+  if (!session || session.version !== 1 || !Array.isArray(session.documents) || !session.documents.length || session.documents.length > wasm.pz_document_limit()) return false;
   if (!Number.isInteger(session.activeDocument) || session.activeDocument < 0 || session.activeDocument >= session.documents.length) return false;
-  if (session.documents.some((item) => typeof item.name !== 'string' || !(item.project instanceof Uint8Array || item.project instanceof ArrayBuffer))) return false;
-  const restored = session.documents.map((item) => ({ name: item.name, dirty: Boolean(item.dirty), project: item.project instanceof Uint8Array ? item.project : new Uint8Array(item.project) }));
+  if (session.documents.some((item) => typeof item?.name !== 'string' || !(item.project instanceof Uint8Array || item.project instanceof ArrayBuffer) || !item.project.byteLength)) return false;
+  const restored = session.documents.map((item, slot) => ({ name: item.name, slot, live: false, dirty: Boolean(item.dirty), project: item.project instanceof Uint8Array ? item.project : new Uint8Array(item.project) }));
   const active = restored[session.activeDocument];
-  try { restoreDocument(active.project); } catch { return false; }
+  try { selectSession(active); } catch { return false; }
   documents = restored;
   activeDocument = session.activeDocument;
   documentName = active.name;
   dirty = active.dirty;
-  renderTabs();
   return true;
 }
 
-function restoreDocument(bytes) {
-  if (!bytes) return;
+function selectSession(item) {
+  withInput(item.live ? null : item.project, (pointer, length) => check(wasm.pz_select(item.slot, pointer, length)));
+  item.live = true;
+}
+
+function showDocument(index) {
+  endGesture(null, true);
+  clearTimeout(previewTimer);
+  previewWorker?.terminate();
+  previewWorker = null;
+  activeDocument = index;
+  documentName = documents[index].name;
+  dirty = documents[index].dirty;
+  if (element('sample-layer').value.startsWith('layer:')) element('sample-layer').value = '';
   historyPreviews.clear();
-  withInput(bytes, (pointer, length) => check(wasm.pz_open(pointer, length)));
   cloneSource = cloneOffset = null;
   refresh();
+  renderTabs();
+  scheduleSessionSave();
 }
 
 function renderTabs() {
@@ -822,61 +838,51 @@ function renderTabs() {
 
 function switchDocument(index) {
   if (index === activeDocument || !documents[index]) return;
-  let snapshot;
-  try { snapshot = captureDocument(); } catch (error) { status(error.message, true); return; }
-  documents[activeDocument].project = snapshot;
-  documents[activeDocument].dirty = dirty;
-  documents[activeDocument].name = documentName;
-  activeDocument = index;
-  documentName = documents[index].name;
-  dirty = documents[index].dirty;
-  try { restoreDocument(documents[index].project); } catch (error) { status(error.message, true); return; }
-  renderTabs();
-  scheduleSessionSave();
+  try {
+    selectSession(documents[index]);
+    showDocument(index);
+  } catch (error) { status(error.message, true); }
 }
 
 function closeDocument(index) {
   const item = documents[index];
   const unsaved = index === activeDocument ? dirty : item.dirty;
   if (unsaved && !confirm(`「${index === activeDocument ? documentName : item.name}」尚未保存，仍要关闭吗？`)) return;
-  if (documents.length === 1) {
-    element('sample-layer').value = '';
-    documents[0] = { name: '未命名', dirty: false, project: null };
-    activeDocument = 0; documentName = '未命名'; dirty = false;
-    command({ op: 'new', width: state?.width ?? 800, height: state?.height ?? 600 });
-    documents[0].project = captureDocument();
-  } else {
-    documents.splice(index, 1);
-    if (index < activeDocument) activeDocument -= 1;
-    else if (index === activeDocument) {
-      activeDocument = Math.min(index, documents.length - 1);
-      documentName = documents[activeDocument].name;
-      dirty = documents[activeDocument].dirty;
-      try { restoreDocument(documents[activeDocument].project); } catch (error) { status(error.message, true); }
+  try {
+    if (documents.length === 1) {
+      send({ op: 'new', width: state.width, height: state.height });
+      documents[0] = { name: '未命名', dirty: false, slot: item.slot, live: true };
+      return showDocument(0);
     }
+    const closingActive = index === activeDocument;
+    if (closingActive) selectSession(documents[index + 1] ?? documents[index - 1]);
+    check(wasm.pz_close(item.slot));
+    documents.splice(index, 1);
+    if (closingActive) return showDocument(Math.min(index, documents.length - 1));
+    if (index < activeDocument) activeDocument -= 1;
+    renderTabs();
+    scheduleSessionSave();
+  } catch (error) { status(error.message, true); }
+}
+
+function addDocument(name, initialize) {
+  if (documents.length >= wasm.pz_document_limit()) throw new Error(documentMessages.full);
+  let slot = 0;
+  while (documents.some((item) => item.slot === slot)) slot++;
+  const item = { name, slot, dirty: false, live: false };
+  selectSession(item);
+  try { initialize(); } catch (error) {
+    selectSession(documents[activeDocument]);
+    check(wasm.pz_close(slot));
+    throw error;
   }
-  renderTabs();
-  scheduleSessionSave();
+  documents.push(item);
+  showDocument(documents.length - 1);
 }
 
 function newDocument(width, height) {
-  let snapshot;
-  try { snapshot = captureDocument(); } catch (error) { status(error.message, true); return; }
-  documents[activeDocument].project = snapshot;
-  documents[activeDocument].dirty = dirty;
-  documents[activeDocument].name = documentName;
-  documents.push({ name: '未命名', dirty: false, project: null });
-  activeDocument = documents.length - 1;
-  documentName = '未命名'; dirty = false;
-  if (!command({ op: 'new', width, height })) {
-    documents.pop();
-    activeDocument = documents.length - 1;
-    documentName = documents[activeDocument].name;
-    dirty = documents[activeDocument].dirty;
-    restoreDocument(documents[activeDocument].project);
-  } else documents[activeDocument].project = captureDocument();
-  renderTabs();
-  scheduleSessionSave();
+  try { addDocument('未命名', () => send({ op: 'new', width, height })); }
+  catch (error) { status(error.message, true); }
 }
 
 function exportImage() {
@@ -891,41 +897,44 @@ function exportImage() {
 }
 
 async function openFile(file) {
+  if (!file) return;
+  const target = importAsLayer ? documents[activeDocument] : null;
   try {
-    if (!file) return;
-    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (!file.size) throw new Error(documentMessages.empty);
     if (file.size > 256 * 1024 * 1024) throw new Error('文件超过 256 MB 限制');
-    const native = /\.(pzdoc|pdn|psd|ora|png|bmp|tga|ppm|jpg|jpeg|gif|webp)$/i.test(file.name);
-    if (native && !importAsLayer) {
-      const previous = captureDocument();
-      const previousName = documentName;
-      const previousDirty = dirty;
-      try { withInput(bytes, (pointer, length) => check(wasm.pz_open(pointer, length))); }
-      catch (error) {
-        if (/\.(png|bmp)$/i.test(file.name) || error.message === 'UnsupportedWebpLossy' || error.message === 'UnsupportedWebpAnimation') await browserImport(file);
-        else throw error;
-      }
-      if (!importAsLayer) {
-        documents[activeDocument] = { name: previousName, dirty: previousDirty, project: previous };
-        documents.push({ name: file.name.replace(/\.[^.]+$/, ''), dirty: false, project: captureDocument() });
-        activeDocument = documents.length - 1;
-      }
-    } else await browserImport(file);
-    if (!importAsLayer) { documentName = file.name.replace(/\.[^.]+$/, ''); dirty = false; }
-    else dirty = true;
-    historyPreviews.clear();
-    refresh(); renderTabs(); scheduleSessionSave(); status(`已${importAsLayer ? '导入图层' : '打开'} ${file.name}`);
+    if (target) {
+      const { image, pixels } = await browserImage(file);
+      if (target !== documents[activeDocument]) throw new Error(documentMessages.changed);
+      if (!command({ ...image, as_layer: true }, pixels)) return;
+    } else await openImage(file);
+    status(`已${target ? '导入图层' : '打开'} ${file.name}`);
   } catch (error) { status(error.message, true); }
 }
 
-async function browserImport(file) {
+async function openImage(file) {
+  const name = file.name.replace(/\.[^.]+$/, '');
+  if (/\.(pzdoc|pdn|psd|ora|png|bmp|tga|ppm|jpg|jpeg|gif|webp)$/i.test(file.name)) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    try {
+      return addDocument(name, () => withInput(bytes, (pointer, length) => check(wasm.pz_open(pointer, length))));
+    } catch (error) {
+      const fallback = /\.(png|bmp)$/i.test(file.name) || ['UnsupportedWebpLossy', 'UnsupportedWebpAnimation'].includes(error.message);
+      if (!fallback) throw error;
+    }
+  }
+  const { image, pixels } = await browserImage(file);
+  addDocument(name, () => send(image, pixels));
+}
+
+async function browserImage(file) {
   if (/\.(tga|ppm|pzdoc|psd|ora)$/i.test(file.name)) throw new Error('导入图层暂不支持此格式；请打开文件或使用 CLI 转换为 PNG');
   const bitmap = await createImageBitmap(file);
   try {
     if (bitmap.width > 32768 || bitmap.height > 32768 || bitmap.width * bitmap.height > 64 * 1024 * 1024) throw new Error('图像尺寸过大');
     const buffer = document.createElement('canvas'); buffer.width = bitmap.width; buffer.height = bitmap.height;
     const brush = buffer.getContext('2d'); brush.drawImage(bitmap, 0, 0);
-    send({ op: 'image', width: bitmap.width, height: bitmap.height, as_layer: importAsLayer, name: file.name }, brush.getImageData(0, 0, bitmap.width, bitmap.height).data);
+    const image = { op: 'image', width: bitmap.width, height: bitmap.height, as_layer: false, name: file.name };
+    return { image, pixels: brush.getImageData(0, 0, bitmap.width, bitmap.height).data };
   } finally { bitmap.close(); }
 }
 
@@ -1199,8 +1208,9 @@ try {
   const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
   wasm = instance.exports;
   sessionDatabase = await openSessionDatabase();
+  const recovered = await restoreSession();
   refresh(); renderTabs(); applyPreferences();
-  if (await restoreSession()) status('已恢复上次编辑会话');
-  else { documents[0].project = captureDocument(); scheduleSessionSave(); }
+  if (recovered) status('已恢复上次编辑会话');
+  else scheduleSessionSave();
   window.paintZ = { command, getState: () => structuredClone(state), getTool: () => currentTool };
 } catch (error) { status(`${error.message} · 请通过 HTTP 打开，而不是双击 HTML`, true); }
