@@ -178,11 +178,12 @@ result before committing it.
   offset source and matching local colour) and the smudge tool (dragging
   colour along the stroke); both act only inside the painted coverage mask.
 - `dodgeBurn` powers two dedicated left-toolbox brushes, Dodge (lighten) and
-  Burn (darken). Brush size, hardness,
-  opacity and per-sample pen pressure control coverage; adjustable strength is
-  shaped by a smooth HSL-lightness mask for shadows, midtones, or highlights.
-  RGB channels scale together to preserve HSV hue and saturation; alpha is
-  unchanged.
+  Burn (darken). Brush size, hardness, opacity and per-sample pen pressure
+  control coverage; adjustable strength defaults to all tones and can use a
+  smooth HSL-lightness mask for shadows, midtones, or highlights. A
+  lightness-based chroma rescale preserves HSL hue and saturation, including
+  when crossing the lightness midpoint; alpha is unchanged. Right mouse input
+  temporarily reverses the selected tonal tool.
 - Editable text keeps its content and browser-rendered pixels alongside a
   persisted font-family choice, bold/italic flags and alignment. Browser
   rendering uses the chosen system font; the portable native rasterizer remains

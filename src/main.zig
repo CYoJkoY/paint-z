@@ -55,7 +55,7 @@ const usage =
     \\  effect <name> [amount=<n>] [radius=<n>] [seed=<n>]
     \\  effect-pipeline <name> [amount=<n>] [radius=<n>] [seed=<n>] ; <name> ...
     \\  clone-stamp <x1> <y1> [<x2> <y2> ...] <offset-x> <offset-y> <diameter> [image]
-    \\  dodge | burn <x1> <y1> [<x2> <y2> ...] <diameter> [strength]
+    \\  dodge | burn <x1> <y1> [<x2> <y2> ...] <diameter> [strength] [all|shadows|midtones|highlights]
     \\  liquify <x1> <y1> [<x2> <y2> ...] <diameter> [strength] [push|pinch|bloat|twirl|smooth]
     \\  json <shared frontend command JSON; supports all architecture features>
     \\  icc <profile.icc>
@@ -175,14 +175,17 @@ fn applyCloneStamp(document: *paintz.Document, arguments: []const []const u8) !v
 
 fn applyDodgeBurn(document: *paintz.Document, mode: paintz.tools.DodgeBurn, arguments: []const []const u8) !void {
     if (arguments.len < 3) return error.MissingArgument;
-    const has_strength = arguments.len % 2 == 0;
-    const value_count = arguments.len - @intFromBool(has_strength);
+    const range = std.meta.stringToEnum(paintz.tools.DodgeBurnRange, arguments[arguments.len - 1]);
+    const numeric_count = arguments.len - @intFromBool(range != null);
+    if (numeric_count < 3) return error.MissingArgument;
+    const has_strength = numeric_count % 2 == 0;
+    const value_count = numeric_count - @intFromBool(has_strength);
     const point_count = @divTrunc(value_count - 1, 2);
     if (point_count == 0) return error.MissingArgument;
     const points = try document.allocator.alloc(paintz.tools.Point, point_count);
     defer document.allocator.free(points);
     for (points, 0..) |*point, index| point.* = .{ .horizontal = try parseFloat(arguments[index * 2]), .vertical = try parseFloat(arguments[index * 2 + 1]) };
-    try paintz.tools.dodgeBurn(try document.editablePixels(), points, mode, .midtones, if (has_strength) try parseFloat(arguments[arguments.len - 1]) else 0.5, .{ .diameter = try parseFloat(arguments[point_count * 2]), .mask = if (document.selection) |*selection| selection else null });
+    try paintz.tools.dodgeBurn(try document.editablePixels(), points, mode, range orelse .all, if (has_strength) try parseFloat(arguments[numeric_count - 1]) else 0.5, .{ .diameter = try parseFloat(arguments[point_count * 2]), .mask = if (document.selection) |*selection| selection else null });
 }
 
 fn parseLiquifyMode(text: []const u8) !paintz.tools.LiquifyMode {

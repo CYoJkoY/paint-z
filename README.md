@@ -136,8 +136,10 @@ gradient, line, rectangle, ellipse, rectangular/elliptical/lasso/magic-wand
 selection, text, clone stamp (active layer or visible composite sampling),
 healing brush, and smudge. A dedicated **明暗** group in the left toolbox holds
 the `变亮` and `变暗` brush tools: drag across existing pixels to lighten or
-darken them while retaining their alpha, with adjustable strength and
-shadow/midtone/highlight targeting. The adjacent `液化` brush can push, pinch,
+darken them while retaining HSL hue and saturation and preserving alpha. They
+default to all tones (with optional shadow/midtone/highlight targeting); right
+click temporarily applies the opposite tool, and strength, brush opacity and
+per-sample pen pressure control the adjustment. The adjacent `液化` brush can push, pinch,
 bloat, twirl or smooth pixels under the brush; move-pixels,
 move-selection, four-corner perspective and hand tools; layer visibility, name, blend mode, opacity,
 lock and grouping (nest/unnest into groups); ruler, pixel grid, zoom and pan;
