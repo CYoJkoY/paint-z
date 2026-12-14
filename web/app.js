@@ -399,6 +399,10 @@ function updateLayers() {
   }
   const layer = state.layers[state.active];
   element('layer-name').value = layer.name;
+  const sampleLayer = element('sample-layer');
+  sampleLayer.replaceChildren(new Option('当前图层', ''));
+  for (const item of [...state.layers].reverse()) if (!item.group) sampleLayer.append(new Option(item.name, String(item.id)));
+  sampleLayer.value = state.layers.some((item) => String(item.id) === sampleLayer.value) ? sampleLayer.value : '';
   element('layer-blend').value = layer.mode;
   element('layer-opacity').value = layer.opacity;
   element('layer-opacity-value').value = `${Math.round(layer.opacity / 255 * 100)}%`;
@@ -443,6 +447,7 @@ function selectTool(tool) {
     button.setAttribute('aria-pressed', String(selected));
   }
   element('sample-merged-label').hidden = tool !== 'clone_stamp';
+  element('sample-layer-label').hidden = tool !== 'clone_stamp';
   element('clone-aligned-label').hidden = tool !== 'clone_stamp';
   element('strength-label').hidden = !['dodge', 'liquify'].includes(tool);
   element('tone-range-label').hidden = tool !== 'dodge';
@@ -495,7 +500,7 @@ function point(event) {
 function brushSettings() {
   return { color: element('color').value, secondary: element('secondary').value, diameter: +element('diameter').value, hardness: +element('hardness').value / 100,
     opacity: Math.round(+element('brush-opacity').value * 2.55), filled: element('filled').checked, tolerance: +element('tolerance').value, contiguous: element('contiguous').checked,
-    sample_merged: element('sample-merged').checked, strength: +element('strength').value / 100, tone_range: element('tone-range').value, liquify_mode: element('liquify-mode').value };
+    sample_merged: element('sample-merged').checked, sample_layer_id: element('sample-layer').value ? +element('sample-layer').value : null, strength: +element('strength').value / 100, tone_range: element('tone-range').value, liquify_mode: element('liquify-mode').value };
 }
 
 function gestureCommand() {

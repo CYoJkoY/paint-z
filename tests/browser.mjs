@@ -93,6 +93,7 @@ try {
   await page.locator('[data-tool="clone_stamp"]').click();
   assert.equal(await page.locator('#sample-merged-label').isVisible(), true);
   assert.equal(await page.locator('#clone-aligned-label').isVisible(), true);
+  assert.equal(await page.locator('#sample-layer-label').isVisible(), true);
   await page.locator('#sample-merged').check();
   const stampBounds = await page.locator('#overlay').boundingBox();
   await page.mouse.click(stampBounds.x + 20, stampBounds.y + 20, { modifiers: ['Alt'] });
@@ -105,6 +106,7 @@ try {
   const unaligned = await page.evaluate(() => [...document.getElementById('canvas').getContext('2d').getImageData(240, 80, 1, 1).data]);
   assert.deepEqual(unaligned, [255, 0, 0, 255], 'Unaligned Clone Stamp re-anchors the source at each stroke');
   await page.locator('#clone-aligned').check();
+  assert.ok(await page.locator('#sample-layer option', { hasText: 'Stamp target' }).count() === 1, 'The stamp source picker lists every raster layer');
   await command({ op: 'delete_layer', index: 1 });
   await page.locator('.tonal-tools [data-tool="dodge"]').click();
   assert.equal(await page.locator('.tonal-tools [data-tool="dodge"]').isVisible(), true, 'The tonal tool is a dedicated left-side tool');

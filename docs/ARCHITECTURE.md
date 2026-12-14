@@ -87,13 +87,13 @@ layer stays editable across save/load.
 
 ## Clone sampling
 
-`clone_stamp` snapshots either the active layer or, when `sample_merged` is set,
-the visible document composite. The composite is remapped into active-layer
-coordinates using the accumulated group/layer offset before stamping, so the
-source and destination use the same local coordinate space. The browser exposes
-the option only while the Clone Stamp tool is active; JSON and the CLI `image`
-suffix expose the same behavior to scripts. Healing retains its existing
-active-layer source behavior.
+`clone_stamp` snapshots the active layer by default, a layer chosen by stable
+ID (`sample_layer_id`, CLI `layer=<id>`), or, when `sample_merged` is set, the
+visible document composite; the two source selectors conflict. Source pixels are
+remapped from the source layer's accumulated group offset into active-layer
+coordinates. Sampling ignores visibility and lock state, because it never
+modifies the source. The browser exposes the picker only while the Clone Stamp
+tool is active. Healing keeps its active-layer source.
 
 ## Blending
 

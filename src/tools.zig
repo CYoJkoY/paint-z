@@ -250,7 +250,7 @@ pub fn fill(surface: *Surface, brush: Brush) !void {
     for (0..surface.height) |row| for (0..surface.width) |column| try apply(surface, @intCast(column), @intCast(row), brush, 255);
 }
 
-pub fn cloneStamp(destination: *Surface, source: Surface, points: []const Point, offset_horizontal: i32, offset_vertical: i32, brush: Brush) !void {
+pub fn cloneStamp(destination: *Surface, source: Surface, points: []const Point, offset_horizontal: i64, offset_vertical: i64, brush: Brush) !void {
     var snapshot = try source.clone();
     defer snapshot.deinit();
     var coverage = try Surface.init(destination.allocator, destination.width, destination.height);

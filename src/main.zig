@@ -56,7 +56,7 @@ const usage =
     \\  rasterize-text | merge-down | lock-layer <true|false>
     \\  effect <name> [amount=<n>] [radius=<n>] [seed=<n>]
     \\  effect-pipeline <name> [amount=<n>] [radius=<n>] [seed=<n>] ; <name> ...
-    \\  clone-stamp <x1> <y1> [<x2> <y2> ...] <offset-x> <offset-y> <diameter> [image]
+    \\  clone-stamp <x1> <y1> [<x2> <y2> ...] <offset-x> <offset-y> <diameter> [image|layer=<id>]
     \\  dodge | burn <x1> <y1> [<x2> <y2> ...] <diameter> [strength] [all|shadows|midtones|highlights]
     \\  liquify <x1> <y1> [<x2> <y2> ...] <diameter> [strength] [push|pinch|bloat|twirl|smooth]
     \\  json <shared frontend command JSON; supports all architecture features>
@@ -161,18 +161,20 @@ fn requireArguments(comptime minimum: usize, count: usize) !void {
     if (count < minimum) return error.MissingArgument;
 }
 
-fn applyCloneStamp(document: *paintz.Document, arguments: []const []const u8) !void {
+fn applyCloneStamp(editor: *paintz.Editor, arguments: []const []const u8) !void {
     if (arguments.len < 5) return error.MissingArgument;
-    const sample_merged = std.mem.eql(u8, arguments[arguments.len - 1], "image");
-    const value_count = arguments.len - @intFromBool(sample_merged);
+    const last = arguments[arguments.len - 1];
+    const sample_merged = std.mem.eql(u8, last, "image");
+    const sample_layer = if (std.mem.startsWith(u8, last, "layer=")) try parseNumber(u32, last["layer=".len..]) else null;
+    const value_count = arguments.len - @intFromBool(sample_merged or sample_layer != null);
     const point_count = @divTrunc(value_count - 3, 2);
     if (value_count - 3 != point_count * 2 or point_count == 0) return error.MissingArgument;
     const points = try document.allocator.alloc(paintz.tools.Point, point_count);
     defer document.allocator.free(points);
     for (points, 0..) |*point, index| point.* = .{ .horizontal = try parseFloat(arguments[index * 2]), .vertical = try parseFloat(arguments[index * 2 + 1]) };
-    var source = if (sample_merged) try document.mergedSamplePixels() else try document.activePixels().clone();
-    defer source.deinit();
-    try paintz.tools.cloneStamp(try document.editablePixels(), source, points, try parseNumber(i32, arguments[point_count * 2]), try parseNumber(i32, arguments[point_count * 2 + 1]), .{ .diameter = try parseFloat(arguments[point_count * 2 + 2]), .mask = if (document.selection) |*selection| selection else null });
+    var session: frontend.Session = .{ .editor = editor.* };
+    defer editor.* = session.editor;
+    try session.apply(.{ .op = .clone_stamp, .points = points, .horizontal = try parseNumber(i32, arguments[point_count * 2]), .vertical = try parseNumber(i32, arguments[point_count * 2 + 1]), .diameter = try parseFloat(arguments[point_count * 2 + 2]), .sample_merged = sample_merged, .sample_layer_id = sample_layer }, &.{});
 }
 
 fn applyDodgeBurn(document: *paintz.Document, mode: paintz.tools.DodgeBurn, arguments: []const []const u8) !void {
@@ -452,7 +454,7 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
         layer.pixels.deinit();
         layer.pixels = replacement;
     } else if (std.mem.eql(u8, command, "clone-stamp")) {
-        try applyCloneStamp(document, arguments[1..]);
+        try applyCloneStamp(&editor, arguments[1..]);
     } else if (std.mem.eql(u8, command, "dodge") or std.mem.eql(u8, command, "burn")) {
         try applyDodgeBurn(document, if (std.mem.eql(u8, command, "dodge")) .dodge else .burn, arguments[1..]);
     } else if (std.mem.eql(u8, command, "liquify")) {
@@ -632,13 +634,29 @@ test "colour and mode parsing helpers reject garbage" {
 }
 
 test "CLI clone-stamp image suffix samples the composite into the active layer" {
-    var document = try paintz.Document.init(std.testing.allocator, 5, 5);
-    defer document.deinit();
-    try document.activePixels().set(0, 0, Color.rgba(240, 40, 20, 255));
-    try document.addLayer("Stamp target");
+    var editor = try paintz.Editor.init(std.testing.allocator, 5, 5);
+    defer editor.deinit();
+    try editor.document.activePixels().set(0, 0, Color.rgba(240, 40, 20, 255));
+    try editor.document.addLayer("Stamp target");
     const arguments = [_][]const u8{ "2.5", "2.5", "-2", "-2", "1", "image" };
-    try applyCloneStamp(&document, &arguments);
-    try std.testing.expect(document.activePixels().get(2, 2).eql(Color.rgba(240, 40, 20, 255)));
+    try applyCloneStamp(&editor, &arguments);
+    try std.testing.expect(editor.document.activePixels().get(2, 2).eql(Color.rgba(240, 40, 20, 255)));
+}
+
+test "CLI clone-stamp layer suffix follows the chosen layer through reordering and offsets" {
+    var editor = try paintz.Editor.init(std.testing.allocator, 6, 4);
+    defer editor.deinit();
+    try editor.document.activePixels().set(1, 1, Color.rgba(250, 10, 10, 255));
+    try editor.document.activePixels().set(4, 2, Color.rgba(10, 10, 250, 255));
+    const reference = editor.document.layers.items[0].id;
+    try editor.document.addLayer("Stamp target");
+    editor.document.layers.items[1].offset_x = 2;
+    try editor.document.moveLayer(1, 0);
+    const arguments = [_][]const u8{ "3.5", "2.5", "0", "0", "1", try std.fmt.allocPrint(std.testing.allocator, "layer={d}", .{reference}) };
+    defer std.testing.allocator.free(arguments[5]);
+    try applyCloneStamp(&editor, &arguments);
+    try std.testing.expect(editor.document.activePixels().get(3, 2).eql(Color.rgba(250, 10, 10, 255)));
+    try std.testing.expect(editor.document.activePixels().get(2, 1).eql(Color.rgba(10, 10, 250, 255)));
 }
 
 test "CLI dodge brightens and burn darkens a painted point" {

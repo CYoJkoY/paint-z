@@ -153,7 +153,7 @@ committed to the undo history. See `examples/poster.txt`.
 | `rasterize-text`, `merge-down`, `lock-layer <true\|false>` | Layer operations |
 | `effect <name> [amount=<n>] [radius=<n>] [seed=<n>]` | Apply one effect to the active layer |
 | `effect-pipeline <name> ... ; <name> ...` | Chain several effects in one transaction |
-| `clone-stamp <x> <y> ... <offset-x> <offset-y> <diameter> [image]` | Clone-stamp strokes; append `image` to sample the visible composite instead of only the active layer |
+| `clone-stamp <x> <y> ... <offset-x> <offset-y> <diameter> [image|layer=<id>]` | Clone-stamp strokes; append `image` to sample the visible composite or `layer=<id>` to sample any raster layer, hidden or not, with its group offset applied |
 | `dodge` / `burn` | Tonal brush commands that brighten or darken existing pixels; the browser's single 明暗 tool maps left and right mouse buttons to them, with strength and tonal-range controls |
 | `liquify <x> <y> ... <diameter> [strength] [mode]` | Warp painted pixels with `push`, `pinch`, `bloat`, `twirl` or `smooth` |
 | `undo`, `redo`, `history <position>` | History navigation; position 0 is the oldest retained state and the current state is the history length |
