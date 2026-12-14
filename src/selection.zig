@@ -24,6 +24,18 @@ pub const Selection = struct {
         return self.mask.get(horizontal, vertical).alpha;
     }
 
+    pub fn inLayer(self: Selection, allocator: std.mem.Allocator, offset_x: i32, offset_y: i32) !Selection {
+        var local = try Selection.init(allocator, self.mask.width, self.mask.height);
+        errdefer local.deinit();
+        for (0..self.mask.height) |row| for (0..self.mask.width) |column| {
+            const horizontal: i32 = @intCast(column);
+            const vertical: i32 = @intCast(row);
+            const alpha = self.coverage(horizontal +| offset_x, vertical +| offset_y);
+            if (alpha != 0) try local.mask.set(horizontal, vertical, .{ .alpha = alpha });
+        };
+        return local;
+    }
+
     pub fn contains(self: Selection, horizontal: i32, vertical: i32) bool {
         return self.coverage(horizontal, vertical) != 0;
     }

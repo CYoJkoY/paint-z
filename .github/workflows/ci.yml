@@ -52,9 +52,15 @@ jobs:
           }
       - name: Custom effect host tests
         run: node tests/pdn-host.mjs
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Build CLI for plugin integration
+        run: zig build
       - name: Real Paint.NET plugin tests
         env:
           PAINTZ_DOTNET: dotnet
+          PAINTZ_CLI: zig-out/bin/paint-z.exe
           PAINTZ_REQUIRE_PDN_SAMPLES: '1'
         run: node tests/pdn-real.mjs
 

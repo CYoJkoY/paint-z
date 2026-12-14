@@ -482,32 +482,25 @@ fn editorFromProject(init: std.process.Init, path: []const u8) !paintz.Editor {
     return editor;
 }
 
-fn layerLocalSelection(allocator: std.mem.Allocator, selection: paintz.Selection, offset: paintz.Offset) !paintz.Selection {
-    var local = try paintz.Selection.init(allocator, selection.mask.width, selection.mask.height);
-    errdefer local.deinit();
-    for (0..selection.mask.height) |row| for (0..selection.mask.width) |column| {
-        try local.mask.set(@intCast(column), @intCast(row), .{ .alpha = selection.coverage(@as(i32, @intCast(column)) + offset.horizontal, @as(i32, @intCast(row)) + offset.vertical) });
-    };
-    return local;
-}
-
-fn applyPdnEffect(init: std.process.Init, editor: *paintz.Editor, options: paintz.pdn.Options) !void {
+fn applyPdnEffect(io: Io, editor: *paintz.Editor, options: paintz.pdn.Options) !void {
     var edit = try editor.begin("Paint.NET classic effect");
     defer edit.deinit();
-    const layer = &edit.document.layers.items[edit.document.active];
-    if (layer.locked) return error.LayerLocked;
+    const document = &edit.document;
     var effect_options = options;
     var local_selection: ?paintz.Selection = null;
     defer if (local_selection) |*selection| selection.deinit();
-    if (edit.document.selection) |*selection| {
-        local_selection = try layerLocalSelection(init.gpa, selection.*, edit.document.offset(edit.document.active));
-        effect_options.selection = &local_selection.?;
+    if (document.selection) |*selection| {
+        const offset = document.offset(document.active);
+        if (offset.horizontal != 0 or offset.vertical != 0) {
+            local_selection = try selection.inLayer(document.allocator, offset.horizontal, offset.vertical);
+        }
+        effect_options.selection = if (local_selection) |*local| local else selection;
+        if (effect_options.selection.?.bounds() == null) return;
     }
-    const replacement = try paintz.pdn.render(init.gpa, init.io, effect_options, layer.pixels);
-    if (layer.text) |*text| text.deinit(edit.document.allocator);
-    layer.text = null;
-    layer.pixels.deinit();
-    layer.pixels = replacement;
+    const pixels = try document.editablePixels();
+    const replacement = try paintz.pdn.render(document.allocator, io, effect_options, pixels.*);
+    pixels.deinit();
+    pixels.* = replacement;
     try edit.commit();
 }
 
@@ -515,10 +508,31 @@ test "PDN selection is mapped from document coordinates into the active layer" {
     var selection = try paintz.Selection.init(std.testing.allocator, 5, 4);
     defer selection.deinit();
     try selection.mask.set(3, 1, .{ .alpha = 128 });
-    var local = try layerLocalSelection(std.testing.allocator, selection, .{ .horizontal = 2, .vertical = -1 });
+    var local = try selection.inLayer(std.testing.allocator, 2, -1);
     defer local.deinit();
     try std.testing.expectEqual(@as(u8, 128), local.coverage(1, 2));
     try std.testing.expectEqual(@as(u8, 0), local.coverage(3, 1));
+}
+
+test "PDN effects respect ancestor locks and skip non-overlapping selections without adding history" {
+    var editor = try paintz.Editor.init(std.testing.allocator, 5, 4);
+    defer editor.deinit();
+    const document = &editor.document;
+    document.layers.items[0].group = true;
+    document.layers.items[0].locked = true;
+    document.layers.items[0].offset_x = 1;
+    const options: paintz.pdn.Options = .{ .dotnet = "missing", .host = "unused", .paint_net_directory = "unused", .plugin = "unused", .type_name = "Fixture" };
+    try std.testing.expectError(error.GroupHasNoPixels, applyPdnEffect(std.testing.io, &editor, options));
+    try document.addLayer("Child");
+    try document.setParent(document.active, document.layers.items[0].id);
+    try std.testing.expectError(error.LayerLocked, applyPdnEffect(std.testing.io, &editor, options));
+    document.layers.items[0].locked = false;
+    document.layers.items[document.active].offset_x = 1;
+    document.selection = try paintz.Selection.init(std.testing.allocator, 5, 4);
+    try document.selection.?.mask.set(1, 1, .{ .alpha = 255 });
+    try applyPdnEffect(std.testing.io, &editor, options);
+    try std.testing.expectEqual(1, editor.nodes.items.len);
+    try std.testing.expectEqual(255, document.selection.?.coverage(1, 1));
 }
 
 fn demo(init: std.process.Init, output: ?[]const u8) !void {
@@ -607,7 +621,7 @@ pub fn main(init: std.process.Init) !void {
                 const separator = std.mem.indexOfScalar(u8, text, '=') orelse break :result error.InvalidArguments;
                 property.* = .{ .name = text[0..separator], .value = parseFloat(text[separator + 1 ..]) catch break :result error.InvalidArguments };
             }
-            applyPdnEffect(init, &editor, .{
+            applyPdnEffect(init.io, &editor, .{
                 .dotnet = arguments[4],
                 .host = arguments[5],
                 .paint_net_directory = arguments[6],

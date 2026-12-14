@@ -217,10 +217,7 @@ pub const Session = struct {
                 }
                 command.points = local_points.?;
                 if (document.selection) |selection| {
-                    local_selection = try core.Selection.init(allocator, document.width, document.height);
-                    for (0..document.height) |row| for (0..document.width) |column| {
-                        try local_selection.?.mask.set(@intCast(column), @intCast(row), .{ .alpha = selection.coverage(@as(i32, @intCast(column)) + offset.horizontal, @as(i32, @intCast(row)) + offset.vertical) });
-                    };
+                    local_selection = try selection.inLayer(allocator, offset.horizontal, offset.vertical);
                 }
             }
         }
