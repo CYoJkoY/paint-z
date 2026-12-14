@@ -73,6 +73,9 @@ named effect properties as trailing `name=value` arguments. The host also has
 a protocol-level `describe` operation that discovers a property's name, value
 kind, default value and enum choices from a real `PropertyBasedEffect`; it does
 not invent numeric bounds or claim to reproduce Paint.NET's IndirectUI dialog.
+Property values are converted strictly: booleans accept only 0 or 1, integer
+properties require whole numbers within range, and out-of-range, non-finite or
+undefined enum values fail before rendering instead of being rounded or coerced.
 Real discovery is asserted for the sample GaussianBlurPlus plugin in
 `tests/pdn-real.mjs` when Paint.NET 5.x and .NET 11 are installed. This is
   not full Paint.NET plugin compatibility: Paint.NET's official v5 SDK presents

@@ -204,11 +204,7 @@ static object? CreateConfigToken(object effect, Type effectType, Assembly effect
             .OrderByDescending(candidate => InheritanceDepth(candidate.DeclaringType))
             .First();
         var valueType = valueProperty.PropertyType;
-        var converted = valueType == typeof(bool) ? (object)(value != 0)
-            : valueType == typeof(int) ? checked((int)Math.Round(value))
-            : valueType == typeof(float) ? (float)value
-            : valueType.IsEnum ? Enum.ToObject(valueType, checked((int)Math.Round(value)))
-            : Convert.ChangeType(value, valueType, System.Globalization.CultureInfo.InvariantCulture);
+        var converted = ConvertPropertyValue(name, value, valueType);
         valueProperty.SetValue(property, converted);
     }
 
@@ -217,6 +213,43 @@ static object? CreateConfigToken(object effect, Type effectType, Assembly effect
         .Single(candidate => candidate.GetParameters().Length == 1 && candidate.GetParameters()[0].ParameterType == collectionType);
     return constructor.Invoke([properties]);
 }
+
+static object ConvertPropertyValue(string name, double value, Type valueType)
+{
+    if (valueType == typeof(bool))
+    {
+        if (value is not (0 or 1)) throw new InvalidDataException($"Boolean property '{name}' accepts only 0 or 1.");
+        return value == 1;
+    }
+
+    if (!IsNumeric(valueType) && !valueType.IsEnum)
+        throw new InvalidDataException($"Property '{name}' has unsupported type {valueType.Name}.");
+    var targetType = valueType.IsEnum ? Enum.GetUnderlyingType(valueType) : valueType;
+    if (IsInteger(targetType) && value != Math.Truncate(value))
+        throw new InvalidDataException($"Integer property '{name}' requires a whole number.");
+
+    object converted;
+    try
+    {
+        converted = Convert.ChangeType(value, targetType, System.Globalization.CultureInfo.InvariantCulture);
+    }
+    catch (Exception error) when (error is OverflowException or InvalidCastException or FormatException)
+    {
+        throw new InvalidDataException($"Property '{name}' is outside the range of {valueType.Name}.", error);
+    }
+
+    if (converted is float single && !float.IsFinite(single))
+        throw new InvalidDataException($"Property '{name}' is outside the finite range of Single.");
+
+    if (!valueType.IsEnum) return converted;
+    var enumValue = Enum.ToObject(valueType, converted);
+    if (!Enum.IsDefined(valueType, enumValue)) throw new InvalidDataException($"Property '{name}' is not a defined {valueType.Name} value.");
+    return enumValue;
+}
+
+static bool IsInteger(Type type) => Type.GetTypeCode(type) is
+    TypeCode.Byte or TypeCode.SByte or TypeCode.Int16 or TypeCode.UInt16 or TypeCode.Int32 or TypeCode.UInt32 or
+    TypeCode.Int64 or TypeCode.UInt64;
 
 static Assembly LoadPdnAssembly(string paintNetDirectory, string name) =>
     AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.Combine(paintNetDirectory, $"{name}.dll"));

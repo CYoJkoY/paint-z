@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using PaintDotNet;
 using PaintDotNet.Effects;
+using PaintDotNet.PropertySystem;
 using PaintZ.SampleChannels;
 
 namespace PaintZ.ClassicSample;
@@ -45,6 +46,32 @@ public sealed class ConstructorProbe : ChannelEffect
 {
     public ConstructorProbe() : base("Constructor probe") => throw new InvalidOperationException("Constructor invoked");
     protected override ColorBgra Transform(ColorBgra pixel) => pixel;
+}
+
+public sealed class TypedPropertyProbe : PropertyBasedEffect
+{
+    public TypedPropertyProbe() : base("Typed property probe", (Image?)null, null, new EffectOptions()) { }
+
+    protected override PropertyCollection OnCreatePropertyCollection() => new(
+    [
+        new Int32Property("Steps", 2, 0, 10),
+        new BooleanProperty("Enabled", true),
+    ]);
+
+    protected override void OnRender(Rectangle[] regions, int startIndex, int length)
+    {
+        var steps = Token.GetProperty<Int32Property>("Steps").Value;
+        var enabled = Token.GetProperty<BooleanProperty>("Enabled").Value;
+        foreach (var region in regions.AsSpan(startIndex, length))
+        for (var row = region.Top; row < region.Bottom; row++)
+        for (var column = region.Left; column < region.Right; column++)
+        {
+            var pixel = SrcArgs.Surface[column, row];
+            DstArgs.Surface[column, row] = enabled
+                ? ColorBgra.FromBgra(pixel.B, pixel.G, (byte)Math.Min(255, pixel.R + steps), pixel.A)
+                : pixel;
+        }
+    }
 }
 
 public sealed class Unrelated { }
