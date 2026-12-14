@@ -55,7 +55,7 @@ Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不�
 | 文字 | 浏览器支持可编辑的字体族选择、粗体/斜体、对齐与样式持久化；原文和渲染像素同时保存；CLI 内置 ASCII 位图字体 | 原生渲染仍不支持系统字体及中文，浏览器字体依赖本机安装 | P1 |
 | 文件 | Zig PNG/BMP/TGA/PPM；CRC 工程 PZDOC001–005；OpenRaster `.ora` 图层导入/导出；Paint.NET `.pdn` 图层导入/导出，导出使用 gzip 分块；PSD v1 分层 RGB 8-bit 导入/导出，支持嵌套组、raw/PackBits、`luni` 名称、偏移、不透明度和可映射混合模式 | PSD 导入/导出有本项目往返及 psd-tools 1.28.0 独立读取证据；尚未在 Photoshop/GIMP/Krita GUI 验证。图层蒙版、剪切、混合范围和未知混合模式仍拒绝；不支持 PSB/16-bit/CMYK；JPEG/WebP 等依赖浏览器；PDN 导出不支持图层组且仅支持 Paint.NET 4 的 14 种混合模式；`.ora` 不保留文字可编辑性、选区、锁定、组与偏移 | P1 |
 | 性能 | 稀疏存储及 COW 快照；后台可取消预览；`tests/benchmark.mjs` 记录 composite/编码基线 | composite/多数算法仍扫描全画布；无局部重绘、GPU 或已证实大图性能 | P1 |
-| 插件 | .NET 8 自定义 `IPaintZEffect` 宿主；.NET 11 真实 Paint.NET 5.2.1 经典 `Flip.dll` 逐字节通过测试；Zig CLI `pdn-effect` 可对活动图层运行外部宿主，提供全程截止时间、响应校验与失败事务回滚，并在宿主返回后按文档选择（硬边与羽化覆盖率）把插件输出合成回原图 | 当前真实插件路径仅覆盖无属性 UI 的经典 Effect；插件仍收到全画布渲染与全画布选择对象，不能查询真实选区几何或 ROI，效果属性也未传递；未覆盖 `EffectConfigDialog`、FileType、GPU API、插件依赖、区域渲染和非 Windows；进程边界不是安全沙箱；paint.c C API 与 paintdotjs JS API 也未实现 | P0 |
+| 插件 | .NET 8 自定义 `IPaintZEffect` 宿主；.NET 11 真实 Paint.NET 5.2.1 经典 `Flip.dll` 逐字节通过测试；Zig CLI `pdn-effect` 可对活动图层运行外部宿主，提供全程截止时间、响应校验与失败事务回滚，把选择边界框作为 ROI 传给宿主，并在宿主返回后按文档选择（硬边与羽化覆盖率）把插件输出合成回原图；空选区不启动宿主 | 当前真实插件路径仅覆盖无属性 UI 的经典 Effect；插件仍渲染整层画布，ROI 只是边界框（不含逐像素覆盖率），效果属性未传递；未覆盖 `EffectConfigDialog`、FileType、GPU API、插件依赖、非 Windows；进程边界不是安全沙箱；paint.c C API 与 paintdotjs JS API 也未实现 | P0 |
 | 交互/交付 | 暗色 Web 多文档标签、标尺/网格/缩放、CLI | 无原生 GUI、安装包、离线/自动恢复、偏好持久化；文档快照目前只驻留内存；paintdotjs 是有价值的 Web 工作流参照 | P2 |
 
 ## 本轮选择及架构理由

@@ -52,13 +52,13 @@ try
     using var destinationArgs = (IDisposable)Activator.CreateInstance(renderArgsType, destinationSurface)!;
     var environmentType = effectsCoreAssembly.GetType("PaintDotNet.Effects.EffectEnvironmentParameters", throwOnError: true)!;
     var environment = environmentType.GetProperty("DefaultParameters", BindingFlags.Static | BindingFlags.Public)!.GetValue(null)!;
-    var selectionInfo = CreateSelectionInfo(effectsCoreAssembly, coreAssembly, primitiveAssembly, request.Width, request.Height);
+    var selectionInfo = CreateSelectionInfo(effectsCoreAssembly, coreAssembly, primitiveAssembly, request.Roi);
     environmentType.GetField("selectionInfo", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(environment, selectionInfo);
     var environmentProperty = effectType.BaseType!.GetProperty("EnvironmentParameters", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
     (environmentProperty.SetMethod ?? environmentProperty.GetSetMethod(nonPublic: true))!.Invoke(effect, [environment]);
 
     var render = effectType.GetMethods(BindingFlags.Instance | BindingFlags.Public).Single(method => method.Name == "Render" && method.GetParameters().Length == 6);
-    var rois = new[] { new Rectangle(0, 0, request.Width, request.Height) };
+    var rois = new[] { new Rectangle(request.Roi.X, request.Roi.Y, request.Roi.Width, request.Roi.Height) };
     render.Invoke(effect, [null, destinationArgs, sourceArgs, rois, 0, rois.Length]);
     if (renderArgsType.GetProperty("Surface")?.GetValue(destinationArgs) is null)
         throw new InvalidDataException("The effect did not produce a destination surface.");
@@ -83,9 +83,10 @@ catch (Exception error)
 
 static void Validate(Request request)
 {
-    if (request.ProtocolVersion != 1) throw new InvalidDataException("Unsupported protocol version.");
+    if (request.ProtocolVersion != 2) throw new InvalidDataException("Unsupported protocol version.");
     if (string.IsNullOrWhiteSpace(request.TypeName) || request.TypeName.Length > 256) throw new InvalidDataException("Invalid effect type name.");
     if (request.Width is < 1 or > maximumDimension || request.Height is < 1 or > maximumDimension) throw new InvalidDataException("Invalid image dimensions.");
+    if (request.Roi.X < 0 || request.Roi.Y < 0 || request.Roi.Width < 1 || request.Roi.Height < 1 || request.Roi.X + request.Roi.Width > request.Width || request.Roi.Y + request.Roi.Height > request.Height) throw new InvalidDataException("Invalid region of interest.");
     var expectedBytes = checked((long)request.Width * request.Height * 4);
     if (expectedBytes > maximumBytes || Convert.FromBase64String(request.Pixels).LongLength != expectedBytes) throw new InvalidDataException("Invalid RGBA buffer length.");
 }
@@ -93,13 +94,13 @@ static void Validate(Request request)
 static Assembly LoadPdnAssembly(string paintNetDirectory, string name) =>
     AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.Combine(paintNetDirectory, $"{name}.dll"));
 
-static object CreateSelectionInfo(Assembly effectsCoreAssembly, Assembly coreAssembly, Assembly primitiveAssembly, int width, int height)
+static object CreateSelectionInfo(Assembly effectsCoreAssembly, Assembly coreAssembly, Assembly primitiveAssembly, Roi roi)
 {
     var selectionInfoType = effectsCoreAssembly.GetType("PaintDotNet.Effects.EffectSelectionInfo", throwOnError: true)!;
     var selectionRegionType = coreAssembly.GetType("PaintDotNet.PdnRegion", throwOnError: true)!;
-    var selectionRegion = Activator.CreateInstance(selectionRegionType, new Rectangle(0, 0, width, height))!;
+    var selectionRegion = Activator.CreateInstance(selectionRegionType, new Rectangle(roi.X, roi.Y, roi.Width, roi.Height))!;
     var rectType = primitiveAssembly.GetType("PaintDotNet.Rendering.RectInt32", throwOnError: true)!;
-    var bounds = Activator.CreateInstance(rectType, 0, 0, width, height)!;
+    var bounds = Activator.CreateInstance(rectType, roi.X, roi.Y, roi.Width, roi.Height)!;
     var constructor = selectionInfoType.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
         .Single(candidate => candidate.GetParameters().Length == 2 && candidate.GetParameters()[0].ParameterType == selectionRegionType);
     return constructor.Invoke([selectionRegion, bounds]);
@@ -116,5 +117,6 @@ static void UnpackBgra(uint bgra, byte[] rgba, int offset)
     rgba[offset + 3] = (byte)(bgra >> 24);
 }
 
-sealed record Request(int ProtocolVersion, string TypeName, int Width, int Height, string Pixels);
+sealed record Roi(int X, int Y, int Width, int Height);
+sealed record Request(int ProtocolVersion, string TypeName, int Width, int Height, Roi Roi, string Pixels);
 sealed record Response(int ProtocolVersion, int Width, int Height, string Pixels);

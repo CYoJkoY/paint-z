@@ -55,8 +55,9 @@ node web/serve.mjs 8080
 
 The Zig CLI can invoke the real classic effect host with `pdn-effect`. This is
 not full Paint.NET plugin compatibility: property/IndirectUI surfaces,
-`EffectConfigDialog`, FileType and GPU effects, plug-in dependencies, selection
-and region rendering, and non-Windows platforms remain unsupported. The process
+`EffectConfigDialog`, FileType and GPU effects, plug-in dependencies,
+per-pixel selection coverage and region-limited rendering, and non-Windows
+platforms remain unsupported. The process
 boundary manages lifecycle and timeouts but is not a security sandbox. See
 [`docs/decisions/implemented/architecture/2026-12-13-plugin-compatibility-boundary.md`](docs/decisions/implemented/architecture/2026-12-13-plugin-compatibility-boundary.md)
 for the verified scope and remaining compatibility gaps.
@@ -81,10 +82,12 @@ TGA) and keeps the layer stack for `.pzdoc`, OpenRaster `.ora` and Paint.NET
 `pdn-effect` applies a Paint.NET classic `Effect` to the active layer and saves
 the result. It commits the change as one editor history transaction, clips the
 result through the active selection (including feathered coverage), and accepts
-paths with spaces through normal process argument quoting. The plugin still
-receives a full-surface render with an all-canvas Paint.NET selection object;
-selection-sensitive plugins are not yet equivalent to Paint.NET's interactive
-host. For example, pass
+paths with spaces through normal process argument quoting. The selection's
+bounding box is sent to the host as the region of interest, so plugins can query
+the real selection bounds; the plugin still renders the full layer surface and
+the ROI carries no per-pixel coverage, so selection-sensitive plugins are not
+yet equivalent to Paint.NET's interactive host. An empty selection returns the
+layer unchanged without starting the host. For example, pass
 `Flip.FlipHEffect` with Paint.NET's `Effects/Flip.dll`. The host requires the
 matching .NET 11 SDK/runtime and a built `PaintZ.RealPdnHost.dll`; build it with
 `dotnet build pdn-host/PaintZ.RealPdnHost/PaintZ.RealPdnHost.csproj`. Set

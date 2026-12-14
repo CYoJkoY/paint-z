@@ -8,6 +8,7 @@ if (mode === 'no-input') {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const request = JSON.parse(Buffer.concat(chunks));
+  if (request.protocolVersion !== 2 || !request.roi) process.exit(2);
   if (mode === 'closed-output') {
     closeSync(1);
     closeSync(2);
@@ -24,6 +25,6 @@ if (mode === 'no-input') {
       pixels[index + 1] = 255 - pixels[index + 1];
       pixels[index + 2] = 255 - pixels[index + 2];
     }
-    process.stdout.write(JSON.stringify({ ...request, pixels: pixels.toString('base64') }));
-  } else process.stdout.write(JSON.stringify(request));
+    process.stdout.write(JSON.stringify({ ...request, protocolVersion: 1, pixels: pixels.toString('base64') }));
+  } else process.stdout.write(JSON.stringify({ ...request, protocolVersion: 1 }));
 }

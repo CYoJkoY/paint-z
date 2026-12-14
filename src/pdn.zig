@@ -42,16 +42,21 @@ fn validate(options: Options, surface: Surface) !void {
     if (options.dotnet.len == 0 or options.host.len == 0 or options.plugin.len == 0 or options.paint_net_directory.len == 0) return error.InvalidHostPath;
 }
 
-const JsonRequest = struct { protocolVersion: u32, typeName: []const u8, width: u32, height: u32, pixels: []const u8 };
+const Roi = struct { x: u32, y: u32, width: u32, height: u32 };
+const JsonRequest = struct { protocolVersion: u32, typeName: []const u8, width: u32, height: u32, roi: Roi, pixels: []const u8 };
 const JsonResponse = struct { protocolVersion: u32, width: u32, height: u32, pixels: []const u8 };
 
-pub fn encodeRequest(allocator: Allocator, type_name: []const u8, surface: Surface, rgba: []const u8) ![]u8 {
+pub fn encodeRequest(allocator: Allocator, type_name: []const u8, surface: Surface, rgba: []const u8, roi: Roi) ![]u8 {
     var output: std.Io.Writer.Allocating = .init(allocator);
     errdefer output.deinit();
-    try output.writer.print("{{\"protocolVersion\":1,\"typeName\":{f},\"width\":{d},\"height\":{d},\"pixels\":\"", .{
+    try output.writer.print("{{\"protocolVersion\":2,\"typeName\":{f},\"width\":{d},\"height\":{d},\"roi\":{{\"x\":{d},\"y\":{d},\"width\":{d},\"height\":{d}}},\"pixels\":\"", .{
         std.json.fmt(type_name, .{}),
         surface.width,
         surface.height,
+        roi.x,
+        roi.y,
+        roi.width,
+        roi.height,
     });
     try std.base64.standard.Encoder.encodeWriter(&output.writer, rgba);
     try output.writer.writeAll("\"}");
@@ -86,8 +91,22 @@ pub fn decodeResponse(allocator: Allocator, width: u32, height: u32, json: []con
 /// a malformed surface this returns an error and never a partial surface. The
 /// caller owns the returned surface. The process boundary is a lifecycle
 /// boundary, not a security sandbox.
+fn roiFor(selection: ?*const Selection, surface: Surface) Roi {
+    const chosen = selection orelse return .{ .x = 0, .y = 0, .width = surface.width, .height = surface.height };
+    const bounds = chosen.bounds() orelse return .{ .x = 0, .y = 0, .width = 0, .height = 0 };
+    return .{
+        .x = @intCast(bounds.left),
+        .y = @intCast(bounds.top),
+        .width = @intCast(bounds.right - bounds.left),
+        .height = @intCast(bounds.bottom - bounds.top),
+    };
+}
+
 pub fn render(allocator: Allocator, io: Io, options: Options, source: Surface) !Surface {
     try validate(options, source);
+    if (options.selection) |selection| {
+        if (selection.bounds() == null) return source.clone();
+    }
     const pixel_count = std.math.mul(usize, @as(usize, source.width), source.height) catch return error.InvalidDimensions;
     const byte_count = std.math.mul(usize, pixel_count, 4) catch return error.InvalidDimensions;
     const rgba = try allocator.alloc(u8, byte_count);
@@ -100,7 +119,8 @@ pub fn render(allocator: Allocator, io: Io, options: Options, source: Surface) !
         rgba[offset + 2] = color.blue;
         rgba[offset + 3] = color.alpha;
     };
-    const request_json = try encodeRequest(allocator, options.type_name, source, rgba);
+    const roi = roiFor(options.selection, source);
+    const request_json = try encodeRequest(allocator, options.type_name, source, rgba, roi);
     defer allocator.free(request_json);
 
     const argv = [_][]const u8{ options.dotnet, options.host, options.paint_net_directory, options.plugin };
@@ -199,11 +219,12 @@ test "request encoding quotes type names and round-trips pixels" {
     try surface.set(0, 0, .{ .red = 1, .green = 2, .blue = 3, .alpha = 4 });
     try surface.set(1, 0, .{ .red = 5, .green = 6, .blue = 7, .alpha = 8 });
     const rgba = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
-    const json = try encodeRequest(std.testing.allocator, "Sample.Effect\"x", surface, &rgba);
+    const json = try encodeRequest(std.testing.allocator, "Sample.Effect\"x", surface, &rgba, .{ .x = 0, .y = 0, .width = 2, .height = 1 });
     defer std.testing.allocator.free(json);
     var parsed = try std.json.parseFromSlice(JsonRequest, std.testing.allocator, json, .{});
     defer parsed.deinit();
     try std.testing.expectEqualStrings("Sample.Effect\"x", parsed.value.typeName);
+    try std.testing.expectEqual(Roi{ .x = 0, .y = 0, .width = 2, .height = 1 }, parsed.value.roi);
     try std.testing.expectEqual(@as(u32, 2), parsed.value.width);
     const flipped = [_]u8{ 5, 6, 7, 8, 1, 2, 3, 4 };
     var response_buffer: [64]u8 = undefined;
@@ -248,7 +269,7 @@ test "process client validates success and rejects failed or malformed hosts" {
     }
 }
 
-test "process client clips plugin output through feathered document selection" {
+test "process client sends selection ROI and clips output through feathered selection" {
     var source = try Surface.init(std.testing.allocator, 2, 1);
     defer source.deinit();
     try source.set(0, 0, .{ .red = 20, .green = 40, .blue = 60, .alpha = 255 });
@@ -269,6 +290,25 @@ test "process client clips plugin output through feathered document selection" {
     defer result.deinit();
     try std.testing.expect(result.get(0, 0).eql(.{ .red = 235, .green = 215, .blue = 195, .alpha = 255 }));
     try std.testing.expect(result.get(1, 0).eql(.{ .red = 127, .green = 127, .blue = 127, .alpha = 255 }));
+}
+
+test "selection ROI is the selection bounds and an empty selection skips the host" {
+    var source = try Surface.init(std.testing.allocator, 4, 3);
+    defer source.deinit();
+    var selection = try Selection.init(std.testing.allocator, 4, 3);
+    defer selection.deinit();
+    try selection.mask.set(1, 1, .{ .alpha = 200 });
+    try selection.mask.set(2, 2, .{ .alpha = 90 });
+    try std.testing.expectEqual(Roi{ .x = 1, .y = 1, .width = 2, .height = 2 }, roiFor(&selection, source));
+    try std.testing.expectEqual(Roi{ .x = 0, .y = 0, .width = 4, .height = 3 }, roiFor(null, source));
+    // An empty selection returns the source unchanged without spawning the host:
+    // the host path here does not exist, so a spawn attempt would fail.
+    var empty = try Selection.init(std.testing.allocator, 4, 3);
+    defer empty.deinit();
+    const options: Options = .{ .dotnet = "missing-dotnet", .host = "missing-host", .paint_net_directory = "unused", .plugin = "unused", .type_name = "Fixture", .selection = &empty };
+    var result = try render(std.testing.allocator, std.testing.io, options, source);
+    defer result.deinit();
+    try std.testing.expect(result.get(1, 1).eql(source.get(1, 1)));
 }
 
 test "process deadline covers blocked input and closed output before exit" {

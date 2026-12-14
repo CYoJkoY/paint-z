@@ -21,10 +21,11 @@ const source = [
   100, 110, 120, 255, 130, 140, 150, 128, 160, 170, 180, 64,
 ];
 const request = {
-  protocolVersion: 1,
+  protocolVersion: 2,
   typeName: 'Flip.FlipHEffect',
   width: 3,
   height: 2,
+  roi: { x: 0, y: 0, width: 3, height: 2 },
   pixels: Buffer.from(source).toString('base64'),
 };
 const result = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
@@ -49,4 +50,12 @@ const malformed = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
 });
 assert.notEqual(malformed.status, 0, 'invalid images must fail before plugin execution');
 assert.equal(malformed.stdout, '', 'failed plugin calls must not return partial output');
+
+const badRoi = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
+  input: JSON.stringify({ ...request, roi: { x: 2, y: 0, width: 2, height: 2 } }),
+  encoding: 'utf8',
+  env: { ...process.env, DOTNET_ReadyToRun: '0' },
+});
+assert.notEqual(badRoi.status, 0, 'regions outside the surface must be rejected');
+assert.equal(badRoi.stdout, '', 'rejected regions must not return partial output');
 console.log('PASS: actual Paint.NET Flip.dll, .NET 11 host, 3x2 RGBA output and failure atomicity');
