@@ -286,8 +286,8 @@ python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
   the rendered pixels alongside the editable text.
 - JPEG import and export are native in the Zig core: export is baseline 4:4:4,
   quality 92, transparency composited over white; import decodes baseline
-  Huffman streams (any sampling factors) and rejects progressive scans, restart
-  intervals and 12-bit precision. WebP, GIF and AVIF remain browser-side.
+  Huffman streams (any sampling factors), including restart intervals; progressive
+  scans and 12-bit precision remain unsupported. WebP, GIF and AVIF remain browser-side.
 - The browser editor and the CLI share the same core, but the UI is intentionally
   a single document with no plugin system.
 

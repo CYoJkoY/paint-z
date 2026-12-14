@@ -111,5 +111,8 @@ flate 压缩；JPEG 导入与导出均由 Zig 核心处理（导出为基线 4:4
 导入为标准基线 Huffman 解码，测试与 Pillow 独立解码对照），WebP/GIF/AVIF
 仍由浏览器处理。
 
+JPEG 基线解码现在也支持 DRI 重启间隔，并校验 RST 标记序列、逐间隔重置 DC
+预测器；渐进式 JPEG 与 12-bit 精度仍不支持。文件能力表中的旧限制说明应以此为准。
+
 PSD 组导出的独立读取证据、解析器对组名的语义以及尚未完成的 GUI 互操作验证，见
 `docs/decisions/implemented/feature/2026-12-14-psd-layered-group-export.md`。

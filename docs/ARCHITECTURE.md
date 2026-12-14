@@ -247,8 +247,9 @@ strict CRC, trailing-data and truncation checks), plus BMP (24/32-bit,
 `BI_BITFIELDS` alpha masks), TGA (true-colour, RLE, both origins) and PPM P6
 codecs. `src/jpeg.zig` encodes baseline 4:4:4 JPEG and decodes baseline Huffman
 streams: DQT/DHT/SOF0-2/SOS parsing, canonical Huffman tables, inverse DCT and
-nearest-neighbour chroma upsampling to opaque RGB. It rejects progressive scans,
-restart intervals, 12-bit precision and multi-scan files with explicit errors.
+nearest-neighbour chroma upsampling to opaque RGB. Baseline restart intervals
+are decoded with sequence-checked RST markers and reset DC predictors. Progressive
+scans, 12-bit precision and multi-scan files remain unsupported.
 The decode test compares against a Pillow-decoded fixture with a per-channel
 tolerance, so encoder and decoder cannot share the same mistake unnoticed.
 `src/project.zig` defines the native `PZDOC001`-`PZDOC005` formats with
