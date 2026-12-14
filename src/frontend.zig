@@ -782,7 +782,7 @@ test "layer import preserves pixels and text brought into view by negative offse
     try std.testing.expectEqual(core.FontFamily.monospace, document.layers.items[3].text.?.font_family);
     try std.testing.expect(document.layers.items[3].text.?.bold);
     try std.testing.expectEqual(@as(usize, 1), session.editor.undoCount());
-    try session.editor.undo();
+    try std.testing.expect(try session.editor.undo());
     try std.testing.expectEqual(@as(usize, 1), session.editor.document.layers.items.len);
 }
 
