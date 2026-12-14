@@ -291,7 +291,7 @@ python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
   quality 92, transparency composited over white; import decodes baseline
   Huffman streams (any sampling factors), including restart intervals; progressive
   scans and 12-bit precision remain unsupported. GIF import/export is native in the Zig core
-  (single-frame export with a 256-colour palette; animated GIFs import their frames).
+  (single-frame export with a 256-colour palette; animated GIFs import one layer per frame, named with its delay).
   WebP and AVIF remain browser-side.
 - The browser editor and the CLI share the same core, but the UI is intentionally
   a single document with no plugin system.
