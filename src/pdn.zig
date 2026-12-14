@@ -1,7 +1,7 @@
 const std = @import("std");
 const Surface = @import("surface.zig").Surface;
 const Selection = @import("selection.zig").Selection;
-const blend = @import("blend.zig");
+const effects = @import("effects.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -173,8 +173,8 @@ pub fn render(allocator: Allocator, io: Io, options: Options, source: Surface) !
             const x: i32 = @intCast(column);
             const y: i32 = @intCast(row);
             const coverage = selection.coverage(x, y);
-            if (coverage == 0) continue;
-            try rendered.set(x, y, blend.composite(source.get(x, y), rendered.get(x, y), .normal, coverage));
+            if (coverage == 255) continue;
+            try rendered.set(x, y, effects.mix(source.get(x, y), rendered.get(x, y), coverage));
         };
     }
     return rendered;
@@ -314,14 +314,18 @@ test "process client validates success and rejects failed or malformed hosts" {
 }
 
 test "process client sends selection ROI and clips output through feathered selection" {
-    var source = try Surface.init(std.testing.allocator, 2, 1);
+    var source = try Surface.init(std.testing.allocator, 5, 1);
     defer source.deinit();
     try source.set(0, 0, .{ .red = 20, .green = 40, .blue = 60, .alpha = 255 });
     try source.set(1, 0, .{ .red = 80, .green = 100, .blue = 120, .alpha = 255 });
-    var selection = try Selection.init(std.testing.allocator, 2, 1);
+    try source.set(2, 0, .{ .red = 40, .alpha = 170 });
+    try source.set(3, 0, .{ .green = 100, .alpha = 64 });
+    try source.set(4, 0, .{ .blue = 150, .alpha = 255 });
+    var selection = try Selection.init(std.testing.allocator, 5, 1);
     defer selection.deinit();
     try selection.mask.set(0, 0, .{ .alpha = 255 });
     try selection.mask.set(1, 0, .{ .alpha = 128 });
+    try selection.mask.set(3, 0, .{ .alpha = 255 });
     const options: Options = .{
         .dotnet = "node",
         .host = "tests/pdn-fixture.mjs",
@@ -333,7 +337,10 @@ test "process client sends selection ROI and clips output through feathered sele
     var result = try render(std.testing.allocator, std.testing.io, options, source);
     defer result.deinit();
     try std.testing.expect(result.get(0, 0).eql(.{ .red = 235, .green = 215, .blue = 195, .alpha = 255 }));
-    try std.testing.expect(result.get(1, 0).eql(.{ .red = 127, .green = 127, .blue = 127, .alpha = 255 }));
+    try std.testing.expect(result.get(1, 0).eql(.{ .red = 128, .green = 128, .blue = 128, .alpha = 255 }));
+    try std.testing.expect(result.get(2, 0).eql(source.get(2, 0)));
+    try std.testing.expect(result.get(3, 0).eql(.{ .red = 255, .green = 155, .blue = 255, .alpha = 64 }));
+    try std.testing.expect(result.get(4, 0).eql(source.get(4, 0)));
 }
 
 test "selection ROI is the selection bounds and an empty selection skips the host" {
