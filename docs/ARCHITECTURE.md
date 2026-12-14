@@ -175,15 +175,21 @@ For an offset active layer the selection mask is first sampled at the layer's
 accumulated offset, matching how other layer-local tools consume document
 coordinates.
 
-The real-PDN host proves classic `Effect` pixel compatibility for one real
-plug-in; it is **not full Paint.NET compatibility**. Property values are
+The real-PDN host verifies two BoltBait classic `Effect` plugins. Full Paint.NET
+compatibility remains open. Property values are
 passed, but property UI (IndirectUI), WinForms/`EffectConfigDialog`, FileType and GPU APIs,
 region rendering, cancellation and non-Windows deployment remain
 unimplemented, and a separate process is a lifecycle boundary, not a security
 sandbox. The CLI dispatches classic effects; the Wasm editor cannot load .NET
 assemblies.
 
-The real host protocol also supports `action: "describe"`: it creates the
+Protocol 3 supports `action: "list"` for one assembly. The host filters exported
+types by shared CLR `Effect` identity, visibility and a public parameterless
+constructor. It skips abstract and open generic classes and orders names ordinally.
+`pdn-list` checks the response version and unique, nonempty type names before
+printing. Discovery runs no effect constructors. Loading a DLL still requires trust.
+
+The real host protocol also supports `action: "describe"`. It creates the
 effect's property collection and returns names, primitive kinds, current
 default values and enum member names. This is metadata discovery only; it does
 not construct IndirectUI controls, expose inferred numeric ranges, persist

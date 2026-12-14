@@ -53,6 +53,7 @@ fn validate(options: Options, surface: Surface) !void {
 const Roi = struct { x: u32, y: u32, width: u32, height: u32 };
 const JsonResponse = struct { protocolVersion: u32, width: u32, height: u32, pixels: []const u8 };
 const JsonDescription = struct { protocolVersion: u32, typeName: []const u8, properties: []const JsonProperty };
+const JsonCatalog = struct { protocolVersion: u32, effects: []const []const u8 };
 const JsonProperty = struct { name: []const u8, kind: []const u8, defaultValue: []const u8, choices: []const []const u8 };
 
 pub fn encodeRequest(allocator: Allocator, type_name: []const u8, surface: Surface, rgba: []const u8, roi: Roi, properties: []const PropertyValue) ![]u8 {
@@ -133,6 +134,37 @@ pub fn describe(allocator: Allocator, io: Io, options: Options) ![]u8 {
         if (!std.mem.eql(u8, property.kind, "enum") and property.choices.len != 0) return error.InvalidHostResponse;
     }
     return response;
+}
+
+pub fn listEffects(allocator: Allocator, io: Io, options: Options) ![]u8 {
+    if (options.dotnet.len == 0 or options.host.len == 0 or options.plugin.len == 0 or options.paint_net_directory.len == 0) return error.InvalidHostPath;
+    const request = "{\"protocolVersion\":3,\"action\":\"list\"}";
+    const response = try runHost(allocator, io, options, request, 1024 * 1024);
+    errdefer allocator.free(response);
+    try validateCatalog(allocator, response);
+    return response;
+}
+
+fn validateCatalog(allocator: Allocator, response: []const u8) !void {
+    var parsed = std.json.parseFromSlice(JsonCatalog, allocator, response, .{}) catch return error.InvalidHostResponse;
+    defer parsed.deinit();
+    if (parsed.value.protocolVersion != 1) return error.InvalidHostResponse;
+    var names: std.StringHashMapUnmanaged(void) = .empty;
+    defer names.deinit(allocator);
+    for (parsed.value.effects) |name| {
+        if (name.len == 0 or name.len > maximum_type_name or std.mem.indexOfScalar(u8, name, 0) != null) return error.InvalidHostResponse;
+        if ((try names.getOrPut(allocator, name)).found_existing) return error.InvalidHostResponse;
+    }
+}
+
+test "classic effect catalog requires unique CLI-compatible names and a known protocol" {
+    try validateCatalog(std.testing.allocator, "{\"protocolVersion\":1,\"effects\":[]}");
+    for ([_][]const u8{
+        "{\"protocolVersion\":3,\"effects\":[]}",
+        "{\"protocolVersion\":1,\"effects\":[\"\"]}",
+        "{\"protocolVersion\":1,\"effects\":[\"Sample\",\"Sample\"]}",
+        "{\"protocolVersion\":1,\"effects\":[\"Bad\\u0000Name\"]}",
+    }) |response| try std.testing.expectError(error.InvalidHostResponse, validateCatalog(std.testing.allocator, response));
 }
 
 fn validPropertyKind(kind: []const u8) bool {

@@ -62,12 +62,55 @@ const flipDescription = describe('Flip.FlipHEffect', pluginCopy);
 assert.equal(flipDescription.status, 0, flipDescription.stderr);
 assert.deepEqual(JSON.parse(flipDescription.stdout).properties, []);
 
+function checkCatalog(run) {
+  const list = (path) => {
+    const result = run('pdn-list', dotnet, host, paintNetDirectory, path);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout).effects;
+  };
+  assert.ok(list(pluginCopy).includes(request.typeName));
+  const sampleBuild = spawnSync(dotnet, ['build', 'pdn-host/PaintZ.ClassicSample/PaintZ.ClassicSample.csproj', '--artifacts-path', output, '--nologo'], { encoding: 'utf8' });
+  assert.equal(sampleBuild.status, 0, `${sampleBuild.stdout}\n${sampleBuild.stderr}`);
+  const folder = `${output}/bin/PaintZ.ClassicSample/debug`;
+  const sample = `${folder}/PaintZ.ClassicSample.dll`;
+  const names = list(sample);
+  assert.deepEqual(names, ['PaintZ.ClassicSample.ConstructorProbe', 'PaintZ.ClassicSample.InvertRed', 'PaintZ.ClassicSample.SwapRedBlue']);
+  assert.deepEqual(list(`${folder}/PaintZ.SampleChannels.dll`), []);
+  const rejected = describe('PaintZ.ClassicSample.Unrelated', sample);
+  assert.notEqual(rejected.status, 0);
+  assert.match(rejected.stderr, /public classic Paint.NET effect/);
+  checkSamplePixels(run, sample, names);
+}
+
+function checkSamplePixels(run, sample, names) {
+  const input = `${output}/channels.ppm`;
+  const image = `${output}/processed.ppm`;
+  const header = 'P6\n2 1\n255\n';
+  const ppm = (pixels) => Buffer.concat([Buffer.from(header), Buffer.from(pixels)]);
+  writeFileSync(input, ppm([40, 60, 80, 120, 140, 160]));
+  const apply = (path, name) => run('pdn-effect', input, image, dotnet, host, paintNetDirectory, path, name);
+  const swapped = apply(sample, names[2]);
+  assert.equal(swapped.status, 0, swapped.stderr);
+  assert.deepEqual(readFileSync(image), ppm([80, 60, 40, 160, 140, 120]));
+  const inverted = apply(sample, names[1]);
+  assert.equal(inverted.status, 0, inverted.stderr);
+  const expected = ppm([215, 60, 80, 135, 140, 160]);
+  assert.deepEqual(readFileSync(image), expected);
+  const isolated = `${output}/PaintZ.ClassicSample.dll`;
+  copyFileSync(sample, isolated);
+  assert.notEqual(apply(isolated, names[1]).status, 0);
+  assert.notEqual(apply(sample, names[0]).status, 0);
+  assert.deepEqual(readFileSync(image), expected, 'missing helper or failed constructor preserves the previous export');
+  console.log('PASS: classic effect catalog, independent DLL, pixel output, dependency and constructor failures');
+}
+
 if (process.env.PAINTZ_CLI || process.env.PAINTZ_REQUIRE_PDN_SAMPLES === '1') {
   const cli = process.env.PAINTZ_CLI;
   assert.ok(cli && existsSync(cli), 'CI must build the Zig CLI for real plugin integration');
   const run = (...args) => spawnSync(cli, args, {
     env: { ...process.env, DOTNET_ReadyToRun: '0' }, encoding: 'utf8', timeout: 60000,
   });
+  checkCatalog(run);
   const script = `${output}/offset.txt`;
   const project = `${output}/offset.pzdoc`;
   const image = `${output}/offset.ppm`;

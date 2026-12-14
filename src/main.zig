@@ -14,6 +14,7 @@ const usage =
     \\  paint-z demo [output.png]
     \\  paint-z convert <input> <output>
     \\  paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value ...]
+    \\  paint-z pdn-list <dotnet> <host.dll> <paint.net-dir> <plugin.dll>
     \\  paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
     \\  paint-z effects
     \\  Image formats: PZDOC, ORA, PDN, PSD, PNG, PPM, BMP, TGA, JPEG, GIF, lossless WebP.
@@ -634,15 +635,20 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, command, "effects")) {
             try stdout.writeAll(effect_names ++ "\n");
             break :result {};
-        } else if (std.mem.eql(u8, command, "pdn-describe")) {
-            if (arguments.len != 7) break :result error.InvalidArguments;
-            const description = paintz.pdn.describe(init.gpa, init.io, .{
+        } else if (std.mem.eql(u8, command, "pdn-describe") or std.mem.eql(u8, command, "pdn-list")) {
+            const listing = std.mem.eql(u8, command, "pdn-list");
+            if (arguments.len != @as(usize, if (listing) 6 else 7)) break :result error.InvalidArguments;
+            const options: paintz.pdn.Options = .{
                 .dotnet = arguments[2],
                 .host = arguments[3],
                 .paint_net_directory = arguments[4],
                 .plugin = arguments[5],
-                .type_name = arguments[6],
-            }) catch |err| break :result err;
+                .type_name = if (listing) "" else arguments[6],
+            };
+            const description = if (listing)
+                paintz.pdn.listEffects(init.gpa, init.io, options) catch |err| break :result err
+            else
+                paintz.pdn.describe(init.gpa, init.io, options) catch |err| break :result err;
             defer init.gpa.free(description);
             try stdout.writeAll(description);
             try stdout.writeAll("\n");
@@ -661,7 +667,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 test "usage text lists every implemented subcommand" {
-    inline for (.{ "info", "export", "script", "demo", "pdn-effect", "pdn-describe" }) |command| {
+    inline for (.{ "info", "export", "script", "demo", "pdn-effect", "pdn-list", "pdn-describe" }) |command| {
         try std.testing.expect(std.mem.indexOf(u8, usage, command) != null);
     }
 }
