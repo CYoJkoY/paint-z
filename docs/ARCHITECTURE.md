@@ -32,6 +32,11 @@ an optional selection mask. The active index can be moved, and `composite`
 folds the visible layers bottom to top through `blend.composite`. Layer count
 is capped at 256.
 
+Compositing walks only allocated source tiles and skips fully transparent
+pixels. It clips translated tile pixels against the canvas before blending;
+empty layers and transparent regions therefore avoid per-pixel destination
+work while preserving blend and group-offset semantics.
+
 Layers may also form groups: a layer with `group = true` carries no pixels of
 its own and composites its children recursively (`compositeChildren`), which
 may themselves be groups up to a depth of 32. Every layer has a stable `id` and
@@ -422,6 +427,7 @@ property-based `GaussianBlurPlus.dll`, and compares exact and blended pixels.
 p95) on a 512x512 document, a four-layer 2048x2048 sparse render, an 8px
 stroke plus undo, and 1000 document-tab round trips. It also asserts that the
 full 2048x2048 composite is byte-identical after undo and tab switching. The
-CI verify job runs it on the Windows runner; latest medians there were 5.0ms
-(512x512 composite), 3.0ms (project encode), 139ms (2048x2048 four-layer
-render), 1.5ms (stroke + undo) and 0.06ms (1000 tab round trips).
+CI verify job runs it on the Windows runner; latest medians there were 4.1ms
+(512x512 composite), 3.0ms (project encode), 10.2ms (2048x2048 four-layer
+render, down from 139ms before sparse compositing), 1.4ms (stroke + undo) and
+0.04ms (1000 tab round trips).
