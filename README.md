@@ -134,8 +134,8 @@ assemblies. The command processes the full active layer before clipping to the
 document selection; named properties are passed to classic
 `PropertyBasedEffect` plugins. Property arguments are typed: plain numbers set
 numeric values, `true`/`false` set boolean values, and any other word is sent as
-an enum member name, so `Tint=Blue` and `Tint=2` select the same member when the
-order matches. The host converts by the property's declared type and rejects
+an enum member name. In `TypedPropertyProbe`, `Tint=Blue` and `Tint=9` select
+the same channel. Use the underlying value, never the list index. The host rejects
 unknown members, wrong JSON kinds, non-integers for integer properties and
 out-of-range values before rendering, without returning partial output. The
 paint-z custom `IPaintZEffect` host keeps its numeric property protocol.

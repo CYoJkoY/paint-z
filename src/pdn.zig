@@ -59,7 +59,6 @@ fn validPropertyValue(value: std.json.Value) bool {
     return switch (value) {
         .float => |number| std.math.isFinite(number),
         .integer => true,
-        .number_string => |text| if (std.fmt.parseFloat(f64, text)) |number| std.math.isFinite(number) else |_| false,
         .string => |text| text.len != 0,
         .bool => true,
         else => false,
@@ -86,8 +85,7 @@ pub fn encodeRequest(allocator: Allocator, type_name: []const u8, surface: Surfa
     });
     for (properties, 0..) |property, index| {
         if (index != 0) try output.writer.writeAll(",");
-        try output.writer.print("{f}:", .{std.json.fmt(property.name, .{})});
-        try std.json.stringify(property.value, .{}, &output.writer);
+        try output.writer.print("{f}:{f}", .{ std.json.fmt(property.name, .{}), std.json.fmt(property.value, .{}) });
     }
     try output.writer.writeAll("},\"pixels\":\"");
     try std.base64.standard.Encoder.encodeWriter(&output.writer, rgba);
@@ -357,7 +355,8 @@ test "invalid property values are rejected before a host starts" {
         .null,
         .{ .string = "" },
         .{ .float = std.math.nan(f64) },
-        .{ .array = &.{} },
+        .{ .array = .init(std.testing.allocator) },
+        .{ .number_string = "0x10" },
     };
     for (invalid_values) |value| {
         var invalid = options;

@@ -88,7 +88,7 @@ function checkSamplePixels(run, sample, names) {
   const header = 'P6\n2 1\n255\n';
   const ppm = (pixels) => Buffer.concat([Buffer.from(header), Buffer.from(pixels)]);
   writeFileSync(input, ppm([40, 60, 80, 120, 140, 160]));
-  const apply = (path, name) => run('pdn-effect', input, image, dotnet, host, paintNetDirectory, path, name);
+  const apply = (path, name, ...properties) => run('pdn-effect', input, image, dotnet, host, paintNetDirectory, path, name, ...properties);
   const swapped = apply(sample, names[2]);
   assert.equal(swapped.status, 0, swapped.stderr);
   assert.deepEqual(readFileSync(image), ppm([80, 60, 40, 160, 140, 120]));
@@ -102,8 +102,9 @@ function checkSamplePixels(run, sample, names) {
   assert.notEqual(apply(sample, names[0]).status, 0);
   assert.deepEqual(readFileSync(image), expected, 'missing helper or failed constructor preserves the previous export');
 
-  const typedDescription = describe(names[3], sample);
+  const typedDescription = run('pdn-describe', dotnet, host, paintNetDirectory, sample, names[3]);
   assert.equal(typedDescription.status, 0, typedDescription.stderr);
+  assert.deepEqual(JSON.parse(typedDescription.stdout).properties.find(({ name }) => name === 'Tint').choices, ['Red', 'Green', 'Blue']);
   assert.deepEqual(JSON.parse(typedDescription.stdout).properties.map(({ name, kind, defaultValue }) => ({ name, kind, defaultValue })).sort((left, right) => left.name.localeCompare(right.name)), [
     { name: 'Enabled', kind: 'boolean', defaultValue: 'True' },
     { name: 'Steps', kind: 'number', defaultValue: '2' },
@@ -127,17 +128,18 @@ function checkSamplePixels(run, sample, names) {
     assert.equal(typedRender.status, 0, typedRender.stderr);
     assert.deepEqual([...Buffer.from(JSON.parse(typedRender.stdout).pixels, 'base64')], [enabled ? 43 : 40, 60, 80, 255]);
   }
-  const tintRequest = { ...typedRequest, properties: { Steps: 3, Enabled: true, Tint: 'Blue' } };
-  for (const tint of ['Blue', 2]) {
-    const tinted = spawnSync(dotnet, [host, paintNetDirectory, sample], {
-      input: JSON.stringify({ ...tintRequest, properties: { ...tintRequest.properties, Tint: tint } }),
-      encoding: 'utf8',
-      env: { ...process.env, DOTNET_ReadyToRun: '0' },
-    });
+  const disabled = apply(sample, names[3], 'Enabled=false', 'Tint=Green');
+  assert.equal(disabled.status, 0, disabled.stderr);
+  assert.deepEqual(readFileSync(image), readFileSync(input));
+  const blue = ppm([40, 60, 83, 120, 140, 163]);
+  for (const tint of ['Blue', 9]) {
+    const tinted = apply(sample, names[3], 'Steps=3', 'Enabled=true', `Tint=${tint}`);
     assert.equal(tinted.status, 0, tinted.stderr);
-    assert.deepEqual([...Buffer.from(JSON.parse(tinted.stdout).pixels, 'base64')], [43, 60, 83, 255], 'enum member names and values select the same tint');
+    assert.deepEqual(readFileSync(image), blue, 'enum member names and underlying values select the same channel');
   }
-  for (const [name, tint] of [['Tint', 'Purple'], ['Tint', 3], ['Tint', 0.5], ['Tint', true], ['Steps', 'three'], ['Enabled', 'yes']]) {
+  assert.notEqual(apply(sample, names[3], 'Tint=2').status, 0, 'choice indices are not enum values');
+  assert.deepEqual(readFileSync(image), blue, 'invalid enum preserves the last export');
+  for (const [name, tint] of [['Tint', 'Purple'], ['Tint', '9'], ['Tint', 'Red,Blue'], ['Tint', 3], ['Tint', 0.5], ['Tint', true], ['Steps', 'three'], ['Enabled', 'yes']]) {
     const rejected = spawnSync(dotnet, [host, paintNetDirectory, sample], {
       input: JSON.stringify({ ...typedRequest, properties: { [name]: tint } }),
       encoding: 'utf8',

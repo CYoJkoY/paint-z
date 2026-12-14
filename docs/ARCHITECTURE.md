@@ -194,7 +194,9 @@ box is sent as the region of interest, and named effect properties are applied
 through the host's `PropertyBasedEffect` property collection before rendering.
 Property values are typed JSON: numbers stay numeric, `true`/`false` become
 booleans, and other words are enum member names. The host converts by the
-declared property type (including enum members) and rejects invalid members,
+declared property type. For `StaticListChoiceProperty`, the current boxed enum
+and homogeneous `ValueChoices` determine the type and available options for both
+discovery and rendering. The host rejects invalid members,
 kinds, non-integers and out-of-range values before rendering; a failure returns
 no partial pixels.
 For an offset active layer the selection mask is first sampled at the layer's

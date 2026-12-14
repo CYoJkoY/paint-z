@@ -159,14 +159,25 @@ static PropertyDescriptor[] DescribeProperties(object effect, Type effectType)
             .Where(candidate => candidate.Name == "Value" && candidate.GetIndexParameters().Length == 0 && candidate.GetMethod is not null)
             .OrderByDescending(candidate => InheritanceDepth(candidate.DeclaringType))
             .FirstOrDefault() ?? throw new InvalidDataException($"Effect property has no readable value: {name}");
-        var valueType = valueProperty.PropertyType;
+        var (valueType, choices) = PropertySchema(property, valueProperty);
         var value = valueProperty.GetValue(property);
         var kind = valueType.IsEnum ? "enum" : valueType == typeof(bool) ? "boolean"
             : IsNumeric(valueType) ? "number" : "unsupported";
-        var choices = valueType.IsEnum ? Enum.GetNames(valueType) : [];
         descriptors.Add(new PropertyDescriptor(name, kind, value?.ToString() ?? string.Empty, choices));
     }
     return descriptors.ToArray();
+}
+
+static (Type Type, string[] Choices) PropertySchema(object property, PropertyInfo accessor)
+{
+    var type = accessor.PropertyType;
+    if (type == typeof(object) && accessor.GetValue(property) is Enum current &&
+        property.GetType().GetProperty("ValueChoices")?.GetValue(property) is object[] options &&
+        options.Length > 0 && options.All(option => option?.GetType() == current.GetType()))
+    {
+        return (current.GetType(), options.Select(option => option.ToString()!).ToArray());
+    }
+    return (type, type.IsEnum ? Enum.GetNames(type) : []);
 }
 
 static object? CreatePropertyCollection(object effect, Type effectType)
@@ -203,8 +214,10 @@ static object? CreateConfigToken(object effect, Type effectType, Assembly effect
             .Where(candidate => candidate.Name == "Value" && candidate.GetIndexParameters().Length == 0 && candidate.SetMethod is not null)
             .OrderByDescending(candidate => InheritanceDepth(candidate.DeclaringType))
             .First();
-        var valueType = valueProperty.PropertyType;
+        var (valueType, choices) = PropertySchema(property, valueProperty);
         var converted = ConvertPropertyValue(name, value, valueType);
+        if (valueType.IsEnum && !choices.Contains(converted.ToString()!))
+            throw new InvalidDataException($"Unavailable option for '{name}'.");
         valueProperty.SetValue(property, converted);
     }
 
@@ -222,7 +235,7 @@ static object ConvertPropertyValue(string name, JsonElement value, Type valueTyp
         {
             JsonValueKind.True => true,
             JsonValueKind.False => false,
-            JsonValueKind.Number when value.TryGetDouble(out var numeric) && numeric is 0 or 1 => numeric == 1,
+            JsonValueKind.Number when value.TryGetDouble(out var flag) && flag is 0 or 1 => flag == 1,
             _ => throw new InvalidDataException($"Boolean property '{name}' accepts true, false, 0 or 1."),
         };
     }
@@ -235,9 +248,9 @@ static object ConvertPropertyValue(string name, JsonElement value, Type valueTyp
         if (value.ValueKind == JsonValueKind.String)
         {
             var text = value.GetString()!;
-            if (!Enum.TryParse(valueType, text, ignoreCase: false, out var parsed) || !Enum.IsDefined(valueType, parsed!))
+            if (!Enum.IsDefined(valueType, text))
                 throw new InvalidDataException($"Property '{name}' is not a defined {valueType.Name} member: {text}");
-            return parsed!;
+            return Enum.Parse(valueType, text);
         }
         if (value.ValueKind != JsonValueKind.Number) throw new InvalidDataException($"Enum property '{name}' requires a member name or an integer value.");
     }

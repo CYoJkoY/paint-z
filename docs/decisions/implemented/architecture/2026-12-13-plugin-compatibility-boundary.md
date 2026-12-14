@@ -29,7 +29,7 @@ Paint.NET 5.2.1 便携包的 `Effects` 目录为空。两个经典插件均来�
 
 12. 属性值转换保持严格：布尔属性只接受 `0` 或 `1`；整数类型要求整数值；溢出、非法转换、非有限浮点与未定义的枚举成员都在渲染前失败，宿主返回非零退出码且不产生部分输出。`PaintZ.ClassicSample` 的 `TypedPropertyProbe`（`Int32Property` + `BooleanProperty`）在 `tests/pdn-real.mjs` 中覆盖 describe、布尔 `0/1` 的像素差异、整数 `1.5` 与 `1e100` 的拒绝、布尔 `2` 的拒绝，并额外断言 `GaussianBlurPlus` 的 `Amount1: 1e300` 失败。
 
-13. 属性值按 Paint.NET 属性的声明类型解释，而不是一律当浮点数：请求中的 `properties` 仍是 JSON 对象，但值可以是数字、字符串或布尔。宿主按 `Property.Value` 的类型转换：布尔接受 `true`/`false` 及 `0`/`1`；枚举接受成员名或底层整数值，并拒绝未定义成员；数值属性要求 JSON 数字，整型仍要求整数值且保留溢出与非有限检查。CLI 把 `Name=Value` 解析为：可解析数字→数值，`true`/`false`→布尔，其余→枚举成员名。字符串不会隐式转为数字，因此 `Steps=three` 失败。自定义 `IPaintZEffect` 宿主仍是数值属性协议，类型化值只适用于真实 Paint.NET 经典 `Effect`。`TypedPropertyProbe` 增加 `EnumProperty("Tint", EffectTint.Red)`，`tests/pdn-real.mjs` 断言 describe 返回 `enum` 种类与成员名、`Tint=Blue` 与 `Tint=2` 得到相同像素，并拒绝 `Purple`、`3`、`0.5`、`true` 以及 `Steps="three"`、`Enabled="yes"`。
+13. 经典效果属性按类型传递。布尔接受 JSON 布尔值及 0/1，数值属性保留原有校验。Paint.NET 的 `StaticListChoiceProperty.CreateForEnum` 返回 `Property<object>` 的子类，单看声明类型会漏掉枚举。因此发现与赋值共用当前值和同类型 `ValueChoices`，只接受列表中的成员名或底层整数。`TypedPropertyProbe` 故意使用不连续的值，CLI 集成测试验证 `Tint=Blue` 与 `Tint=9` 得到相同像素，拒绝下标 `2` 并保留已有输出。自定义 `IPaintZEffect` 仍使用数值协议。
 
 ## Alternatives considered
 
@@ -39,7 +39,7 @@ Paint.NET 5.2.1 便携包的 `Effects` 目录为空。两个经典插件均来�
 
 ## Consequences
 
-分离宿主隔离 CLR 生命周期和兼容代码；Zig CLI 当前可以调用经典 Effect 并在失败时丢弃事务。插件专用 ALC 避免依赖进入默认上下文，但不隔离文件、网络、进程或原生代码权限。代价是跨进程复制完整图像、需要管理独立运行时，并且不能覆盖依赖 Windows 专属设施的插件。describe 元数据为后续设置 UI 提供输入，但当前不构造控件、不暴露未验证范围，也不持久化设置。JSON/base64 协议有内存复制开销，也没有进程权限收缩或区域更新机制；该进程边界不是安全沙箱。当前 CLI 把选择边界框作为 ROI 交给宿主，并在宿主返回后按文档选择（含羽化覆盖率）合成插件输出；宿主仍渲染整层画布。协议版本 3 可按属性名为经典 `PropertyBasedEffect` 赋类型化值（数值、布尔、枚举成员名或序数）并运行 `SetRenderInfo`；属性编辑器、IndirectUI 和 `EffectConfigDialog` 仍未实现。将 CLR 直接嵌入 Wasm 不可行，因此浏览器要么使用不同的受限 ABI，要么明确标记不支持原生 PDN DLL。
+分离宿主隔离 CLR 生命周期和兼容代码。Zig CLI 当前可以调用经典 Effect 并在失败时丢弃事务。插件专用 ALC 避免依赖进入默认上下文，但不隔离文件、网络、进程或原生代码权限。代价是跨进程复制完整图像、需要管理独立运行时，并且不能覆盖依赖 Windows 专属设施的插件。describe 元数据为后续设置 UI 提供输入，但当前不构造控件、不暴露未验证范围，也不持久化设置。JSON/base64 协议有内存复制开销，也没有进程权限收缩或区域更新机制。该进程边界不是安全沙箱。当前 CLI 把选择边界框作为 ROI 交给宿主，并在宿主返回后按文档选择（含羽化覆盖率）合成插件输出。宿主仍渲染整层画布。协议版本 3 可按属性名为经典 `PropertyBasedEffect` 赋类型化值并运行 `SetRenderInfo`。属性编辑器、IndirectUI 和 `EffectConfigDialog` 仍未实现。将 CLR 直接嵌入 Wasm 不可行，因此浏览器要么使用不同的受限 ABI，要么明确标记不支持原生 PDN DLL。
 
 ## Risks
 
