@@ -5,6 +5,7 @@ const Color = @import("color.zig").Color;
 const Allocator = std.mem.Allocator;
 
 const Channel = struct { id: i16, length: u32 };
+const SectionKind = enum { normal, group, divider };
 const LayerInfo = struct {
     left: i32,
     top: i32,
@@ -16,6 +17,7 @@ const LayerInfo = struct {
     visible: bool,
     mode: blend.Mode,
     channels: []Channel,
+    section: SectionKind = .normal,
 };
 
 const Reader = struct {
@@ -55,6 +57,7 @@ fn modeFromKey(key: []const u8) !blend.Mode {
     if (std.mem.eql(u8, key, "sLit")) return .soft_light;
     if (std.mem.eql(u8, key, "idiv")) return .color_burn;
     if (std.mem.eql(u8, key, "div ")) return .color_dodge;
+    if (std.mem.eql(u8, key, "pass")) return .normal;
     return error.UnsupportedPsdBlendMode;
 }
 
@@ -96,12 +99,14 @@ fn readLayer(allocator: Allocator, reader: *Reader) !LayerInfo {
     const consumed_name = 1 + @as(usize, name_length);
     try reader.skip(padded_name - consumed_name);
     var unicode_name: ?[]u8 = null;
+    var section: SectionKind = .normal;
     errdefer if (unicode_name) |name| allocator.free(name);
     while (reader.offset < extra_end) {
         try signature(reader, "8BIM");
         const key = try reader.take(4);
         const length = try reader.integer(u32);
         const block = try reader.take(length);
+        if (length % 2 != 0) try reader.skip(1);
         if (reader.offset > extra_end) return error.InvalidPsdLayer;
         if (std.mem.eql(u8, key, "luni")) {
             var block_reader = Reader{ .bytes = block };
@@ -113,6 +118,15 @@ fn readLayer(allocator: Allocator, reader: *Reader) !LayerInfo {
             const decoded = std.unicode.utf16LeToUtf8Alloc(allocator, units) catch return error.InvalidPsdLayerName;
             if (unicode_name) |old| allocator.free(old);
             unicode_name = decoded;
+        } else if (std.mem.eql(u8, key, "lsct") or std.mem.eql(u8, key, "lsdk")) {
+            var block_reader = Reader{ .bytes = block };
+            const section_type = try block_reader.integer(u32);
+            section = switch (section_type) {
+                0 => .normal,
+                1, 2 => .divider,
+                3 => .group,
+                else => return error.UnsupportedPsdSection,
+            };
         }
     }
     if (reader.offset != extra_end) return error.InvalidPsdLayer;
@@ -127,6 +141,7 @@ fn readLayer(allocator: Allocator, reader: *Reader) !LayerInfo {
         .visible = flags & 2 == 0,
         .mode = mode,
         .channels = channels,
+        .section = section,
     };
 }
 
@@ -253,23 +268,55 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
 
     var document = Document{ .allocator = allocator, .width = width, .height = height };
     errdefer document.deinit();
+    const document_indices = try allocator.alloc(?usize, count);
+    defer allocator.free(document_indices);
+    @memset(document_indices, null);
     for (0..count) |layer_order| {
-        const info = layer_infos[count - 1 - layer_order];
+        const file_index = count - 1 - layer_order;
+        const info = layer_infos[file_index];
+        if (info.section == .divider) continue;
         const layer_name = info.unicode_name orelse info.name;
         const safe_name = if (layer_name.len == 0) "Layer" else layer_name;
         try document.addLayer(safe_name);
+        document_indices[file_index] = document.active;
         const layer = &document.layers.items[document.active];
+        layer.group = info.section == .group;
         layer.offset_x = info.left;
         layer.offset_y = info.top;
         layer.opacity = info.opacity;
         layer.visible = info.visible;
         layer.mode = info.mode;
-        for (0..height) |row| for (0..width) |column| try layer.pixels.set(@intCast(column), @intCast(row), .{ .alpha = 255 });
+        if (!layer.group) for (0..height) |row| for (0..width) |column| try layer.pixels.set(@intCast(column), @intCast(row), .{ .alpha = 255 });
     }
+    var group_stack: [32]u32 = undefined;
+    var group_depth: usize = 0;
+    for (layer_infos, 0..) |info, file_index| {
+        switch (info.section) {
+            .divider => {
+                if (group_depth == 0) return error.InvalidPsdSections;
+                group_depth -= 1;
+            },
+            .group => {
+                if (group_depth >= group_stack.len) return error.InvalidPsdSections;
+                const index = document_indices[file_index] orelse return error.InvalidPsdSections;
+                const group_id = document.layers.items[index].id;
+                if (group_depth > 0) try document.setParent(index, group_stack[group_depth - 1]);
+                group_stack[group_depth] = group_id;
+                group_depth += 1;
+            },
+            .normal => {
+                const index = document_indices[file_index] orelse return error.InvalidPsdSections;
+                if (group_depth > 0) try document.setParent(index, group_stack[group_depth - 1]);
+            },
+        }
+    }
+    if (group_depth != 0) return error.InvalidPsdSections;
     // Channel data follows the file's layer records (topmost first), while the
     // document stores layers bottom-up, so map each record back to its layer.
     for (layer_infos, 0..) |info, file_index| {
-        const layer = &document.layers.items[count - 1 - file_index];
+        if (info.section != .normal) continue;
+        const index = document_indices[file_index] orelse return error.InvalidPsdSections;
+        const layer = &document.layers.items[index];
         for (info.channels) |channel| try readChannel(&reader, &layer.pixels, info, channel, width, height, depth);
     }
     document.active = 0;
@@ -460,6 +507,70 @@ fn appendLayerRecord(bytes: *std.ArrayList(u8), allocator: Allocator, name: []co
     }
 }
 
+fn appendSectionRecord(bytes: *std.ArrayList(u8), allocator: Allocator, name: []const u8, section_type: u32) !void {
+    try appendInteger(bytes, allocator, i32, 0);
+    try appendInteger(bytes, allocator, i32, 0);
+    try appendInteger(bytes, allocator, i32, 0);
+    try appendInteger(bytes, allocator, i32, 0);
+    try appendInteger(bytes, allocator, u16, 0);
+    try bytes.appendSlice(allocator, "8BIM");
+    try bytes.appendSlice(allocator, if (section_type == 3) "pass" else "norm");
+    try bytes.appendSlice(allocator, &.{ 255, 0, 0, 0 });
+    const padded_name = (1 + name.len + 3) & ~@as(usize, 3);
+    const extra_length: u32 = @intCast(4 + 4 + padded_name + 12 + 16);
+    try appendInteger(bytes, allocator, u32, extra_length);
+    try appendInteger(bytes, allocator, u32, 0);
+    try appendInteger(bytes, allocator, u32, 0);
+    try bytes.append(allocator, @intCast(name.len));
+    try bytes.appendSlice(allocator, name);
+    for (0..padded_name - 1 - name.len) |_| try bytes.append(allocator, 0);
+    try bytes.appendSlice(allocator, "8BIMlsct");
+    try appendInteger(bytes, allocator, u32, 16);
+    try appendInteger(bytes, allocator, u32, section_type);
+    try bytes.appendSlice(allocator, "8BIM");
+    try bytes.appendSlice(allocator, if (section_type == 3) "pass" else "norm");
+    try appendInteger(bytes, allocator, u32, 0);
+}
+
+fn makeGroupedPsd(allocator: Allocator) ![]u8 {
+    var layer_info: std.ArrayList(u8) = .empty;
+    defer layer_info.deinit(allocator);
+    try appendInteger(&layer_info, allocator, i16, 5);
+    try appendSectionRecord(&layer_info, allocator, "Folder", 3);
+    try appendSectionRecord(&layer_info, allocator, "Nested", 3);
+    try appendLayerRecord(&layer_info, allocator, "Child", null);
+    try appendSectionRecord(&layer_info, allocator, "</Layer group>", 1);
+    try appendSectionRecord(&layer_info, allocator, "</Layer group>", 2);
+    for ([_][]const u8{ &.{ 255, 0 }, &.{ 0, 128 }, &.{ 0, 255 }, &.{ 255, 200 } }) |channel| {
+        try appendInteger(&layer_info, allocator, u16, 0);
+        try layer_info.appendSlice(allocator, channel);
+    }
+
+    var layer_mask: std.ArrayList(u8) = .empty;
+    defer layer_mask.deinit(allocator);
+    try appendInteger(&layer_mask, allocator, u32, @intCast(layer_info.items.len));
+    try layer_mask.appendSlice(allocator, layer_info.items);
+    try appendInteger(&layer_mask, allocator, u32, 0);
+
+    var psd: std.ArrayList(u8) = .empty;
+    errdefer psd.deinit(allocator);
+    try psd.appendSlice(allocator, "8BPS");
+    try appendInteger(&psd, allocator, u16, 1);
+    try psd.appendNTimes(allocator, 0, 6);
+    try appendInteger(&psd, allocator, u16, 4);
+    try appendInteger(&psd, allocator, u32, 1);
+    try appendInteger(&psd, allocator, u32, 2);
+    try appendInteger(&psd, allocator, u16, 8);
+    try appendInteger(&psd, allocator, u16, 3);
+    try appendInteger(&psd, allocator, u32, 0);
+    try appendInteger(&psd, allocator, u32, 0);
+    try appendInteger(&psd, allocator, u32, @intCast(layer_mask.items.len));
+    try psd.appendSlice(allocator, layer_mask.items);
+    try appendInteger(&psd, allocator, u16, 0);
+    for ([_][]const u8{ &.{ 0, 255 }, &.{ 0, 0 }, &.{ 0, 128 }, &.{ 255, 200 } }) |channel| try psd.appendSlice(allocator, channel);
+    return psd.toOwnedSlice(allocator);
+}
+
 fn makeTestPsd(allocator: Allocator) ![]u8 {
     var layer_info: std.ArrayList(u8) = .empty;
     defer layer_info.deinit(allocator);
@@ -536,6 +647,33 @@ test "PSD luni block supplies a Unicode layer name" {
     var document = try decode(std.testing.allocator, bytes);
     defer document.deinit();
     try std.testing.expectEqualStrings("墨层", document.layers.items[0].name);
+}
+
+test "PSD section divider records import nested layer groups" {
+    const bytes = try makeGroupedPsd(std.testing.allocator);
+    defer std.testing.allocator.free(bytes);
+    var document = try decode(std.testing.allocator, bytes);
+    defer document.deinit();
+    try std.testing.expectEqual(@as(usize, 3), document.layers.items.len);
+    var child_index: ?usize = null;
+    var group_index: ?usize = null;
+    var nested_index: ?usize = null;
+    for (document.layers.items, 0..) |layer, index| {
+        if (std.mem.eql(u8, layer.name, "Child")) child_index = index;
+        if (std.mem.eql(u8, layer.name, "Folder")) group_index = index;
+        if (std.mem.eql(u8, layer.name, "Nested")) nested_index = index;
+    }
+    const child_position = child_index orelse return error.TestUnexpectedResult;
+    const group_position = group_index orelse return error.TestUnexpectedResult;
+    const nested_position = nested_index orelse return error.TestUnexpectedResult;
+    const child = document.layers.items[child_position];
+    const group = document.layers.items[group_position];
+    const nested = document.layers.items[nested_position];
+    try std.testing.expect(group.group);
+    try std.testing.expect(nested.group);
+    try std.testing.expectEqual(group.id, nested.parent.?);
+    try std.testing.expectEqual(nested.id, child.parent.?);
+    try std.testing.expect(child.pixels.get(1, 0).eql(.{ .red = 0, .green = 128, .blue = 255, .alpha = 200 }));
 }
 
 test "PSD layered RGB import preserves channel pixels and layer properties" {

@@ -19,7 +19,9 @@ PSD 是 paint.rs 与 paintdotjs 列出的重要互操作格式。此前 paint-z 
   映射矩形偏移、不透明度、可见性、名称（优先 `luni` Unicode 名称，缺失时
   退回 Pascal 名称）和 normal/multiply/screen/overlay/
   difference/darken/lighten/hard-light/soft-light/color-burn/color-dodge。
-- 对 PSB、非 RGB、非 8-bit、组、图层蒙版、剪切图层、混合范围和未支持的
+- 解析 `lsct`/`lsdk` section divider：类型 3 建立组，类型 1/2 结束当前组；
+  保留嵌套组和普通子层的层序及父级关系，拒绝不平衡或超过 32 层的组结构。
+- 对 PSB、非 RGB、非 8-bit、图层蒙版、剪切图层、混合范围和未支持的
   混合模式返回明确错误；导入文档全部成功构建后才返回。
 - 当时的范围只有导入；分层导出随后在同一模块补上（见
   `2026-12-14-psd-layered-export.md`）。
@@ -27,7 +29,8 @@ PSD 是 paint.rs 与 paintdotjs 列出的重要互操作格式。此前 paint-z 
 ## Evidence
 
 - `src/psd_format.zig` 测试在内存中构造分层 RGB PSD v1，验证尺寸、图层名、
-  不透明度、RGBA 通道像素以及 PackBits literal/repeat/truncated-run 行为。
+  不透明度、RGBA 通道像素、组分隔与父级重建以及 PackBits
+  literal/repeat/truncated-run 行为。
 - `zig build test` 运行 PSD 解析器单元测试与仓库全部 Zig 测试。
 
 ## Alternatives considered
@@ -41,7 +44,8 @@ PSD 是 paint.rs 与 paintdotjs 列出的重要互操作格式。此前 paint-z 
 
 ## Consequences
 
-- 当前只读，不保留图层蒙版、剪切、混合范围、组结构及 16-bit/CMYK 数据。
+- 当前只读，不保留图层蒙版、剪切、混合范围及 16-bit/CMYK 数据；组结构可导入，
+  但 PSD 导出仍拒绝组。
 - 不识别 adjustment/smart-object 等 Photoshop 附加图层语义；不支持的模式
   明确失败。需要继续加入真实 Photoshop/GIMP/Krita 文件夹样本并做独立读写
   交叉验证，再扩展 PSD/PSB 导出。
