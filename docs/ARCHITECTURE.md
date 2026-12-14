@@ -32,6 +32,11 @@ an optional selection mask. The active index can be moved, and `composite`
 folds the visible layers bottom to top through `blend.composite`. Layer count
 is capped at 256.
 
+Compositing walks only allocated source tiles and skips fully transparent
+pixels. It clips translated tile pixels against the canvas before blending;
+empty layers and transparent regions therefore avoid per-pixel destination
+work while preserving blend and group-offset semantics.
+
 Layers may also form groups: a layer with `group = true` carries no pixels of
 its own and composites its children recursively (`compositeChildren`), which
 may themselves be groups up to a depth of 32. Every layer has a stable `id` and

@@ -1,5 +1,8 @@
 const std = @import("std");
-const Surface = @import("surface.zig").Surface;
+const surface = @import("surface.zig");
+const Surface = surface.Surface;
+const tile_side = surface.tile_side;
+const Color = @import("color.zig").Color;
 const blend = @import("blend.zig");
 const Allocator = std.mem.Allocator;
 const Selection = @import("selection.zig").Selection;
@@ -254,6 +257,29 @@ pub const Document = struct {
         return self.compositeChildren(null, 0, 0, 0);
     }
 
+    fn compositeSurface(result: *Surface, source: Surface, offset_x: i32, offset_y: i32, mode: blend.Mode, opacity: u8) !void {
+        if (source.width == 0 or source.height == 0) return;
+        for (0..source.tiles.len) |tile_index| {
+            if (!source.hasAllocatedTile(tile_index)) continue;
+            const tile_column = tile_index % source.columns;
+            const tile_row = tile_index / source.columns;
+            const source_left = tile_column * tile_side;
+            const source_top = tile_row * tile_side;
+            const tile_width = @min(tile_side, @as(usize, source.width) - source_left);
+            const tile_height = @min(tile_side, @as(usize, source.height) - source_top);
+            for (0..tile_height) |row| for (0..tile_width) |column| {
+                const source_x: i32 = @intCast(source_left + column);
+                const source_y: i32 = @intCast(source_top + row);
+                const destination_x = source_x +| offset_x;
+                const destination_y = source_y +| offset_y;
+                if (destination_x < 0 or destination_y < 0 or destination_x >= result.width or destination_y >= result.height) continue;
+                const foreground = source.get(source_x, source_y);
+                if (foreground.alpha == 0) continue;
+                try result.set(destination_x, destination_y, blend.composite(result.get(destination_x, destination_y), foreground, mode, opacity));
+            };
+        }
+    }
+
     pub fn mergedSamplePixels(self: Document) !Surface {
         if (self.active >= self.layers.items.len or self.layers.items[self.active].group) return error.InvalidLayer;
         var composite_pixels = try self.composite();
@@ -280,12 +306,11 @@ pub const Document = struct {
             const vertical_offset = offset_y +| layer.offset_y;
             var children: ?Surface = if (layer.group) try self.compositeChildren(layer.id, horizontal_offset, vertical_offset, depth + 1) else null;
             defer if (children) |*pixels| pixels.deinit();
-            for (0..self.height) |row| for (0..self.width) |column| {
-                const horizontal: i32 = @intCast(column);
-                const vertical: i32 = @intCast(row);
-                const pixel = if (children) |pixels| pixels.get(horizontal, vertical) else layer.pixels.get(horizontal -| horizontal_offset, vertical -| vertical_offset);
-                try result.set(horizontal, vertical, blend.composite(result.get(horizontal, vertical), pixel, layer.mode, layer.opacity));
-            };
+            if (children) |pixels| {
+                try compositeSurface(&result, pixels, 0, 0, layer.mode, layer.opacity);
+            } else {
+                try compositeSurface(&result, layer.pixels, horizontal_offset, vertical_offset, layer.mode, layer.opacity);
+            }
         }
         return result;
     }
@@ -317,6 +342,26 @@ test "layer ordering, visibility, opacity and flatten" {
     try doc.flatten();
     try std.testing.expect(doc.activePixels().get(1, 1).eql(.white));
     try std.testing.expectError(error.LastLayer, doc.removeLayer(0));
+}
+
+test "sparse compositing preserves transparent pixels and clips offset tiles" {
+    var doc = try Document.init(std.testing.allocator, 65, 40);
+    defer doc.deinit();
+    try doc.activePixels().set(0, 0, .white);
+    try doc.activePixels().set(1, 0, .white);
+    try doc.activePixels().set(32, 31, Color.rgba(255, 0, 0, 128));
+    try doc.activePixels().set(64, 38, .black);
+    try doc.activePixels().set(64, 39, .black);
+    doc.layers.items[0].offset_x = -1;
+    doc.layers.items[0].offset_y = 1;
+
+    var composite_pixels = try doc.composite();
+    defer composite_pixels.deinit();
+    try std.testing.expectEqual(Color.transparent, composite_pixels.get(0, 0));
+    try std.testing.expectEqual(Color.rgba(255, 255, 255, 255), composite_pixels.get(0, 1));
+    try std.testing.expectEqual(Color.rgba(255, 0, 0, 128), composite_pixels.get(31, 32));
+    try std.testing.expectEqual(Color.rgba(0, 0, 0, 255), composite_pixels.get(63, 39));
+    try std.testing.expectEqual(Color.transparent, composite_pixels.get(64, 39));
 }
 
 test "groups composite child offsets and inherit edit locks" {

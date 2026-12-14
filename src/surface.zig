@@ -125,6 +125,10 @@ pub const Surface = struct {
         };
         return count;
     }
+
+    pub fn hasAllocatedTile(self: Surface, index: usize) bool {
+        return index < self.tiles.len and self.tiles[index] != null;
+    }
 };
 
 pub fn validateDimensions(width: u32, height: u32) !void {
