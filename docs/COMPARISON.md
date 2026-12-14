@@ -53,7 +53,7 @@ Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不�
 | 绘制 | 软笔刷/铅笔/橡皮/形状/渐变/桶/图章/修复/涂抹；左栏「明暗」区提供独立的变亮（O）与变暗（U）工具，各自直接涂抹；默认作用于全部色调，可调强度或限定阴影/中间调/高光；逐采样笔压；图章可选活动图层或合成图像，并可切换对齐/非对齐采样；大小/硬度/不透明度可存为命名笔刷预设 | 已有跨层采样、明暗涂绘与笔刷预设；按 HSL 明度重算色度，跨明度中点仍保持色相/饱和度，纯红等饱和色与黑色也能画出高光；范围蒙版使用平滑 HSL 明度分档 | P1 |
 | 色彩/效果 | 19 效果（含色阶、曲线、通道）、选区混合、最多 64 阶段 pipeline、后台可取消 Web Worker 预览、每通道直方图、ICC 校验与 sRGB/Display P3 转换 | 曲线仅有分段线性控制点；paint.rs 在更完整的工具链和整体编辑体验上仍领先 | P1 |
 | 文字 | 浏览器支持可编辑的字体族选择、粗体/斜体、对齐与样式持久化；原文和渲染像素同时保存；CLI 内置 ASCII 位图字体 | 原生渲染仍不支持系统字体及中文，浏览器字体依赖本机安装 | P1 |
-| 文件 | Zig PNG/BMP/TGA/PPM 与 JPEG 导入/导出；CRC 工程 PZDOC001–005；OpenRaster `.ora` 图层导入/导出；Paint.NET `.pdn` 图层导入/导出，导出使用 gzip 分块；PSD v1 分层 RGB 8-bit 导入/导出，支持嵌套组、raw/PackBits、`luni` 名称、偏移、不透明度和可映射混合模式 | PSD 导入/导出有本项目往返及 psd-tools 1.28.0 独立读取证据；尚未在 Photoshop/GIMP/Krita GUI 验证。图层蒙版、剪切、混合范围和未知混合模式仍拒绝；不支持 PSB/16-bit/CMYK；JPEG 原生导入支持 8-bit Huffman 基线与渐进扫描及 DRI 重启标记，12-bit 精度仍不支持；WebP/GIF/AVIF 依赖浏览器；PDN 导出不支持图层组且仅支持 Paint.NET 4 的 14 种混合模式；`.ora` 不保留文字可编辑性、选区、锁定、组与偏移 | P1 |
+| 文件 | Zig PNG/BMP/TGA/PPM 与 JPEG 导入/导出；CRC 工程 PZDOC001–005；OpenRaster `.ora` 图层导入/导出；Paint.NET `.pdn` 图层导入/导出，导出使用 gzip 分块；PSD v1 分层 RGB 8-bit 导入/导出，支持嵌套组、raw/PackBits、`luni` 名称、偏移、不透明度和可映射混合模式 | PSD 导入/导出有本项目往返及 psd-tools 1.28.0 独立读取证据；尚未在 Photoshop/GIMP/Krita GUI 验证。图层蒙版、剪切、混合范围和未知混合模式仍拒绝；不支持 PSB/16-bit/CMYK；JPEG 原生解码支持 8-bit Huffman 基线、渐进扫描、DRI 重启标记及 Adobe CMYK，12-bit 和 Adobe YCCK 仍不支持；WebP/GIF/AVIF 依赖浏览器；PDN 导出不支持图层组且仅支持 Paint.NET 4 的 14 种混合模式；`.ora` 不保留文字可编辑性、选区、锁定、组与偏移 | P1 |
 | 性能 | 稀疏存储及 COW 快照；后台可取消预览；`tests/benchmark.mjs` 记录 composite/编码基线 | composite/多数算法仍扫描全画布；无局部重绘、GPU 或已证实大图性能 | P1 |
 | 插件 | .NET 8 自定义 `IPaintZEffect` 宿主；.NET 11 真实 Paint.NET 5.2.1 经典 `Flip.dll` 逐字节通过测试；Zig CLI `pdn-effect` 可对活动图层运行外部宿主，提供全程截止时间、响应校验与失败事务回滚，把选择边界框作为 ROI 传给宿主，按名传递效果属性（宿主经 `PropertyCollection` 与 `SetRenderInfo` 应用），并在宿主返回后按文档选择（硬边与羽化覆盖率）把插件输出合成回原图；空选区不启动宿主 | 真实属性型插件的像素证据待 .NET 11 环境；插件仍渲染整层画布，ROI 只是边界框（不含逐像素覆盖率），尚无属性设置 UI；未覆盖 `EffectConfigDialog`、FileType、GPU API、插件依赖、非 Windows；进程边界不是安全沙箱；paint.c C API 与 paintdotjs JS API 也未实现 | P0 |
 | 交互/交付 | 暗色 Web 多文档标签、标尺/网格/缩放、CLI | 无原生 GUI、安装包、离线/自动恢复、偏好持久化；文档快照目前只驻留内存；paintdotjs 是有价值的 Web 工作流参照 | P2 |
@@ -108,7 +108,8 @@ OpenRaster 互操作已补齐（见
 （`docs/decisions/implemented/feature/2026-12-14-pdn-import.md`），PDN 导出见
 `docs/decisions/implemented/feature/2026-12-14-pdn-export.md`；PNG 写出使用
 flate 压缩；JPEG 导入与导出均由 Zig 核心处理（导出为基线 4:4:4、透明铺白；
-导入为标准基线 Huffman 解码，测试与 Pillow 独立解码对照），WebP/GIF/AVIF
+导入支持基线、渐进扫描、DRI 重启标记和 Adobe CMYK，测试与 Pillow 独立解码
+对照；12-bit 与 Adobe YCCK 尚不支持），WebP/GIF/AVIF
 仍由浏览器处理。
 
 JPEG 解码支持 8-bit Huffman 基线及渐进式扫描，并校验 DRI 重启间隔中的 RST

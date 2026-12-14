@@ -530,17 +530,37 @@ const Component = struct {
 
 const Allocation = struct { width: usize, height: usize, max_horizontal: u8, max_vertical: u8 };
 
+const idct_basis = basis: {
+    var table: [8][8]f32 = undefined;
+    for (0..8) |frequency| for (0..8) |position| {
+        const frequency_f: f32 = @floatFromInt(frequency);
+        const position_f: f32 = @floatFromInt(position);
+        table[frequency][position] = @cos((2 * position_f + 1) * frequency_f * std.math.pi / 16);
+    };
+    break :basis table;
+};
+
 fn inverseDct(coefficients: [64]i32) [64]f32 {
-    var result: [64]f32 = @splat(0);
-    var block: [64]f32 = undefined;
-    for (coefficients, 0..) |value, index| block[index] = @floatFromInt(value);
+    var horizontal: [64]f32 = undefined;
+    var result: [64]f32 = undefined;
+    // The cosine sum is separable: applying it to rows and then columns
+    // yields the same samples as the full 8x8 double sum, but needs 1024
+    // products per block instead of 4096. The precomputed basis keeps the
+    // exact normalization, so independent decoders still match.
+    for (0..8) |frequency_y| for (0..8) |column| {
+        var sum: f32 = 0;
+        for (0..8) |frequency_x| {
+            const scale: f32 = if (frequency_x == 0) 0.7071067811865475 else 1;
+            sum += scale * @as(f32, @floatFromInt(coefficients[frequency_y * 8 + frequency_x])) * idct_basis[frequency_x][column];
+        }
+        horizontal[frequency_y * 8 + column] = sum;
+    };
     for (0..8) |row| for (0..8) |column| {
         var sum: f32 = 0;
-        for (0..8) |frequency_y| for (0..8) |frequency_x| {
-            const scale_x: f32 = if (frequency_x == 0) @as(f32, 1) / @sqrt(2.0) else 1;
-            const scale_y: f32 = if (frequency_y == 0) @as(f32, 1) / @sqrt(2.0) else 1;
-            sum += scale_x * scale_y * block[frequency_y * 8 + frequency_x] * @cos((2 * @as(f32, @floatFromInt(column)) + 1) * @as(f32, @floatFromInt(frequency_x)) * std.math.pi / 16) * @cos((2 * @as(f32, @floatFromInt(row)) + 1) * @as(f32, @floatFromInt(frequency_y)) * std.math.pi / 16);
-        };
+        for (0..8) |frequency_y| {
+            const scale: f32 = if (frequency_y == 0) 0.7071067811865475 else 1;
+            sum += scale * horizontal[frequency_y * 8 + column] * idct_basis[frequency_y][row];
+        }
         result[row * 8 + column] = sum / 4 + 128;
     };
     return result;
@@ -714,6 +734,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
     var restart_interval: u16 = 0;
     var progressive = false;
     var progressive_allocated = false;
+    var adobe_transform: ?u8 = null;
     var saw_frame = false;
     var position: usize = 2;
     defer if (progressive_allocated) for (components[0..component_count]) |component| {
@@ -735,15 +756,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
                 errdefer surface.deinit();
                 const allocation: Allocation = .{ .width = width, .height = height, .max_horizontal = max_horizontal, .max_vertical = max_vertical };
                 for (0..height) |row| for (0..width) |column| {
-                    const luma = sampleComponent(components[0], allocation, column, row);
-                    var color: [3]f32 = undefined;
-                    if (component_count == 1) {
-                        color = .{ luma, luma, luma };
-                    } else {
-                        const blue_difference = sampleComponent(components[1], allocation, column, row) - 128;
-                        const red_difference = sampleComponent(components[2], allocation, column, row) - 128;
-                        color = .{ luma + 1.402 * red_difference, luma - 0.344136 * blue_difference - 0.714136 * red_difference, luma + 1.772 * blue_difference };
-                    }
+                    const color = componentColor(components[0..component_count], allocation, component_count, adobe_transform, column, row);
                     try surface.set(@intCast(column), @intCast(row), .{
                         .red = @intFromFloat(@round(std.math.clamp(color[0], 0, 255))),
                         .green = @intFromFloat(@round(std.math.clamp(color[1], 0, 255))),
@@ -762,6 +775,9 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
         const payload = bytes[position + 2 .. position + length];
         position += length;
         switch (code) {
+            0xee => {
+                if (payload.len >= 12 and std.mem.eql(u8, payload[0..5], "Adobe")) adobe_transform = payload[11];
+            },
             0xdb => {
                 var cursor: usize = 0;
                 while (cursor < payload.len) {
@@ -836,6 +852,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
                 if (!saw_frame) return error.InvalidJpeg;
                 var cursor: usize = 0;
                 if (payload.len < 1) return error.TruncatedJpeg;
+                if (component_count == 4 and adobe_transform == 2) return error.UnsupportedJpegColorSpace;
                 const count = payload[cursor];
                 cursor += 1;
                 if (count == 0 or count > component_count or cursor + @as(usize, count) * 2 + 3 > payload.len or (!progressive and count != component_count)) return error.InvalidJpeg;
@@ -963,15 +980,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
                 var surface = try Surface.init(allocator, @intCast(width), @intCast(height));
                 errdefer surface.deinit();
                 for (0..height) |row| for (0..width) |column| {
-                    const luma = sampleComponent(components[0], allocation, column, row);
-                    var color: [3]f32 = undefined;
-                    if (component_count == 1) {
-                        color = .{ luma, luma, luma };
-                    } else {
-                        const blue_difference = sampleComponent(components[1], allocation, column, row) - 128;
-                        const red_difference = sampleComponent(components[2], allocation, column, row) - 128;
-                        color = .{ luma + 1.402 * red_difference, luma - 0.344136 * blue_difference - 0.714136 * red_difference, luma + 1.772 * blue_difference };
-                    }
+                    const color = componentColor(components[0..component_count], allocation, component_count, adobe_transform, column, row);
                     try surface.set(@intCast(column), @intCast(row), .{
                         .red = @intFromFloat(@round(std.math.clamp(color[0], 0, 255))),
                         .green = @intFromFloat(@round(std.math.clamp(color[1], 0, 255))),
@@ -998,4 +1007,45 @@ fn sampleComponent(component: Component, allocation: Allocation, horizontal: usi
     const column = @min(horizontal * component.horizontal / allocation.max_horizontal, stride - 1);
     const row = @min(vertical * component.vertical / allocation.max_vertical, rows - 1);
     return @floatFromInt(samples[row * stride + column]);
+}
+
+test "CMYK JPEG with Adobe marker converts to RGB" {
+    const encoded = "/9j/7gAOQWRvYmUAZAAAAAAA/9sAQwACAQEBAQECAQEBAgICAgIEAwICAgIFBAQDBAYFBgYGBQYGBgcJCAYHCQcGBggLCAkKCgoKCgYICwwLCgwJCgoK/8AAFAgACAAIBEMRAE0RAFkRAEsRAP/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dnd4eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/aAA4EQwBNAFkASwAAPwD9PK9orxOv0kr/2Q==";
+    var bytes: [encoded.len]u8 = undefined;
+    const decoder = std.base64.standard.Decoder;
+    const size = try decoder.calcSizeForSlice(encoded);
+    try decoder.decode(bytes[0..size], encoded);
+    var image = try decode(std.testing.allocator, bytes[0..size]);
+    defer image.deinit();
+    const pixel = image.get(4, 4);
+    try std.testing.expectEqual(@as(u8, 163), pixel.red);
+    try std.testing.expectEqual(@as(u8, 121), pixel.green);
+    try std.testing.expectEqual(@as(u8, 80), pixel.blue);
+    bytes[17] = 2;
+    try std.testing.expectError(error.UnsupportedJpegColorSpace, decode(std.testing.allocator, bytes[0..size]));
+}
+
+/// Convert one decoded component sample set to RGB. Three-component files are
+/// YCbCr and four-component Adobe transform 0 data is inverted CMYK.
+fn componentColor(components: []const Component, allocation: Allocation, component_count: u8, adobe_transform: ?u8, column: usize, row: usize) [3]f32 {
+    const first = sampleComponent(components[0], allocation, column, row);
+    if (component_count == 1) return .{ first, first, first };
+    const second = sampleComponent(components[1], allocation, column, row);
+    const third = sampleComponent(components[2], allocation, column, row);
+    if (component_count == 3) {
+        const blue_difference = second - 128;
+        const red_difference = third - 128;
+        return .{ first + 1.402 * red_difference, first - 0.344136 * blue_difference - 0.714136 * red_difference, first + 1.772 * blue_difference };
+    }
+    const fourth = sampleComponent(components[3], allocation, column, row);
+    const adobe_cmyk = adobe_transform == 0;
+    const cyan = if (adobe_cmyk) 255 - first else first;
+    const magenta = if (adobe_cmyk) 255 - second else second;
+    const yellow = if (adobe_cmyk) 255 - third else third;
+    const black = if (adobe_cmyk) 255 - fourth else fourth;
+    return .{
+        (255 - cyan) * (255 - black) / 255,
+        (255 - magenta) * (255 - black) / 255,
+        (255 - yellow) * (255 - black) / 255,
+    };
 }

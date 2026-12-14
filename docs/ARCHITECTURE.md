@@ -245,11 +245,12 @@ zlib-wrapped deflate via `std.compress.flate`) and decoder (all five filters, 8/
 grayscale, gray+alpha, RGB, RGBA, palette at 1/2/4/8 bits, `tRNS` transparency,
 strict CRC, trailing-data and truncation checks), plus BMP (24/32-bit,
 `BI_BITFIELDS` alpha masks), TGA (true-colour, RLE, both origins) and PPM P6
-codecs. `src/jpeg.zig` encodes baseline 4:4:4 JPEG and decodes baseline Huffman
-streams: DQT/DHT/SOF0-2/SOS parsing, canonical Huffman tables, inverse DCT and
-nearest-neighbour chroma upsampling to opaque RGB. Baseline restart intervals
-are decoded with sequence-checked RST markers and reset DC predictors. Progressive
-scans, 12-bit precision and multi-scan files remain unsupported.
+codecs. `src/jpeg.zig` encodes baseline 4:4:4 JPEG and decodes 8-bit baseline and
+progressive Huffman streams: DQT/DHT/SOF0-2/SOS parsing, canonical Huffman tables,
+inverse DCT and nearest-neighbour chroma upsampling to opaque RGB. Restart
+intervals are decoded with sequence-checked RST markers and reset DC predictors.
+Adobe transform 0 CMYK is converted to RGB; Adobe YCCK and 12-bit precision remain
+unsupported.
 The decode test compares against a Pillow-decoded fixture with a per-channel
 tolerance, so encoder and decoder cannot share the same mistake unnoticed.
 `src/project.zig` defines the native `PZDOC001`-`PZDOC005` formats with
