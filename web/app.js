@@ -420,7 +420,11 @@ function layerDepth(id, layers) {
 
 function selectTool(tool) {
   currentTool = tool;
-  for (const button of element('tools').querySelectorAll('[data-tool]')) button.classList.toggle('active', button.dataset.tool === tool);
+  for (const button of element('tools').querySelectorAll('[data-tool]')) {
+    const selected = button.dataset.tool === tool;
+    button.classList.toggle('active', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  }
   element('sample-merged-label').hidden = tool !== 'clone_stamp';
   element('clone-aligned-label').hidden = tool !== 'clone_stamp';
   element('strength-label').hidden = !['dodge', 'burn', 'liquify'].includes(tool);
@@ -828,7 +832,7 @@ function setZoom(value) {
 function addToolButton(parent, [tool, name, shortcut, icon], tonal = false) {
   const button = document.createElement('button');
   button.dataset.tool = tool;
-  button.title = `${name}${shortcut ? ` (${shortcut})` : ''}`;
+  button.title = `${name}${shortcut ? ` (${shortcut})` : ''}${tool === 'dodge' ? ' · 涂抹提亮' : tool === 'burn' ? ' · 涂抹压暗' : ''}`;
   button.setAttribute('aria-label', name);
   if (tonal) {
     const symbol = document.createElement('span');

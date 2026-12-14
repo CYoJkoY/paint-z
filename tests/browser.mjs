@@ -63,6 +63,8 @@ try {
   assert.equal(await page.locator('.tonal-tools [data-tool="burn"]').isVisible(), true, 'Burn is its own left-side tool rather than a Ctrl modifier');
   assert.equal(await page.locator('[data-tool="dodge"]').getAttribute('aria-label'), '变亮');
   assert.equal(await page.locator('[data-tool="burn"]').getAttribute('aria-label'), '变暗');
+  assert.equal(await page.locator('[data-tool="dodge"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('[data-tool="burn"]').getAttribute('aria-pressed'), 'false');
   assert.match(await page.locator('.tonal-tools').textContent(), /涂抹高光与阴影/);
   assert.equal(await page.locator('#strength-label').isVisible(), true);
   assert.equal(await page.locator('#tone-range-label').isVisible(), true);
@@ -87,6 +89,11 @@ try {
   const afterBurn = await page.evaluate(() => document.getElementById('canvas').getContext('2d').getImageData(120, 90, 1, 1).data[0]);
   assert.ok(afterBurn < beforeBurn, 'Burn tool darkens pixels');
   await command({ op: 'undo' });
+  await page.keyboard.press('o');
+  assert.equal(await page.locator('[data-tool="dodge"]').getAttribute('aria-pressed'), 'true', 'O selects the dedicated Dodge tool');
+  await page.keyboard.press('u');
+  assert.equal(await page.locator('[data-tool="burn"]').getAttribute('aria-pressed'), 'true', 'U selects the dedicated Burn tool');
+  await page.keyboard.press('o');
   await command({ op: 'rectangle', horizontal: 118, vertical: 89, right: 121, bottom: 91, filled: true, color: '#ffffff' });
   await page.locator('[data-tool="liquify"]').click();
   assert.equal(await page.locator('[data-tool="liquify"]').getAttribute('aria-label'), '液化');
