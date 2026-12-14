@@ -373,14 +373,14 @@ freed before the error propagates. `src/pdn_42_fixture.pdn`, an 800×600
 Paint.NET 4.21 sample, is embedded in the unit tests and its flat composite was
 verified pixel-for-pixel against pypdn.
 
-`src/psd_format.zig` reads layered Photoshop PSD v1 files with 8-bit RGB
-channels. It parses the layer/mask section with bounded slices, preserves the
+`src/psd_format.zig` reads layered Photoshop PSD v1 files with 8- or 16-bit RGB
+channels; 16-bit samples are rounded to 8-bit. It parses the layer/mask section with bounded slices, preserves the
 bottom-to-top layer stack, signed bounds, visibility, opacity and supported
 blend keys, prefers the `luni` Unicode layer name over the Pascal name, and
 decodes raw or PackBits channel payloads (including row-length
 tables). It reconstructs nested groups from `lsct`/`lsdk` section-divider
 records, including the bounding and folder-close markers, and rejects
-unbalanced or overly deep group structures. Standard 20-byte 8-bit user masks
+unbalanced or overly deep group structures. Standard 20-byte 8/16-bit user masks
 are applied to layer alpha during import, including default coverage, relative
 position, disabled and inverted mask flags. The mask itself is baked into the
 raster alpha and is not retained as an editable object. It rejects PSB, other

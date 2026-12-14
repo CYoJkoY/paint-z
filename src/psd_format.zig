@@ -192,15 +192,26 @@ fn readChannel(reader: *Reader, surface: anytype, info: LayerInfo, channel: Chan
     if (width == 0 or height == 0) return;
     const pixels = try surface.allocator.alloc(u8, std.math.mul(usize, width, height) catch return error.PsdTooLarge);
     defer surface.allocator.free(pixels);
-    if (depth != 8) return error.UnsupportedPsdDepth;
+    const sample_bytes: usize = switch (depth) {
+        8 => 1,
+        16 => 2,
+        else => return error.UnsupportedPsdDepth,
+    };
+    const row_bytes = std.math.mul(usize, width, sample_bytes) catch return error.PsdTooLarge;
+    const row_buffer = try surface.allocator.alloc(u8, row_bytes);
+    defer surface.allocator.free(row_buffer);
     if (compression == 0) {
-        @memcpy(pixels, try channel_reader.take(pixels.len));
+        for (0..height) |row| {
+            @memcpy(row_buffer, try channel_reader.take(row_bytes));
+            try convertSamples(row_buffer, pixels[row * width ..][0..width], sample_bytes);
+        }
     } else if (compression == 1) {
         const lengths = try channel_reader.take(height * 2);
         for (0..height) |row| {
             const length = std.mem.readInt(u16, lengths[row * 2 ..][0..2], .big);
             const compressed_row = try channel_reader.take(length);
-            try unpackPackBits(compressed_row, pixels[row * width ..][0..width]);
+            try unpackPackBits(compressed_row, row_buffer);
+            try convertSamples(row_buffer, pixels[row * width ..][0..width], sample_bytes);
         }
     } else return error.UnsupportedPsdCompression;
     if (channel_reader.offset != data.len) return error.InvalidPsdChannel;
@@ -224,6 +235,18 @@ fn readChannel(reader: *Reader, surface: anytype, info: LayerInfo, channel: Chan
     };
 }
 
+fn convertSamples(source: []const u8, destination: []u8, sample_bytes: usize) !void {
+    if (source.len != destination.len * sample_bytes) return error.InvalidPsdChannel;
+    if (sample_bytes == 1) {
+        @memcpy(destination, source);
+        return;
+    }
+    for (destination, 0..) |*value, index| {
+        const sample = std.mem.readInt(u16, source[index * 2 ..][0..2], .big);
+        value.* = @intCast((@as(u32, sample) * 255 + 32767) / 65535);
+    }
+}
+
 fn readMaskChannel(reader: *Reader, allocator: Allocator, info: LayerInfo, channel: Channel, layer: *@import("document.zig").Layer, document_width: u32, document_height: u32, depth: u16) !void {
     const mask = info.mask orelse return error.InvalidPsdLayerMask;
     const data = try reader.take(channel.length);
@@ -231,19 +254,30 @@ fn readMaskChannel(reader: *Reader, allocator: Allocator, info: LayerInfo, chann
     const compression = try channel_reader.integer(u16);
     const width: usize = @intCast(mask.right - mask.left);
     const height: usize = @intCast(mask.bottom - mask.top);
-    if (depth != 8) return error.UnsupportedPsdDepth;
+    const sample_bytes: usize = switch (depth) {
+        8 => 1,
+        16 => 2,
+        else => return error.UnsupportedPsdDepth,
+    };
     const length = std.math.mul(usize, width, height) catch return error.PsdTooLarge;
     if (length > @import("surface.zig").max_pixels) return error.PsdTooLarge;
     const pixels = try allocator.alloc(u8, length);
     defer allocator.free(pixels);
+    const row_bytes = std.math.mul(usize, width, sample_bytes) catch return error.PsdTooLarge;
+    const row_buffer = try allocator.alloc(u8, row_bytes);
+    defer allocator.free(row_buffer);
     if (compression == 0) {
-        @memcpy(pixels, try channel_reader.take(length));
+        for (0..height) |row| {
+            @memcpy(row_buffer, try channel_reader.take(row_bytes));
+            try convertSamples(row_buffer, pixels[row * width ..][0..width], sample_bytes);
+        }
     } else if (compression == 1) {
         const row_table_size = std.math.mul(usize, height, 2) catch return error.PsdTooLarge;
         const lengths = try channel_reader.take(row_table_size);
         for (0..height) |row| {
             const row_length = std.mem.readInt(u16, lengths[row * 2 ..][0..2], .big);
-            try unpackPackBits(try channel_reader.take(row_length), pixels[row * width ..][0..width]);
+            try unpackPackBits(try channel_reader.take(row_length), row_buffer);
+            try convertSamples(row_buffer, pixels[row * width ..][0..width], sample_bytes);
         }
     } else return error.UnsupportedPsdCompression;
     if (channel_reader.offset != data.len) return error.InvalidPsdChannel;
@@ -276,7 +310,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
     const color_mode = try reader.integer(u16);
     if (width == 0 or height == 0 or channels < 3 or channels > 56) return error.InvalidPsdDimensions;
     try @import("surface.zig").validateDimensions(width, height);
-    if (depth != 8) return error.UnsupportedPsdDepth;
+    if (depth != 8 and depth != 16) return error.UnsupportedPsdDepth;
     if (color_mode != 3) return error.UnsupportedPsdColorMode;
     try reader.skip(try reader.integer(u32));
     try reader.skip(try reader.integer(u32));
@@ -602,7 +636,7 @@ pub fn encode(allocator: Allocator, document: Document) ![]u8 {
     return psd.toOwnedSlice(allocator);
 }
 
-fn appendLayerRecord(bytes: *std.ArrayList(u8), allocator: Allocator, name: []const u8, unicode_name: ?[]const u16, with_mask: bool) !void {
+fn appendLayerRecord(bytes: *std.ArrayList(u8), allocator: Allocator, name: []const u8, unicode_name: ?[]const u16, with_mask: bool, sample_bytes: u8) !void {
     try appendInteger(bytes, allocator, i32, 0);
     try appendInteger(bytes, allocator, i32, 0);
     try appendInteger(bytes, allocator, i32, 2);
@@ -611,7 +645,7 @@ fn appendLayerRecord(bytes: *std.ArrayList(u8), allocator: Allocator, name: []co
     const channel_ids = if (with_mask) [_]i16{ 0, 1, 2, -1, -2 } else [_]i16{ 0, 1, 2, -1, 0 };
     for (channel_ids[0..if (with_mask) 5 else 4]) |channel_id| {
         try appendInteger(bytes, allocator, i16, channel_id);
-        try appendInteger(bytes, allocator, u32, 4);
+        try appendInteger(bytes, allocator, u32, 2 + 2 * sample_bytes);
     }
     try bytes.appendSlice(allocator, "8BIMnorm");
     try bytes.appendSlice(allocator, &.{ 173, 0, 0, 0 });
@@ -674,7 +708,7 @@ fn makeGroupedPsd(allocator: Allocator) ![]u8 {
     try appendInteger(&layer_info, allocator, i16, 5);
     try appendSectionRecord(&layer_info, allocator, "Folder", 3);
     try appendSectionRecord(&layer_info, allocator, "Nested", 3);
-    try appendLayerRecord(&layer_info, allocator, "Child", null, false);
+    try appendLayerRecord(&layer_info, allocator, "Child", null, false, 1);
     try appendSectionRecord(&layer_info, allocator, "</Layer group>", 1);
     try appendSectionRecord(&layer_info, allocator, "</Layer group>", 2);
     for ([_][]const u8{ &.{ 255, 0 }, &.{ 0, 128 }, &.{ 0, 255 }, &.{ 255, 200 } }) |channel| {
@@ -707,12 +741,26 @@ fn makeGroupedPsd(allocator: Allocator) ![]u8 {
     return psd.toOwnedSlice(allocator);
 }
 
-fn makeTestPsd(allocator: Allocator) ![]u8 {
+fn makeTestPsd(allocator: Allocator, depth: u16) ![]u8 {
+    const sample_bytes: u8 = @intCast(depth / 8);
     var layer_info: std.ArrayList(u8) = .empty;
     defer layer_info.deinit(allocator);
     try appendInteger(&layer_info, allocator, i16, 1);
-    try appendLayerRecord(&layer_info, allocator, "Ink", null, true);
-    for ([_][]const u8{ &.{ 255, 0 }, &.{ 0, 128 }, &.{ 0, 255 }, &.{ 255, 200 }, &.{ 128, 0 } }) |channel| {
+    try appendLayerRecord(&layer_info, allocator, "Ink", null, true, sample_bytes);
+    const channel_data = if (depth == 16) [_][]const u8{
+        &.{ 128, 0, 255, 255 },
+        &.{ 0, 0, 64, 0 },
+        &.{ 255, 255, 0, 0 },
+        &.{ 255, 255, 128, 0 },
+        &.{ 128, 0, 0, 0 },
+    } else [_][]const u8{
+        &.{ 255, 0 },
+        &.{ 0, 128 },
+        &.{ 0, 255 },
+        &.{ 255, 200 },
+        &.{ 128, 0 },
+    };
+    for (channel_data) |channel| {
         try appendInteger(&layer_info, allocator, u16, 0);
         try layer_info.appendSlice(allocator, channel);
     }
@@ -731,14 +779,17 @@ fn makeTestPsd(allocator: Allocator) ![]u8 {
     try appendInteger(&psd, allocator, u16, 4);
     try appendInteger(&psd, allocator, u32, 1);
     try appendInteger(&psd, allocator, u32, 2);
-    try appendInteger(&psd, allocator, u16, 8);
+    try appendInteger(&psd, allocator, u16, depth);
     try appendInteger(&psd, allocator, u16, 3);
     try appendInteger(&psd, allocator, u32, 0);
     try appendInteger(&psd, allocator, u32, 0);
     try appendInteger(&psd, allocator, u32, @intCast(layer_mask.items.len));
     try psd.appendSlice(allocator, layer_mask.items);
     try appendInteger(&psd, allocator, u16, 0);
-    for ([_][]const u8{ &.{ 0, 255 }, &.{ 0, 0 }, &.{ 0, 128 }, &.{ 255, 200 } }) |channel| try psd.appendSlice(allocator, channel);
+    for (channel_data[0..4]) |channel| {
+        try appendInteger(&psd, allocator, u16, 0);
+        try psd.appendSlice(allocator, channel);
+    }
     return psd.toOwnedSlice(allocator);
 }
 
@@ -746,7 +797,7 @@ fn makeUnicodeNamedPsd(allocator: Allocator) ![]u8 {
     var layer_info: std.ArrayList(u8) = .empty;
     defer layer_info.deinit(allocator);
     try appendInteger(&layer_info, allocator, i16, 1);
-    try appendLayerRecord(&layer_info, allocator, "Layer 1", &.{ '墨', '层' }, false);
+    try appendLayerRecord(&layer_info, allocator, "Layer 1", &.{ '墨', '层' }, false, 1);
     for ([_][]const u8{ &.{ 0, 10 }, &.{ 0, 20 }, &.{ 0, 30 }, &.{ 0, 255 } }) |channel| {
         try appendInteger(&layer_info, allocator, u16, 0);
         try layer_info.appendSlice(allocator, channel);
@@ -813,7 +864,7 @@ test "PSD section divider records import nested layer groups" {
 }
 
 test "PSD user layer mask multiplies imported layer alpha" {
-    const bytes = try makeTestPsd(std.testing.allocator);
+    const bytes = try makeTestPsd(std.testing.allocator, 8);
     defer std.testing.allocator.free(bytes);
     var document = try decode(std.testing.allocator, bytes);
     defer document.deinit();
@@ -827,6 +878,15 @@ test "PSD user layer mask multiplies imported layer alpha" {
     try std.testing.expect(document.layers.items[0].pixels.get(1, 0).eql(.{ .red = 0, .green = 128, .blue = 255, .alpha = 0 }));
 }
 
+test "PSD 16-bit RGB channels and masks round to 8-bit pixels" {
+    const bytes = try makeTestPsd(std.testing.allocator, 16);
+    defer std.testing.allocator.free(bytes);
+    var document = try decode(std.testing.allocator, bytes);
+    defer document.deinit();
+    try std.testing.expect(document.layers.items[0].pixels.get(0, 0).eql(.{ .red = 128, .green = 0, .blue = 255, .alpha = 128 }));
+    try std.testing.expect(document.layers.items[0].pixels.get(1, 0).eql(.{ .red = 255, .green = 64, .blue = 0, .alpha = 0 }));
+}
+
 test "PSD PackBits channel rows decode and reject truncated runs" {
     var pixels: [4]u8 = undefined;
     try unpackPackBits(&.{ 3, 10, 20, 30, 40 }, &pixels);
@@ -838,7 +898,7 @@ test "PSD PackBits channel rows decode and reject truncated runs" {
 
 test "PSD rejects truncated files and unsupported channel formats" {
     try std.testing.expectError(error.InvalidPsdData, decode(std.testing.allocator, "8BPS"));
-    const bytes = try makeTestPsd(std.testing.allocator);
+    const bytes = try makeTestPsd(std.testing.allocator, 8);
     defer std.testing.allocator.free(bytes);
     try std.testing.expectError(error.InvalidPsdData, decode(std.testing.allocator, bytes[0 .. bytes.len - 15]));
     const unsupported = try std.testing.allocator.dupe(u8, bytes);

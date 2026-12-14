@@ -252,7 +252,7 @@ See `docs/ARCHITECTURE.md`. In short:
 - `src/profile.zig` - ICC profile validation and sRGB/Display P3 conversion.
 - `src/pdn_format.zig` - Paint.NET `.pdn` import and export (NRBF metadata,
   gzip/raw chunked BGRA surfaces, layers and blend modes).
-- `src/psd_format.zig` - layered Photoshop PSD v1 RGB 8-bit import with raw or
+- `src/psd_format.zig` - layered Photoshop PSD v1 RGB 8/16-bit import with raw or
   PackBits channels, layer offsets, visibility, opacity and mapped blend modes.
 - `src/openraster.zig` - OpenRaster `.ora` layer import/export on a strict ZIP
   reader (`src/ora_zip.zig`) and a small XML parser (`src/ora_xml.zig`).
@@ -313,17 +313,18 @@ silently; text layers are written as their current raster pixels.
 
 ## Photoshop PSD
 
-PSD v1 layered RGB documents at 8 bits per channel can be opened and converted.
+PSD v1 layered RGB documents at 8 or 16 bits per channel can be opened and
+converted; 16-bit samples are rounded to 8-bit on import.
 Raw and PackBits channel data are supported; layer order, bounds/offsets, names,
 opacity, visibility, nested groups and common normal/multiply/screen/overlay/
 darken/lighten/difference/hard-light/soft-light/color-burn/color-dodge modes
 are mapped into the editor. Unicode `luni` layer names take precedence over
-the legacy Pascal name. Standard 8-bit PSD user masks are composited into
+the legacy Pascal name. Standard 8/16-bit PSD user masks are composited into
 imported layer alpha; mask editing and mask-preserving export are unsupported.
 PSD v1 RGB 8-bit documents can also be exported with
 the same layer structure, offsets, names, opacity, visibility and mapped blend
-modes. Import and export explicitly reject PSB, non-RGB or non-8-bit documents,
-extended mask parameters, clipping layers, blending ranges and unsupported blend modes;
+modes. Import rejects PSB, non-RGB and depths other than 8/16-bit; export is 8-bit.
+Both directions reject extended mask parameters, clipping layers, blending ranges and unsupported blend modes;
 Photoshop/GIMP/Krita GUI interoperability has not yet been verified.
 
 ## Tests
