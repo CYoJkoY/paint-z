@@ -294,12 +294,14 @@ silently; text layers are written as their current raster pixels.
 
 PSD v1 layered RGB documents at 8 bits per channel can be opened and converted.
 Raw and PackBits channel data are supported; layer order, bounds/offsets, names,
-opacity, visibility and common normal/multiply/screen/overlay/darken/lighten/
-difference/hard-light/soft-light/color-burn/color-dodge modes are mapped into
-the editor. Unicode `luni` layer names take precedence over the legacy Pascal
-name. Import rejects PSB, non-RGB or non-8-bit documents, groups, layer
-masks, clipping layers, blending ranges and unsupported blend modes with an
-explicit error. The PSD exporter is not implemented yet.
+opacity, visibility, nested groups and common normal/multiply/screen/overlay/
+darken/lighten/difference/hard-light/soft-light/color-burn/color-dodge modes
+are mapped into the editor. Unicode `luni` layer names take precedence over
+the legacy Pascal name. PSD v1 RGB 8-bit documents can also be exported with
+the same layer structure, offsets, names, opacity, visibility and mapped blend
+modes. Import and export explicitly reject PSB, non-RGB or non-8-bit documents,
+layer masks, clipping layers, blending ranges and unsupported blend modes;
+Photoshop/GIMP/Krita GUI interoperability has not yet been verified.
 
 ## Tests
 
