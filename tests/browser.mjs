@@ -313,6 +313,7 @@ try {
   await page.waitForFunction(() => window.paintZ.getState().layers.length === 6);
   assert.equal((await state()).layers[4].name, '剪贴图层');
   assert.equal((await state()).undo, 1, 'importing a layered file is one undoable operation');
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('导入 3 个图层，可一次撤销'));
   await command({ op: 'undo' });
   assert.equal((await state()).layers.length, 3);
   const beforeFailedOpen = await page.locator('#tabs [role="tab"]').count();
