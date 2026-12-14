@@ -1,5 +1,6 @@
 const std = @import("std");
 const paintz = @import("paintz");
+const frontend = @import("frontend");
 const Color = paintz.Color;
 const Io = std.Io;
 
@@ -7,17 +8,20 @@ const usage =
     \\paint-z - a layered raster editor
     \\
     \\Usage:
-    \\  paint-z info <file.pzdoc>
-    \\  paint-z export <file.pzdoc> <output.png|ppm|bmp|tga>
+    \\  paint-z info <input>
+    \\  paint-z export <input> <output>
     \\  paint-z script <commands.txt> [output.png]
     \\  paint-z demo [output.png]
-    \\  paint-z convert <input.png|ppm|bmp|tga> <output.png|ppm|bmp|tga>
+    \\  paint-z convert <input> <output>
+    \\  paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value ...]
+    \\  paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
     \\  paint-z effects
+    \\  Image formats: PZDOC, ORA, PDN, PSD, PNG, PPM, BMP, TGA, JPEG, GIF, lossless WebP.
     \\
     \\Script commands (one per line, a line starting with '#' is a comment):
     \\  new <width> <height>
-    \\  open <file.pzdoc>
-    \\  save <file.pzdoc>
+    \\  open <input>
+    \\  save <file.pzdoc|ora|pdn|psd>
     \\  add-layer <name>
     \\  duplicate-layer <index>
     \\  remove-layer <index>
@@ -34,10 +38,13 @@ const usage =
     \\  ellipse <#rrggbb[aa]> <left> <top> <right> <bottom> [filled]
     \\  flood <x> <y> <#rrggbb[aa]> [tolerance]
     \\  gradient <#rrggbb[aa]> <#rrggbb[aa]> <x1> <y1> <x2> <y2>
-    \\  resize <width> <height> [nearest|bilinear]
+    \\  resize <width> <height> [nearest|bilinear|bicubic]
     \\  crop <left> <top> <right> <bottom>
     \\  flip-h | flip-v | rotate
-    \\  undo | redo
+    \\  undo | redo | history <position>
+    \\  move-pixels <dx> <dy> [scale-x scale-y angle filter]
+    \\  move-selection <dx> <dy> [scale-x scale-y angle filter]
+    \\  perspective <x1> <y1> <x2> <y2> <x3> <y3> <x4> <y4> [filter]
     \\  flatten
     \\  select-rect <l> <t> <r> <b> [ellipse] [replace|add|subtract|intersect|xor]
     \\  select-lasso <x1> <y1> <x2> <y2> ... [replace|add|subtract|intersect|xor]
@@ -49,10 +56,15 @@ const usage =
     \\  rasterize-text | merge-down | lock-layer <true|false>
     \\  effect <name> [amount=<n>] [radius=<n>] [seed=<n>]
     \\  effect-pipeline <name> [amount=<n>] [radius=<n>] [seed=<n>] ; <name> ...
-    \\  clone-stamp <x1> <y1> [<x2> <y2> ...] <offset-x> <offset-y> <diameter>
+    \\  clone-stamp <x1> <y1> [<x2> <y2> ...] <offset-x> <offset-y> <diameter> [image]
+    \\  dodge | burn <x1> <y1> [<x2> <y2> ...] <diameter> [strength] [all|shadows|midtones|highlights]
+    \\  liquify <x1> <y1> [<x2> <y2> ...] <diameter> [strength] [push|pinch|bloat|twirl|smooth]
+    \\  json <shared frontend command JSON; supports all architecture features>
+    \\  icc <profile.icc>
+    \\  history-id <stable-node-id>
     \\
 ;
-const effect_names = "invert grayscale sepia brightness contrast saturation hue gamma threshold posterize noise vignette box_blur gaussian_blur sharpen emboss edge pixelate";
+const effect_names = "invert grayscale sepia brightness contrast saturation hue gamma levels threshold posterize noise vignette box_blur gaussian_blur sharpen emboss edge pixelate";
 
 fn fail(writer: *Io.Writer, comptime format: []const u8, arguments: anytype) !void {
     try writer.print("error: " ++ format ++ "\n", arguments);
@@ -68,23 +80,15 @@ fn writeFile(init: std.process.Init, path: []const u8, bytes: []const u8) !void 
     try Io.Dir.cwd().writeFile(init.io, .{ .sub_path = path, .data = bytes });
 }
 
-fn exportSurface(init: std.process.Init, output: []const u8, surface: *const paintz.Surface) !void {
-    const format = paintz.codec.Format.fromPath(output) orelse return error.UnsupportedOutput;
-    const bytes = try paintz.codec.encode(init.gpa, surface.*, format);
+fn exportDocument(init: std.process.Init, output: []const u8, document: paintz.Document) !void {
+    const bytes = try paintz.formats.encode(init.gpa, document, output);
     defer init.gpa.free(bytes);
     return writeFile(init, output, bytes);
 }
 
-fn exportDocument(init: std.process.Init, output: []const u8, document: paintz.Document) !void {
-    var flattened = try document.composite();
-    defer flattened.deinit();
-    try exportSurface(init, output, &flattened);
-}
-
 fn saveProject(init: std.process.Init, path: []const u8, document: paintz.Document) !void {
-    const bytes = try paintz.project.encode(init.gpa, document);
-    defer init.gpa.free(bytes);
-    try writeFile(init, path, bytes);
+    if (!paintz.openraster.isPath(path) and !std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".pzdoc")) return error.UnsupportedOutput;
+    try exportDocument(init, path, document);
 }
 
 fn parseColor(text: []const u8) !Color {
@@ -123,7 +127,7 @@ fn effectOptions(arguments: []const []const u8, start: usize) !paintz.effects.Op
         const separator = std.mem.indexOfScalar(u8, argument, '=') orelse return error.InvalidEffectOption;
         const key = argument[0..separator];
         const value = argument[separator + 1 ..];
-        if (std.mem.eql(u8, key, "amount")) options.amount = try parseFloat(value) else if (std.mem.eql(u8, key, "radius")) options.radius = try parseNumber(u8, value) else if (std.mem.eql(u8, key, "seed")) options.seed = try parseNumber(u64, value) else return error.InvalidEffectOption;
+        if (std.mem.eql(u8, key, "amount")) options.amount = try parseFloat(value) else if (std.mem.eql(u8, key, "radius")) options.radius = try parseNumber(u8, value) else if (std.mem.eql(u8, key, "seed")) options.seed = try parseNumber(u64, value) else if (std.mem.eql(u8, key, "black")) options.black = try parseNumber(u8, value) else if (std.mem.eql(u8, key, "white")) options.white = try parseNumber(u8, value) else if (std.mem.eql(u8, key, "gamma")) options.gamma = try parseFloat(value) else return error.InvalidEffectOption;
     }
     return options;
 }
@@ -157,9 +161,72 @@ fn requireArguments(comptime minimum: usize, count: usize) !void {
     if (count < minimum) return error.MissingArgument;
 }
 
+fn applyCloneStamp(document: *paintz.Document, arguments: []const []const u8) !void {
+    if (arguments.len < 5) return error.MissingArgument;
+    const sample_merged = std.mem.eql(u8, arguments[arguments.len - 1], "image");
+    const value_count = arguments.len - @intFromBool(sample_merged);
+    const point_count = @divTrunc(value_count - 3, 2);
+    if (value_count - 3 != point_count * 2 or point_count == 0) return error.MissingArgument;
+    const points = try document.allocator.alloc(paintz.tools.Point, point_count);
+    defer document.allocator.free(points);
+    for (points, 0..) |*point, index| point.* = .{ .horizontal = try parseFloat(arguments[index * 2]), .vertical = try parseFloat(arguments[index * 2 + 1]) };
+    var source = if (sample_merged) try document.mergedSamplePixels() else try document.activePixels().clone();
+    defer source.deinit();
+    try paintz.tools.cloneStamp(try document.editablePixels(), source, points, try parseNumber(i32, arguments[point_count * 2]), try parseNumber(i32, arguments[point_count * 2 + 1]), .{ .diameter = try parseFloat(arguments[point_count * 2 + 2]), .mask = if (document.selection) |*selection| selection else null });
+}
+
+fn applyDodgeBurn(document: *paintz.Document, mode: paintz.tools.DodgeBurn, arguments: []const []const u8) !void {
+    if (arguments.len < 3) return error.MissingArgument;
+    const range = std.meta.stringToEnum(paintz.tools.DodgeBurnRange, arguments[arguments.len - 1]);
+    const numeric_count = arguments.len - @intFromBool(range != null);
+    if (numeric_count < 3) return error.MissingArgument;
+    const has_strength = numeric_count % 2 == 0;
+    const value_count = numeric_count - @intFromBool(has_strength);
+    const point_count = @divTrunc(value_count - 1, 2);
+    if (point_count == 0) return error.MissingArgument;
+    const points = try document.allocator.alloc(paintz.tools.Point, point_count);
+    defer document.allocator.free(points);
+    for (points, 0..) |*point, index| point.* = .{ .horizontal = try parseFloat(arguments[index * 2]), .vertical = try parseFloat(arguments[index * 2 + 1]) };
+    try paintz.tools.dodgeBurn(try document.editablePixels(), points, mode, range orelse .all, if (has_strength) try parseFloat(arguments[numeric_count - 1]) else 0.5, .{ .diameter = try parseFloat(arguments[point_count * 2]), .mask = if (document.selection) |*selection| selection else null });
+}
+
+fn parseLiquifyMode(text: []const u8) !paintz.tools.LiquifyMode {
+    return std.meta.stringToEnum(paintz.tools.LiquifyMode, text) orelse error.InvalidMode;
+}
+
+fn applyLiquify(document: *paintz.Document, arguments: []const []const u8) !void {
+    if (arguments.len < 3) return error.MissingArgument;
+    const maybe_mode: ?paintz.tools.LiquifyMode = parseLiquifyMode(arguments[arguments.len - 1]) catch null;
+    const value_count = arguments.len - @intFromBool(maybe_mode != null);
+    const has_strength = value_count % 2 == 0;
+    const point_count = @divTrunc(value_count - 1 - @intFromBool(has_strength), 2);
+    if (point_count == 0) return error.MissingArgument;
+    const points = try document.allocator.alloc(paintz.tools.Point, point_count);
+    defer document.allocator.free(points);
+    for (points, 0..) |*point, index| point.* = .{ .horizontal = try parseFloat(arguments[index * 2]), .vertical = try parseFloat(arguments[index * 2 + 1]) };
+    try paintz.tools.liquify(try document.editablePixels(), points, maybe_mode orelse .push, if (has_strength) try parseFloat(arguments[value_count - 1]) else 0.5, .{ .diameter = try parseFloat(arguments[point_count * 2]), .mask = if (document.selection) |*selection| selection else null });
+}
 fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, arguments: []const []const u8) !void {
     const command = arguments[0];
     const count = arguments.len - 1;
+    if (std.mem.eql(u8, command, "json") or std.mem.eql(u8, command, "icc")) {
+        try requireArguments(1, count);
+        var session: frontend.Session = .{ .editor = editor.* };
+        defer editor.* = session.editor;
+        if (std.mem.eql(u8, command, "icc")) {
+            const bytes = try readFile(init, arguments[1], 4 * 1024 * 1024);
+            defer init.gpa.free(bytes);
+            try session.apply(.{ .op = .color_profile }, bytes);
+        } else {
+            try session.applyJson(std.mem.trimStart(u8, line[4..], " \t"), &.{});
+        }
+        if (session.clipboard) |*clipboard| clipboard.deinit();
+        return;
+    }
+    if (std.mem.eql(u8, command, "history-id")) {
+        try requireArguments(1, count);
+        return editor.seek(try parseNumber(usize, arguments[1]));
+    }
     if (std.mem.eql(u8, command, "new")) {
         try requireArguments(2, count);
         var document = try paintz.Document.init(editor.document.allocator, try parseNumber(u32, arguments[1]), try parseNumber(u32, arguments[2]));
@@ -185,6 +252,10 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
     if (std.mem.eql(u8, command, "redo")) {
         if (!try editor.redo()) return error.NothingToRedo;
         return;
+    }
+    if (std.mem.eql(u8, command, "history")) {
+        try requireArguments(1, count);
+        return editor.jump(try parseNumber(usize, arguments[1]));
     }
     var edit = try editor.begin(line);
     defer edit.deinit();
@@ -259,7 +330,7 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
         try paintz.transform.document(document, .{ .resize = .{
             .width = try parseNumber(u32, arguments[1]),
             .height = try parseNumber(u32, arguments[2]),
-            .filter = if (count >= 3 and std.mem.eql(u8, arguments[3], "nearest")) .nearest else .bilinear,
+            .filter = if (count >= 3) std.meta.stringToEnum(paintz.transform.Filter, arguments[3]) orelse return error.InvalidFilter else .bilinear,
         } });
     } else if (std.mem.eql(u8, command, "crop")) {
         try requireArguments(4, count);
@@ -275,6 +346,28 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
         try paintz.transform.document(document, .flip_vertical);
     } else if (std.mem.eql(u8, command, "rotate")) {
         try paintz.transform.document(document, .rotate_clockwise);
+    } else if (std.mem.eql(u8, command, "move-pixels") or std.mem.eql(u8, command, "move-selection")) {
+        try requireArguments(2, count);
+        try paintz.transform.selected(document, .{
+            .horizontal = try parseFloat(arguments[1]),
+            .vertical = try parseFloat(arguments[2]),
+            .scale_x = if (count >= 3) try parseFloat(arguments[3]) else 1,
+            .scale_y = if (count >= 4) try parseFloat(arguments[4]) else 1,
+            .angle = if (count >= 5) try parseFloat(arguments[5]) else 0,
+            .filter = if (count >= 6) std.meta.stringToEnum(paintz.transform.Filter, arguments[6]) orelse return error.InvalidFilter else .bilinear,
+        }, std.mem.eql(u8, command, "move-selection"));
+    } else if (std.mem.eql(u8, command, "perspective")) {
+        if (count != 9 and count != 10) return error.MissingArgument;
+        const corners: [4]paintz.tools.Point = .{
+            .{ .horizontal = try parseFloat(arguments[1]), .vertical = try parseFloat(arguments[2]) },
+            .{ .horizontal = try parseFloat(arguments[3]), .vertical = try parseFloat(arguments[4]) },
+            .{ .horizontal = try parseFloat(arguments[5]), .vertical = try parseFloat(arguments[6]) },
+            .{ .horizontal = try parseFloat(arguments[7]), .vertical = try parseFloat(arguments[8]) },
+        };
+        try paintz.transform.perspective(document, .{
+            .corners = corners,
+            .filter = if (count == 10) std.meta.stringToEnum(paintz.transform.Filter, arguments[9]) orelse return error.InvalidFilter else .bilinear,
+        }, false);
     } else if (std.mem.eql(u8, command, "flatten")) {
         try document.flatten();
     } else if (std.mem.eql(u8, command, "select-rect")) {
@@ -348,7 +441,7 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
                 const separator = std.mem.indexOfScalar(u8, word, '=') orelse return error.InvalidEffectOption;
                 const key = word[0..separator];
                 const value = word[separator + 1 ..];
-                if (std.mem.eql(u8, key, "amount")) options.amount = try parseFloat(value) else if (std.mem.eql(u8, key, "radius")) options.radius = try parseNumber(u8, value) else if (std.mem.eql(u8, key, "seed")) options.seed = try parseNumber(u64, value) else return error.InvalidEffectOption;
+                if (std.mem.eql(u8, key, "amount")) options.amount = try parseFloat(value) else if (std.mem.eql(u8, key, "radius")) options.radius = try parseNumber(u8, value) else if (std.mem.eql(u8, key, "seed")) options.seed = try parseNumber(u64, value) else if (std.mem.eql(u8, key, "black")) options.black = try parseNumber(u8, value) else if (std.mem.eql(u8, key, "white")) options.white = try parseNumber(u8, value) else if (std.mem.eql(u8, key, "gamma")) options.gamma = try parseFloat(value) else return error.InvalidEffectOption;
             }
             try stages.append(init.gpa, .{ .kind = try parseEffect(name), .options = options });
         }
@@ -359,15 +452,11 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
         layer.pixels.deinit();
         layer.pixels = replacement;
     } else if (std.mem.eql(u8, command, "clone-stamp")) {
-        if (count < 5) return error.MissingArgument;
-        const point_count = @divTrunc(count - 3, 2);
-        if (count - 3 != point_count * 2) return error.MissingArgument;
-        const points = try init.gpa.alloc(paintz.tools.Point, point_count);
-        defer init.gpa.free(points);
-        for (points, 0..) |*point, index| point.* = .{ .horizontal = try parseFloat(arguments[1 + index * 2]), .vertical = try parseFloat(arguments[2 + index * 2]) };
-        var source = try document.activePixels().clone();
-        defer source.deinit();
-        try paintz.tools.cloneStamp(try document.editablePixels(), source, points, try parseNumber(i32, arguments[1 + point_count * 2]), try parseNumber(i32, arguments[2 + point_count * 2]), .{ .diameter = try parseFloat(arguments[3 + point_count * 2]), .mask = if (document.selection) |*selection| selection else null });
+        try applyCloneStamp(document, arguments[1..]);
+    } else if (std.mem.eql(u8, command, "dodge") or std.mem.eql(u8, command, "burn")) {
+        try applyDodgeBurn(document, if (std.mem.eql(u8, command, "dodge")) .dodge else .burn, arguments[1..]);
+    } else if (std.mem.eql(u8, command, "liquify")) {
+        try applyLiquify(document, arguments[1..]);
     } else {
         return error.UnknownCommand;
     }
@@ -377,13 +466,31 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
 fn openProject(init: std.process.Init, path: []const u8) !paintz.Document {
     const bytes = try readFile(init, path, paintz.project.max_file_size);
     defer init.gpa.free(bytes);
-    return paintz.project.decode(init.gpa, bytes);
+    return paintz.formats.decode(init.gpa, bytes);
 }
 
 fn editorFromProject(init: std.process.Init, path: []const u8) !paintz.Editor {
     var document = try openProject(init, path);
     errdefer document.deinit();
-    return .{ .document = document };
+    var editor = try paintz.Editor.init(init.gpa, 1, 1);
+    errdefer editor.deinit();
+    try editor.replaceDocument(document);
+    return editor;
+}
+
+fn applyPdnEffect(init: std.process.Init, editor: *paintz.Editor, options: paintz.pdn.Options) !void {
+    var edit = try editor.begin("Paint.NET classic effect");
+    defer edit.deinit();
+    const layer = &edit.document.layers.items[edit.document.active];
+    if (layer.locked) return error.LayerLocked;
+    var effect_options = options;
+    effect_options.selection = if (edit.document.selection) |*selection| selection else null;
+    const replacement = try paintz.pdn.render(init.gpa, init.io, effect_options, layer.pixels);
+    if (layer.text) |*text| text.deinit(edit.document.allocator);
+    layer.text = null;
+    layer.pixels.deinit();
+    layer.pixels = replacement;
+    try edit.commit();
 }
 
 fn demo(init: std.process.Init, output: ?[]const u8) !void {
@@ -457,14 +564,46 @@ pub fn main(init: std.process.Init) !void {
             break :result {};
         } else if (std.mem.eql(u8, command, "convert")) {
             if (arguments.len != 4) break :result error.InvalidArguments;
-            const input = readFile(init, arguments[2], 300 * 1024 * 1024) catch |err| break :result err;
-            defer init.gpa.free(input);
-            var image = paintz.codec.decode(init.gpa, input) catch |err| break :result err;
-            defer image.deinit();
-            exportSurface(init, arguments[3], &image) catch |err| break :result err;
+            var document = openProject(init, arguments[2]) catch |err| break :result err;
+            defer document.deinit();
+            exportDocument(init, arguments[3], document) catch |err| break :result err;
+            break :result {};
+        } else if (std.mem.eql(u8, command, "pdn-effect")) {
+            if (arguments.len < 9) break :result error.InvalidArguments;
+            var editor = editorFromProject(init, arguments[2]) catch |err| break :result err;
+            defer editor.deinit();
+            const property_arguments = arguments[9..];
+            const properties = init.gpa.alloc(paintz.pdn.PropertyValue, property_arguments.len) catch |err| break :result err;
+            defer init.gpa.free(properties);
+            for (property_arguments, properties) |text, *property| {
+                const separator = std.mem.indexOfScalar(u8, text, '=') orelse break :result error.InvalidArguments;
+                property.* = .{ .name = text[0..separator], .value = parseFloat(text[separator + 1 ..]) catch break :result error.InvalidArguments };
+            }
+            applyPdnEffect(init, &editor, .{
+                .dotnet = arguments[4],
+                .host = arguments[5],
+                .paint_net_directory = arguments[6],
+                .plugin = arguments[7],
+                .type_name = arguments[8],
+                .properties = properties,
+            }) catch |err| break :result err;
+            exportDocument(init, arguments[3], editor.document) catch |err| break :result err;
             break :result {};
         } else if (std.mem.eql(u8, command, "effects")) {
             try stdout.writeAll(effect_names ++ "\n");
+            break :result {};
+        } else if (std.mem.eql(u8, command, "pdn-describe")) {
+            if (arguments.len != 7) break :result error.InvalidArguments;
+            const description = paintz.pdn.describe(init.gpa, init.io, .{
+                .dotnet = arguments[2],
+                .host = arguments[3],
+                .paint_net_directory = arguments[4],
+                .plugin = arguments[5],
+                .type_name = arguments[6],
+            }) catch |err| break :result err;
+            defer init.gpa.free(description);
+            try stdout.writeAll(description);
+            try stdout.writeAll("\n");
             break :result {};
         } else if (std.mem.eql(u8, command, "help") or std.mem.eql(u8, command, "--help") or std.mem.eql(u8, command, "-h")) {
             try stdout.writeAll(usage);
@@ -480,7 +619,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 test "usage text lists every implemented subcommand" {
-    inline for (.{ "info", "export", "script", "demo" }) |command| {
+    inline for (.{ "info", "export", "script", "demo", "pdn-effect", "pdn-describe" }) |command| {
         try std.testing.expect(std.mem.indexOf(u8, usage, command) != null);
     }
 }
@@ -490,4 +629,43 @@ test "colour and mode parsing helpers reject garbage" {
     try std.testing.expectError(error.InvalidColor, parseColor("nope"));
     try std.testing.expectEqual(paintz.blend.Mode.color_dodge, try parseMode("color_dodge"));
     try std.testing.expectError(error.InvalidMode, parseMode("sparkle"));
+}
+
+test "CLI clone-stamp image suffix samples the composite into the active layer" {
+    var document = try paintz.Document.init(std.testing.allocator, 5, 5);
+    defer document.deinit();
+    try document.activePixels().set(0, 0, Color.rgba(240, 40, 20, 255));
+    try document.addLayer("Stamp target");
+    const arguments = [_][]const u8{ "2.5", "2.5", "-2", "-2", "1", "image" };
+    try applyCloneStamp(&document, &arguments);
+    try std.testing.expect(document.activePixels().get(2, 2).eql(Color.rgba(240, 40, 20, 255)));
+}
+
+test "CLI dodge brightens and burn darkens a painted point" {
+    var document = try paintz.Document.init(std.testing.allocator, 9, 9);
+    defer document.deinit();
+    const source = Color.rgba(90, 120, 60, 255);
+    try document.activePixels().set(4, 4, source);
+    const dab = [_][]const u8{ "4.5", "4.5", "3" };
+    try applyDodgeBurn(&document, .dodge, &dab);
+    const lightened = document.activePixels().get(4, 4);
+    try std.testing.expect(lightened.red > source.red and lightened.green > source.green and lightened.blue > source.blue);
+    const burn_dab = [_][]const u8{ "4.5", "4.5", "3", "1" };
+    try applyDodgeBurn(&document, .burn, &burn_dab);
+    try applyDodgeBurn(&document, .burn, &burn_dab);
+    const darkened = document.activePixels().get(4, 4);
+    try std.testing.expect(darkened.red < lightened.red and darkened.green < lightened.green and darkened.blue < lightened.blue);
+}
+
+test "CLI liquify pushes painted pixels with an optional mode" {
+    var document = try paintz.Document.init(std.testing.allocator, 9, 9);
+    defer document.deinit();
+    try document.activePixels().set(4, 4, Color.white);
+    const dab = [_][]const u8{ "4.5", "4.5", "6.5", "4.5", "5", "1" };
+    try applyLiquify(&document, &dab);
+    try std.testing.expectEqual(0, document.activePixels().get(4, 4).alpha);
+    try std.testing.expectEqual(255, document.activePixels().get(6, 4).alpha);
+    const twirl = [_][]const u8{ "4.5", "4.5", "4.5", "4.5", "5", "1", "twirl" };
+    try applyLiquify(&document, &twirl);
+    try std.testing.expectError(error.InvalidMode, parseLiquifyMode("melt"));
 }

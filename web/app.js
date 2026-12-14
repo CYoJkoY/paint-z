@@ -16,6 +16,11 @@ let gesture = null;
 let spaceDown = false;
 let dirty = false;
 let documentName = '未命名';
+let documents = [{ name: '未命名', dirty: false, project: null }];
+let activeDocument = 0;
+let sessionDatabase = null;
+let sessionSaveTimer = 0;
+let sessionRevision = 0;
 let importAsLayer = false;
 let cloneSource = null;
 let cloneOffset = null;
@@ -23,12 +28,16 @@ let frame = 0;
 let previewTimer = 0;
 let textIsNew = true;
 let sizeOperation = 'new';
+let transformCorner = null;
+let hoverPosition = null;
+let previewWorker = null;
+let gridSubdivision = 2;
 
 const tools = [
-  ['stroke', '画笔', 'B', '●'], ['pencil', '铅笔', 'P', '✎'], ['erase', '橡皮', 'E', '▰'], ['picker', '取色', 'K', '◉'],
+  ['stroke', '画笔', 'B', '●'], ['pencil', '铅笔', 'P', '\u270E'], ['erase', '橡皮', 'E', '▰'], ['picker', '取色', 'K', '◉'],
   ['flood', '油漆桶', 'F', '▾'], ['gradient', '渐变', 'G', '◧'], ['line', '直线', '', '╱'], ['rectangle', '矩形', '', '□'],
   ['ellipse', '椭圆', '', '○'], ['select_rectangle', '矩形选区', 'S', '▧'], ['select_ellipse', '椭圆选区', '', '◌'], ['select_lasso', '套索', 'L', '⌁'],
-  ['select_wand', '魔棒', 'W', '✧'], ['text', '文字', 'T', 'T'], ['clone_stamp', '仿制图章', 'C', '♟'], ['move_pixels', '移动像素', 'M', '↔'], ['hand', '抓手', 'H', '✋'],
+  ['select_wand', '魔棒', 'W', '\u2727'], ['text', '文字', 'T', 'T'], ['clone_stamp', '仿制图章', 'C', '\u265F'], ['heal', '修复画笔', '', '\u271A'], ['smudge', '涂抹', '', '≈'], ['dodge', '明暗', 'O', '◐'], ['liquify', '液化', 'Q', '◈'], ['move_pixels', '移动像素', 'M', '↔'], ['move_selection', '移动选区', 'V', '⬚'], ['perspective', '透视变形', '', '◇'], ['grid_warp', '网格变形', '', '▦'], ['hand', '抓手', 'H', '\u270B'],
 ];
 const blendNames = {
   normal: '正常', multiply: '正片叠底', additive: '相加', color_burn: '颜色加深', color_dodge: '颜色减淡', reflect: '反射', glow: '发光', overlay: '叠加',
@@ -36,7 +45,7 @@ const blendNames = {
 };
 const effectNames = {
   invert: '反色', grayscale: '灰度', sepia: '怀旧', brightness: '亮度', contrast: '对比度', saturation: '饱和度', hue: '色相', gamma: '伽马', threshold: '阈值', posterize: '色调分离',
-  noise: '噪点', vignette: '暗角', box_blur: '方框模糊', gaussian_blur: '高斯模糊', sharpen: '锐化', emboss: '浮雕', edge: '边缘检测', pixelate: '像素化',
+  levels: '色阶', curves: '曲线', noise: '噪点', vignette: '暗角', box_blur: '方框模糊', gaussian_blur: '高斯模糊', sharpen: '锐化', emboss: '浮雕', edge: '边缘检测', pixelate: '像素化',
 };
 
 function status(message, error = false) {
@@ -73,11 +82,15 @@ function send(command, rgba, preview = false) {
 
 function command(command, rgba, message) {
   try {
+    previewWorker?.terminate();
+    previewWorker = null;
     send(command, rgba);
+    if (command.op === 'new') historyPreviews.clear();
     if (!['copy', 'new'].includes(command.op)) dirty = true;
-    cloneOffset = command.op === 'clone_stamp' ? cloneOffset : null;
+    cloneOffset = ['clone_stamp', 'heal'].includes(command.op) ? cloneOffset : null;
     refresh();
     status(message || '就绪 · 拖动画布使用工具');
+    scheduleSessionSave();
     return true;
   } catch (error) {
     status(error.message, true);
@@ -93,6 +106,7 @@ function refresh() {
   imageBytes = resultBytes();
   check(wasm.pz_mask());
   selectionMask = resultBytes();
+  drawHistogram();
   if (canvas.width !== state.width || canvas.height !== state.height) {
     canvas.width = overlay.width = state.width;
     canvas.height = overlay.height = state.height;
@@ -105,6 +119,7 @@ function refresh() {
   element('undo').disabled = state.undo === 0;
   element('redo').disabled = state.redo === 0;
   element('history-status').textContent = `${state.undo} 步操作`;
+  updateHistory();
   element('selection-info').textContent = state.selection
     ? state.bounds ? `${state.bounds.right - state.bounds.left} × ${state.bounds.bottom - state.bounds.top} · X ${state.bounds.left} / Y ${state.bounds.top}` : '空选区 · 没有可编辑像素'
     : '无选区 · 所有像素可编辑';
@@ -112,15 +127,101 @@ function refresh() {
   drawOverlay();
 }
 
+function drawHistogram() {
+  if (!wasm.pz_histogram()) return;
+  const bins = JSON.parse(decoder.decode(resultBytes()));
+  const target = element('histogram');
+  const chart = target.getContext('2d');
+  chart.clearRect(0, 0, target.width, target.height);
+  chart.fillStyle = '#111416'; chart.fillRect(0, 0, target.width, target.height);
+  const selected = element('histogram-channel')?.value || 'all';
+  const channels = [['red', '#ff5c56'], ['green', '#65d68a'], ['blue', '#5e9cff'], ['luminance', '#e6e2d8']].filter(([name]) => selected === 'all' || selected === name);
+  const maximum = Math.max(1, ...channels.flatMap(([name]) => bins[name]));
+  for (const [name, color] of channels) {
+    chart.beginPath(); chart.strokeStyle = color; chart.globalAlpha = name === 'luminance' ? 0.9 : 0.55;
+    bins[name].forEach((count, index) => {
+      const y = target.height - 1 - Math.log1p(count) / Math.log1p(maximum) * (target.height - 4);
+      if (index === 0) chart.moveTo(index, y); else chart.lineTo(index, y);
+    });
+    chart.stroke();
+  }
+  chart.globalAlpha = 1;
+}
+
+function updateHistory() {
+  const list = element('history-list');
+  list.replaceChildren();
+  const nodes = state.history_nodes ?? [];
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const path = new Set();
+  for (let id = state.history_id; id != null && byId.has(id); id = byId.get(id).parent) path.add(id);
+  nodes.forEach((node) => {
+    const row = document.createElement('button');
+    let depth = 0;
+    for (let id = node.parent; id != null && byId.has(id); id = byId.get(id).parent) depth += 1;
+    const preview = historyPreview(node.id);
+    if (preview) row.append(preview);
+    const caption = document.createElement('span');
+    caption.textContent = `${'· '.repeat(depth)}${node.label}${path.has(node.id) ? '' : ' ⑂'}`;
+    row.append(caption);
+    row.className = node.id === state.history_id ? 'active' : '';
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', node.id === state.history_id);
+    row.disabled = node.id === state.history_id;
+    row.title = `节点 ${node.id} · 差量 ${node.tiles} 个 tile${path.has(node.id) ? '' : ' · 其他分支'}`;
+    row.onclick = () => command({ op: 'history_jump', history_id: node.id });
+    list.append(row);
+  });
+}
+
+const historyPreviews = new Map();
+
+function historyPreview(id) {
+  if (!wasm.pz_history_thumbnail) return null;
+  let bytes = historyPreviews.get(id);
+  if (!bytes) {
+    if (wasm.pz_history_thumbnail(id) !== 1) return null;
+    bytes = resultBytes();
+    historyPreviews.set(id, bytes);
+  }
+  const width = Math.max(1, Math.round(24 * state.width / Math.max(state.width, state.height)));
+  const height = Math.max(1, Math.round(24 * state.height / Math.max(state.width, state.height)));
+  if (bytes.length !== width * height * 4) throw new Error(`历史缩略图尺寸不匹配：${bytes.length} bytes, ${width}×${height}`);
+  const buffer = document.createElement('canvas');
+  buffer.width = width; buffer.height = height;
+  buffer.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bytes), width, height), 0, 0);
+  const preview = document.createElement('canvas');
+  preview.className = 'history-preview';
+  preview.width = 24; preview.height = 24;
+  const context = preview.getContext('2d');
+  context.imageSmoothingEnabled = false;
+  context.drawImage(buffer, 0, 0, width, height, Math.floor((24 - width) / 2), Math.floor((24 - height) / 2), width, height);
+  return preview;
+}
+
 function restoreImage() {
-  if (imageBytes) context.putImageData(new ImageData(new Uint8ClampedArray(imageBytes), state.width, state.height), 0, 0);
+  if (imageBytes?.length === state.width * state.height * 4) context.putImageData(new ImageData(new Uint8ClampedArray(imageBytes), state.width, state.height), 0, 0);
 }
 
 function preview(command) {
+  previewWorker?.terminate();
   try {
-    send(command, null, true);
-    context.putImageData(new ImageData(new Uint8ClampedArray(resultBytes()), state.width, state.height), 0, 0);
+    check(wasm.pz_encode(0));
+    const project = resultBytes();
+    const transferable = project.buffer;
+    const worker = new Worker('preview-worker.js', { type: 'module' });
+    previewWorker = worker;
+    worker.onmessage = ({ data }) => {
+      if (previewWorker !== worker) return;
+      previewWorker = null;
+      worker.terminate();
+      if (data.error) { status(data.error, true); return; }
+      if (data.width === state.width && data.height === state.height) context.putImageData(new ImageData(new Uint8ClampedArray(data.pixels), data.width, data.height), 0, 0);
+    };
+    worker.onerror = (error) => { if (previewWorker === worker) { previewWorker = null; status(error.message, true); worker.terminate(); } };
+    worker.postMessage({ command, project: transferable, width: state.width, height: state.height }, [transferable]);
   } catch (error) {
+    previewWorker = null;
     status(error.message, true);
   }
 }
@@ -213,6 +314,41 @@ function drawOverlay() {
     }
     overlayContext.setLineDash([]);
   }
+  if (['move_pixels', 'move_selection', 'perspective', 'grid_warp'].includes(currentTool)) {
+    overlayContext.strokeStyle = '#d23e36';
+    overlayContext.fillStyle = '#fff';
+    overlayContext.lineWidth = 1.5 / zoom;
+    const bounds = state.bounds || { left: 0, top: 0, right: state.width, bottom: state.height };
+    const { left, top, right, bottom } = bounds;
+    const corners = currentTool === 'perspective' ? livePerspectiveCorners(bounds) : null;
+    const grid = currentTool === 'grid_warp' ? liveGridPoints() : null;
+    if (corners) {
+      overlayContext.beginPath();
+      corners.forEach(([horizontal, vertical], index) => overlayContext[index ? 'lineTo' : 'moveTo'](horizontal, vertical));
+      overlayContext.closePath();
+      overlayContext.stroke();
+    } else if (grid) {
+      const columns = gesture?.gridColumns ?? gridSubdivision;
+      const rows = gesture?.gridRows ?? gridSubdivision;
+      for (let row = 0; row <= rows; row++) {
+        overlayContext.beginPath();
+        for (let column = 0; column <= columns; column++) overlayContext[column ? 'lineTo' : 'moveTo'](grid[row * (columns + 1) + column].horizontal, grid[row * (columns + 1) + column].vertical);
+        overlayContext.stroke();
+      }
+      for (let column = 0; column <= columns; column++) {
+        overlayContext.beginPath();
+        for (let row = 0; row <= rows; row++) overlayContext[row ? 'lineTo' : 'moveTo'](grid[row * (columns + 1) + column].horizontal, grid[row * (columns + 1) + column].vertical);
+        overlayContext.stroke();
+      }
+    } else overlayContext.strokeRect(left, top, right - left, bottom - top);
+    const handles = corners ? corners.map(([horizontal, vertical]) => ({ horizontal, vertical })) : grid ? grid : selectionHandles(bounds);
+    for (const { horizontal, vertical } of handles) {
+      overlayContext.beginPath();
+      overlayContext.arc(horizontal, vertical, (currentTool === 'perspective' ? 5 : 4) / zoom, 0, Math.PI * 2);
+      overlayContext.fill();
+      overlayContext.stroke();
+    }
+  }
   if (cloneSource) {
     overlayContext.strokeStyle = '#d23e36';
     overlayContext.beginPath();
@@ -221,6 +357,18 @@ function drawOverlay() {
     overlayContext.moveTo(cloneSource.horizontal, cloneSource.vertical - 6 / zoom);
     overlayContext.lineTo(cloneSource.horizontal, cloneSource.vertical + 6 / zoom);
     overlayContext.stroke();
+  }
+  if (hoverPosition && !gesture && ['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify'].includes(currentTool)) {
+    const radius = Math.max(0.5, +element('diameter').value / 2);
+    overlayContext.beginPath();
+    overlayContext.arc(hoverPosition.horizontal, hoverPosition.vertical, radius, 0, Math.PI * 2);
+    overlayContext.lineWidth = 1 / zoom;
+    overlayContext.strokeStyle = '#fff';
+    overlayContext.stroke();
+    overlayContext.setLineDash([4 / zoom, 4 / zoom]);
+    overlayContext.strokeStyle = '#131313';
+    overlayContext.stroke();
+    overlayContext.setLineDash([]);
   }
 }
 
@@ -239,8 +387,10 @@ function updateLayers() {
     const name = document.createElement('span');
     name.textContent = layer.name;
     const kind = document.createElement('small');
-    kind.textContent = `${layer.locked ? '锁 ' : ''}${layer.text ? 'T' : 'RGBA'}`;
-    row.append(visibility, name, kind);
+    kind.textContent = `${layer.group ? '组' : layer.text ? 'T' : 'RGBA'}${layer.locked ? ' 锁' : ''} · ${layer.offset_x},${layer.offset_y}`;
+    row.style.paddingLeft = `${8 + layerDepth(layer.id, state.layers) * 14}px`;
+    const preview = layer.group ? null : layerPreview(layer);
+    row.append(visibility, ...(preview ? [preview] : []), name, kind);
     row.tabIndex = 0;
     row.onclick = () => command({ op: 'layer', index });
     row.onkeydown = (event) => { if (event.key === 'Enter') row.click(); };
@@ -253,15 +403,88 @@ function updateLayers() {
   element('layer-opacity').value = layer.opacity;
   element('layer-opacity-value').value = `${Math.round(layer.opacity / 255 * 100)}%`;
   element('layer-lock').checked = layer.locked;
+  element('layer-offset-x').value = layer.offset_x;
+  element('layer-offset-y').value = layer.offset_y;
   element('edit-text').disabled = !layer.text;
+}
+
+function layerPreview(layer) {
+  if (!layer.thumbnail) return null;
+  const binary = atob(layer.thumbnail);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  const width = Math.max(1, Math.round(32 * state.width / Math.max(state.width, state.height)));
+  const height = Math.max(1, Math.round(32 * state.height / Math.max(state.width, state.height)));
+  if (bytes.length !== width * height * 4) throw new Error(`图层缩略图尺寸不匹配：${bytes.length} bytes, ${width}×${height}`);
+  const buffer = document.createElement('canvas');
+  buffer.width = width; buffer.height = height;
+  buffer.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bytes), width, height), 0, 0);
+  const preview = document.createElement('canvas');
+  preview.className = 'layer-preview';
+  preview.width = 32; preview.height = 32;
+  const context = preview.getContext('2d');
+  context.imageSmoothingEnabled = false;
+  context.drawImage(buffer, 0, 0, width, height, Math.floor((32 - width) / 2), Math.floor((32 - height) / 2), width, height);
+  return preview;
+}
+
+function layerDepth(id, layers) {
+  let depth = 0;
+  let item = layers.find((layer) => layer.id === id);
+  while (item?.parent != null && depth < 32) { item = layers.find((layer) => layer.id === item.parent); depth += 1; }
+  return depth;
 }
 
 function selectTool(tool) {
   currentTool = tool;
-  for (const button of element('tools').children) button.classList.toggle('active', button.dataset.tool === tool);
+  for (const button of element('tools').querySelectorAll('[data-tool]')) {
+    const selected = button.dataset.tool === tool;
+    button.classList.toggle('active', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  }
+  element('sample-merged-label').hidden = tool !== 'clone_stamp';
+  element('clone-aligned-label').hidden = tool !== 'clone_stamp';
+  element('strength-label').hidden = !['dodge', 'liquify'].includes(tool);
+  element('tone-range-label').hidden = tool !== 'dodge';
+  element('liquify-mode-label').hidden = tool !== 'liquify';
+  element('grid-controls').hidden = tool !== 'grid_warp';
   element('tool-name').textContent = tools.find(([value]) => value === tool)[1];
   overlay.style.cursor = tool === 'hand' ? 'grab' : tool === 'text' ? 'text' : 'crosshair';
-  status(tool === 'clone_stamp' ? 'Alt+点击设置图章采样源' : `${element('tool-name').textContent} · 拖动画布使用工具`);
+  status(tool === 'clone_stamp' ? 'Alt+点击设置图章采样源' : tool === 'dodge' ? '明暗 · 左键绘制高光，右键绘制暗部（触屏或手写笔可 Alt+左键压暗）' : tool === 'perspective' ? '拖动角点进行四点透视变形 · 释放应用' : tool === 'grid_warp' ? `拖动 ${gridSubdivision}×${gridSubdivision} 网格控制点变形 · 释放应用` : tool === 'liquify' ? '液化 · 拖动画布推挤像素，可切换收缩/膨胀/旋转/平滑' : `${element('tool-name').textContent} · 拖动画布使用工具`);
+  drawOverlay();
+  savePreferences();
+}
+
+function selectionHandles({ left, top, right, bottom }) {
+  const centerX = (left + right) / 2, centerY = (top + bottom) / 2;
+  const corners = [[left, top, right, bottom], [right, top, left, bottom], [left, bottom, right, top], [right, bottom, left, top]];
+  return [
+    ...corners.map(([horizontal, vertical, anchor_horizontal, anchor_vertical]) => ({ horizontal, vertical, grip: { corner: { horizontal, vertical, anchor_horizontal, anchor_vertical } } })),
+    ...[[left, centerY, 'left'], [right, centerY, 'right'], [centerX, top, 'top'], [centerX, bottom, 'bottom']].map(([horizontal, vertical, side]) => ({ horizontal, vertical, grip: { edge: { side, position: horizontal } } })),
+    { horizontal: centerX, vertical: top - 24 / zoom, grip: { rotation: { horizontal: centerX, vertical: top - 24 / zoom } } },
+  ];
+}
+
+function rectangleCorners({ left, top, right, bottom }) {
+  return [[left, top], [right, top], [right, bottom], [left, bottom]];
+}
+
+function defaultGridPoints() {
+  return Array.from({ length: (gridSubdivision + 1) ** 2 }, (_, index) => ({ horizontal: state.width * (index % (gridSubdivision + 1)) / gridSubdivision, vertical: state.height * Math.floor(index / (gridSubdivision + 1)) / gridSubdivision }));
+}
+
+function livePerspectiveCorners(bounds) {
+  const corners = (gesture?.perspectiveCorners || rectangleCorners(bounds)).map((corner) => [...corner]);
+  const end = gesture?.points.at(-1);
+  if (gesture?.perspectiveHandle != null && end) corners[gesture.perspectiveHandle] = [end.horizontal, end.vertical];
+  return corners;
+}
+
+function liveGridPoints() {
+  const points = (gesture?.gridPoints || defaultGridPoints()).map((item) => ({ ...item }));
+  const end = gesture?.points.at(-1);
+  if (gesture?.gridHandle != null && end) points[gesture.gridHandle] = { horizontal: end.horizontal, vertical: end.vertical };
+  return points;
 }
 
 function point(event) {
@@ -271,16 +494,27 @@ function point(event) {
 
 function brushSettings() {
   return { color: element('color').value, secondary: element('secondary').value, diameter: +element('diameter').value, hardness: +element('hardness').value / 100,
-    opacity: Math.round(+element('brush-opacity').value * 2.55), filled: element('filled').checked, tolerance: +element('tolerance').value, contiguous: element('contiguous').checked };
+    opacity: Math.round(+element('brush-opacity').value * 2.55), filled: element('filled').checked, tolerance: +element('tolerance').value, contiguous: element('contiguous').checked,
+    sample_merged: element('sample-merged').checked, strength: +element('strength').value / 100, tone_range: element('tone-range').value, liquify_mode: element('liquify-mode').value };
 }
 
 function gestureCommand() {
   const start = gesture.points[0];
   const end = gesture.points.at(-1);
-  const operation = { ...gesture.settings, op: gesture.tool, points: gesture.points, combine: gesture.combine, pressure: gesture.pressures.length ? gesture.pressures.reduce((total, pressure) => total + pressure, 0) / gesture.pressures.length : 1 };
+  const operation = { ...gesture.settings, op: gesture.operation || gesture.tool, points: gesture.points, combine: gesture.combine, pressure: 1 };
   if (gesture.tool === 'gradient') Object.assign(operation, { horizontal: Math.round(start.horizontal), vertical: Math.round(start.vertical), right: Math.round(end.horizontal), bottom: Math.round(end.vertical) });
-  else if (gesture.tool === 'move_pixels') Object.assign(operation, { horizontal: Math.round(end.horizontal - start.horizontal), vertical: Math.round(end.vertical - start.vertical) });
+  else if (gesture.tool === 'move_pixels' || gesture.tool === 'move_selection') {
+    Object.assign(operation, { horizontal: Math.round(end.horizontal - start.horizontal), vertical: Math.round(end.vertical - start.vertical) });
+    if (transformCorner && gesture.bounds) {
+      Object.assign(operation, { grip: transformCorner, drag: end });
+    }
+  }
+  else if (gesture.tool === 'perspective') {
+    operation.perspective_corners = livePerspectiveCorners(gesture.bounds || { left: 0, top: 0, right: state.width, bottom: state.height })
+      .map(([horizontal, vertical]) => ({ horizontal, vertical }));
+  } else if (gesture.tool === 'grid_warp') Object.assign(operation, { grid_points: liveGridPoints(), grid_columns: gesture.gridColumns, grid_rows: gesture.gridRows });
   else if (gesture.tool === 'clone_stamp') Object.assign(operation, cloneOffset);
+  else if (gesture.tool === 'heal') Object.assign(operation, { horizontal: Math.round(cloneSource.horizontal - start.horizontal), vertical: Math.round(cloneSource.vertical - start.vertical) });
   else Object.assign(operation, { horizontal: Math.floor(Math.min(start.horizontal, end.horizontal)), vertical: Math.floor(Math.min(start.vertical, end.vertical)), right: Math.ceil(Math.max(start.horizontal, end.horizontal)) + 1, bottom: Math.ceil(Math.max(start.vertical, end.vertical)) + 1 });
   if (gesture.tool === 'line') operation.points = [start, end];
   return operation;
@@ -297,8 +531,30 @@ function queuePreview() {
 }
 
 overlay.addEventListener('pointerdown', (event) => {
-  if (!wasm || event.button !== 0 || gesture) return;
+  const tonalDirection = currentTool === 'dodge' && (event.button === 0 || event.button === 2 || event.button === 5);
+  if (!wasm || (event.button !== 0 && !tonalDirection) || gesture) return;
+  if (tonalDirection) event.preventDefault();
+  const tonalBurn = tonalDirection && (event.button === 2 || event.button === 5 || (event.button === 0 && event.altKey));
   const start = point(event);
+  if (['move_pixels', 'move_selection'].includes(currentTool) && state.bounds) {
+    const reach = 6 / zoom;
+    transformCorner = selectionHandles(state.bounds).find(({ horizontal, vertical }) => Math.abs(start.horizontal - horizontal) <= reach && Math.abs(start.vertical - vertical) <= reach)?.grip || null;
+  } else transformCorner = null;
+  let perspectiveHandle = null;
+  let gridHandle = null;
+  let gridPoints = defaultGridPoints();
+  const transformBounds = state.bounds || { left: 0, top: 0, right: state.width, bottom: state.height };
+  if (currentTool === 'perspective') {
+    const reach = 7 / zoom;
+    perspectiveHandle = rectangleCorners(transformBounds).findIndex(([horizontal, vertical]) => Math.abs(start.horizontal - horizontal) <= reach && Math.abs(start.vertical - vertical) <= reach);
+    if (perspectiveHandle < 0) perspectiveHandle = null;
+    if (perspectiveHandle == null) { status('拖动透视框的角点进行变形'); return; }
+  }
+  if (currentTool === 'grid_warp') {
+    const reach = 9 / zoom;
+    gridHandle = gridPoints.findIndex(({ horizontal, vertical }) => Math.abs(start.horizontal - horizontal) <= reach && Math.abs(start.vertical - vertical) <= reach);
+    if (gridHandle < 0) { status('拖动网格控制点进行变形'); return; }
+  }
   if (spaceDown || currentTool === 'hand') {
     overlay.setPointerCapture(event.pointerId);
     gesture = { pan: true, pointer: event.pointerId, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
@@ -316,17 +572,19 @@ overlay.addEventListener('pointerdown', (event) => {
     return;
   }
   if (currentTool === 'text') { openText(start, true); return; }
-  if (currentTool === 'clone_stamp') {
+  if (currentTool === 'clone_stamp' || currentTool === 'heal') {
     if (event.altKey) { cloneSource = start; cloneOffset = null; drawOverlay(); status('采样源已设置 · 拖动绘画'); return; }
     if (!cloneSource) { status('先 Alt+点击设置采样源', true); return; }
-    cloneOffset ||= { horizontal: Math.round(cloneSource.horizontal - start.horizontal), vertical: Math.round(cloneSource.vertical - start.vertical) };
+    if (element('clone-aligned').checked) cloneOffset ||= { horizontal: Math.round(cloneSource.horizontal - start.horizontal), vertical: Math.round(cloneSource.vertical - start.vertical) };
+    else cloneOffset = { horizontal: Math.round(cloneSource.horizontal - start.horizontal), vertical: Math.round(cloneSource.vertical - start.vertical) };
   }
   if (currentTool === 'flood' || currentTool === 'select_wand') {
     command({ op: currentTool, ...brushSettings(), horizontal: Math.floor(start.horizontal), vertical: Math.floor(start.vertical), combine: element('combine').value });
     return;
   }
   overlay.setPointerCapture(event.pointerId);
-  gesture = { pointer: event.pointerId, tool: currentTool, points: [start], pressures: event.pointerType === 'pen' ? [event.pressure] : [], settings: brushSettings(), combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey ? 'subtract' : event.shiftKey ? 'add' : element('combine').value };
+  start.pressure = event.pointerType === 'pen' ? event.pressure : 1;
+  gesture = { pointer: event.pointerId, tool: currentTool, operation: tonalBurn ? 'burn' : currentTool, points: [start], settings: brushSettings(), bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, gridColumns: gridSubdivision, gridRows: gridSubdivision, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey && !tonalDirection ? 'subtract' : event.shiftKey ? 'add' : element('combine').value };
   queuePreview();
 });
 
@@ -334,19 +592,25 @@ overlay.addEventListener('pointermove', (event) => {
   if (!state) return;
   const position = point(event);
   element('position').textContent = `X ${Math.floor(position.horizontal)}　Y ${Math.floor(position.vertical)}`;
-  if (!gesture || gesture.pointer !== event.pointerId) return;
+  if (!gesture) {
+    hoverPosition = position;
+    drawOverlay();
+    return;
+  }
+  if (gesture.pointer !== event.pointerId) return;
   if (gesture.pan) { viewport.scrollLeft = gesture.left - (event.clientX - gesture.x); viewport.scrollTop = gesture.top - (event.clientY - gesture.y); return; }
   const events = event.getCoalescedEvents?.() || [event];
   for (const sample of events.length ? events : [event]) {
     const next = point(sample);
+    next.pressure = sample.pointerType === 'pen' ? sample.pressure : 1;
     const previous = gesture.points.at(-1);
     if (Math.hypot(next.horizontal - previous.horizontal, next.vertical - previous.vertical) < 0.5) continue;
-    if (['stroke', 'pencil', 'erase', 'clone_stamp', 'select_lasso'].includes(gesture.tool)) gesture.points.push(next);
+    if (['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify', 'select_lasso'].includes(gesture.tool)) gesture.points.push(next);
     else gesture.points = [gesture.points[0], next];
-    if (sample.pointerType === 'pen') gesture.pressures.push(sample.pressure);
   }
   queuePreview();
 });
+overlay.addEventListener('pointerleave', () => { hoverPosition = null; drawOverlay(); });
 
 function endGesture(event, cancel = false) {
   if (!gesture || (event && event.pointerId !== gesture.pointer)) return;
@@ -354,6 +618,7 @@ function endGesture(event, cancel = false) {
   const operation = gesture.pan ? null : gestureCommand();
   if (overlay.hasPointerCapture(gesture.pointer)) overlay.releasePointerCapture(gesture.pointer);
   gesture = null;
+  transformCorner = null;
   overlay.style.cursor = currentTool === 'hand' ? 'grab' : currentTool === 'text' ? 'text' : 'crosshair';
   if (operation && !cancel) command(operation);
   else { restoreImage(); drawOverlay(); }
@@ -361,6 +626,7 @@ function endGesture(event, cancel = false) {
 overlay.addEventListener('pointerup', (event) => endGesture(event));
 overlay.addEventListener('pointercancel', (event) => endGesture(event, true));
 overlay.addEventListener('lostpointercapture', (event) => endGesture(event, true));
+overlay.addEventListener('contextmenu', (event) => { if (currentTool === 'dodge') event.preventDefault(); });
 
 function openSize(operation) {
   sizeOperation = operation;
@@ -376,6 +642,10 @@ function openText(position, create) {
   textIsNew = create;
   element('text-content').value = create ? '' : text.content;
   element('text-size').value = create ? 28 : text.size;
+  element('text-font').value = create ? 'sans_serif' : text.font_family;
+  element('text-bold').checked = !create && text.bold;
+  element('text-italic').checked = !create && text.italic;
+  element('text-alignment').value = create ? 'left' : text.alignment;
   element('text-x').value = create ? Math.round(position.horizontal) : text.horizontal;
   element('text-y').value = create ? Math.round(position.vertical) : text.vertical;
   if (!create) element('color').value = `#${[text.color.red, text.color.green, text.color.blue].map((value) => value.toString(16).padStart(2, '0')).join('')}`;
@@ -387,20 +657,30 @@ function textRgba(operation) {
   const buffer = document.createElement('canvas');
   buffer.width = state.width; buffer.height = state.height;
   const brush = buffer.getContext('2d');
-  brush.font = `${operation.size}px sans-serif`;
+  const family = { sans_serif: 'sans-serif', serif: 'serif', monospace: 'monospace' }[operation.font_family];
+  brush.font = `${operation.italic ? 'italic ' : ''}${operation.bold ? 'bold ' : ''}${operation.size}px ${family}`;
   brush.textBaseline = 'top';
+  brush.textAlign = operation.alignment;
   brush.fillStyle = operation.color;
   operation.content.split('\n').forEach((line, index) => brush.fillText(line, operation.horizontal, operation.vertical + index * operation.size * 1.25));
   return brush.getImageData(0, 0, buffer.width, buffer.height).data;
 }
 
 function effectCommand() {
-  return { op: 'effect', effect: element('effect-kind').value, amount: +element('effect-amount').value, radius: +element('effect-radius').value, seed: +element('effect-seed').value };
+  const curve = element('effect-kind').value === 'curves' ? element('curve-points').value.trim().split(/\s+/).map((pair) => {
+    const [input, output] = pair.split(':').map(Number);
+    if (!Number.isInteger(input) || !Number.isInteger(output)) throw new Error(`曲线控制点无效：${pair}`);
+    return { input, output };
+  }) : undefined;
+  return { op: 'effect', effect: element('effect-kind').value, amount: +element('effect-amount').value, radius: +element('effect-radius').value, seed: +element('effect-seed').value, black: +element('effect-black').value, white: +element('effect-white').value, gamma: +element('effect-gamma').value, channel: element('curve-channel').value, curve };
 }
 
 function effectsPreview() {
   clearTimeout(previewTimer);
-  previewTimer = setTimeout(() => { if (element('effects-dialog').open) preview(effectCommand()); }, 120);
+  previewTimer = setTimeout(() => {
+    if (!element('effects-dialog').open) return;
+    try { preview(effectCommand()); } catch (error) { status(error.message, true); }
+  }, 120);
 }
 
 function download(bytes, name, type = 'application/octet-stream') {
@@ -413,50 +693,221 @@ function save() {
   try {
     check(wasm.pz_encode(0));
     download(resultBytes(), `${documentName}.pzdoc`);
-    dirty = false; element('filename').textContent = `${documentName}.pzdoc`;
+    dirty = false; documents[activeDocument].dirty = false; element('filename').textContent = `${documentName}.pzdoc`;
+    renderTabs();
+    scheduleSessionSave();
     status('工程已下载 · 图层、文字和选区已保存（不含撤销历史）');
   } catch (error) { status(error.message, true); }
 }
 
-async function exportImage() {
+function captureDocument() {
+  check(wasm.pz_encode(0));
+  return resultBytes();
+}
+
+function openSessionDatabase() {
+  if (!('indexedDB' in window)) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const request = indexedDB.open('paint-z-session', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('sessions');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => resolve(null);
+    request.onblocked = () => resolve(null);
+  });
+}
+
+function readSession() {
+  if (!sessionDatabase) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const request = sessionDatabase.transaction('sessions', 'readonly').objectStore('sessions').get('latest');
+    request.onsuccess = () => resolve(request.result ?? null);
+    request.onerror = () => resolve(null);
+  });
+}
+
+function writeSession(session) {
+  if (!sessionDatabase) return Promise.resolve();
+  return new Promise((resolve) => {
+    const transaction = sessionDatabase.transaction('sessions', 'readwrite');
+    transaction.objectStore('sessions').put(session, 'latest');
+    transaction.oncomplete = resolve;
+    transaction.onerror = resolve;
+    transaction.onabort = resolve;
+  });
+}
+
+async function persistSession() {
+  if (!wasm || !sessionDatabase) return;
+  const revision = ++sessionRevision;
+  try {
+    const activeSnapshot = captureDocument();
+    const sessionDocuments = documents.map((item, index) => ({
+      name: index === activeDocument ? documentName : item.name,
+      dirty: index === activeDocument ? dirty : item.dirty,
+      project: index === activeDocument ? activeSnapshot : item.project,
+    }));
+    if (sessionDocuments.some((item) => !item.project)) return;
+    const session = { version: 1, savedAt: Date.now(), activeDocument, documents: sessionDocuments };
+    await writeSession(session);
+    if (revision !== sessionRevision) scheduleSessionSave();
+  } catch { /* Recovery is best-effort and must never interrupt editing. */ }
+}
+
+function scheduleSessionSave() {
+  if (!sessionDatabase) return;
+  clearTimeout(sessionSaveTimer);
+  sessionSaveTimer = setTimeout(persistSession, 350);
+}
+
+async function restoreSession() {
+  const session = await readSession();
+  if (!session || session.version !== 1 || !Array.isArray(session.documents) || !session.documents.length || session.documents.length > 32) return false;
+  if (!Number.isInteger(session.activeDocument) || session.activeDocument < 0 || session.activeDocument >= session.documents.length) return false;
+  if (session.documents.some((item) => typeof item.name !== 'string' || !(item.project instanceof Uint8Array || item.project instanceof ArrayBuffer))) return false;
+  const restored = session.documents.map((item) => ({ name: item.name, dirty: Boolean(item.dirty), project: item.project instanceof Uint8Array ? item.project : new Uint8Array(item.project) }));
+  const active = restored[session.activeDocument];
+  try { restoreDocument(active.project); } catch { return false; }
+  documents = restored;
+  activeDocument = session.activeDocument;
+  documentName = active.name;
+  dirty = active.dirty;
+  renderTabs();
+  return true;
+}
+
+function restoreDocument(bytes) {
+  if (!bytes) return;
+  historyPreviews.clear();
+  withInput(bytes, (pointer, length) => check(wasm.pz_open(pointer, length)));
+  cloneSource = cloneOffset = null;
+  refresh();
+}
+
+function renderTabs() {
+  const tabs = element('tabs');
+  tabs.replaceChildren();
+  documents.forEach((item, index) => {
+    const container = document.createElement('div');
+    container.className = 'tab-item';
+    const tab = document.createElement('button');
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-selected', index === activeDocument);
+    tab.className = index === activeDocument ? 'active' : '';
+    const title = document.createElement('span');
+    title.className = 'tab-title';
+    title.textContent = `${(index === activeDocument ? dirty : item.dirty) ? '● ' : ''}${index === activeDocument ? documentName : item.name}`;
+    tab.append(title);
+    tab.onclick = () => switchDocument(index);
+    const close = document.createElement('button');
+    close.className = 'tab-close';
+    close.title = '关闭文档';
+    close.setAttribute('aria-label', `关闭 ${item.name}`);
+    close.textContent = '×';
+    close.onclick = (event) => { event.stopPropagation(); closeDocument(index); };
+    container.append(tab, close);
+    tabs.append(container);
+  });
+}
+
+function switchDocument(index) {
+  if (index === activeDocument || !documents[index]) return;
+  let snapshot;
+  try { snapshot = captureDocument(); } catch (error) { status(error.message, true); return; }
+  documents[activeDocument].project = snapshot;
+  documents[activeDocument].dirty = dirty;
+  documents[activeDocument].name = documentName;
+  activeDocument = index;
+  documentName = documents[index].name;
+  dirty = documents[index].dirty;
+  try { restoreDocument(documents[index].project); } catch (error) { status(error.message, true); return; }
+  renderTabs();
+  scheduleSessionSave();
+}
+
+function closeDocument(index) {
+  const item = documents[index];
+  const unsaved = index === activeDocument ? dirty : item.dirty;
+  if (unsaved && !confirm(`「${index === activeDocument ? documentName : item.name}」尚未保存，仍要关闭吗？`)) return;
+  if (documents.length === 1) {
+    documents[0] = { name: '未命名', dirty: false, project: null };
+    activeDocument = 0; documentName = '未命名'; dirty = false;
+    command({ op: 'new', width: state?.width ?? 800, height: state?.height ?? 600 });
+    documents[0].project = captureDocument();
+  } else {
+    documents.splice(index, 1);
+    if (index < activeDocument) activeDocument -= 1;
+    else if (index === activeDocument) {
+      activeDocument = Math.min(index, documents.length - 1);
+      documentName = documents[activeDocument].name;
+      dirty = documents[activeDocument].dirty;
+      try { restoreDocument(documents[activeDocument].project); } catch (error) { status(error.message, true); }
+    }
+  }
+  renderTabs();
+  scheduleSessionSave();
+}
+
+function newDocument(width, height) {
+  let snapshot;
+  try { snapshot = captureDocument(); } catch (error) { status(error.message, true); return; }
+  documents[activeDocument].project = snapshot;
+  documents[activeDocument].dirty = dirty;
+  documents[activeDocument].name = documentName;
+  documents.push({ name: '未命名', dirty: false, project: null });
+  activeDocument = documents.length - 1;
+  documentName = '未命名'; dirty = false;
+  if (!command({ op: 'new', width, height })) {
+    documents.pop();
+    activeDocument = documents.length - 1;
+    documentName = documents[activeDocument].name;
+    dirty = documents[activeDocument].dirty;
+    restoreDocument(documents[activeDocument].project);
+  } else documents[activeDocument].project = captureDocument();
+  renderTabs();
+  scheduleSessionSave();
+}
+
+function exportImage() {
   const format = element('export-format').value;
   const name = element('export-name').value.replace(/[<>:"/\\|?*]/g, '_') || 'painting';
   try {
-    if (['jpeg', 'webp'].includes(format)) {
-      const buffer = document.createElement('canvas'); buffer.width = state.width; buffer.height = state.height;
-      const brush = buffer.getContext('2d');
-      if (format === 'jpeg') { brush.fillStyle = '#fff'; brush.fillRect(0, 0, buffer.width, buffer.height); }
-      brush.drawImage(canvas, 0, 0);
-      const blob = await new Promise((resolve) => buffer.toBlob(resolve, `image/${format}`, 0.92));
-      if (!blob || blob.type !== `image/${format}`) throw new Error('当前浏览器不支持此编码格式');
-      download(await blob.arrayBuffer(), `${name}.${format === 'jpeg' ? 'jpg' : format}`, blob.type);
-    } else {
-      check(wasm.pz_encode({ png: 1, bmp: 2, tga: 3, ppm: 4 }[format]));
-      download(resultBytes(), `${name}.${format}`);
-    }
-    status(`已导出 ${format.toUpperCase()} 合成图像`);
+    check(wasm.pz_encode({ png: 1, bmp: 2, tga: 3, ppm: 4, ora: 5, jpeg: 6, gif: 7, webp: 8 }[format]));
+    const type = { ora: 'image/openraster', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }[format];
+    download(resultBytes(), `${name}.${format === 'jpeg' ? 'jpg' : format}`, type);
+    status(format === 'ora' ? '已导出 OpenRaster 图层；文字转为像素，选区与锁定状态不保留' : `已导出 ${format.toUpperCase()} 合成图像`);
   } catch (error) { status(error.message, true); }
 }
 
 async function openFile(file) {
   try {
     if (!file) return;
-    if (!importAsLayer && dirty && !confirm('当前修改尚未保存，仍要打开新文件吗？')) return;
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (file.size > 256 * 1024 * 1024) throw new Error('文件超过 256 MB 限制');
-    const native = /\.(pzdoc|png|bmp|tga|ppm)$/i.test(file.name);
+    const native = /\.(pzdoc|pdn|psd|ora|png|bmp|tga|ppm|jpg|jpeg|gif|webp)$/i.test(file.name);
     if (native && !importAsLayer) {
+      const previous = captureDocument();
+      const previousName = documentName;
+      const previousDirty = dirty;
       try { withInput(bytes, (pointer, length) => check(wasm.pz_open(pointer, length))); }
-      catch (error) { if (/\.pzdoc$/i.test(file.name) || /\.(tga|ppm)$/i.test(file.name)) throw error; await browserImport(file); }
+      catch (error) {
+        if (/\.(png|bmp)$/i.test(file.name) || error.message === 'UnsupportedWebpLossy' || error.message === 'UnsupportedWebpAnimation') await browserImport(file);
+        else throw error;
+      }
+      if (!importAsLayer) {
+        documents[activeDocument] = { name: previousName, dirty: previousDirty, project: previous };
+        documents.push({ name: file.name.replace(/\.[^.]+$/, ''), dirty: false, project: captureDocument() });
+        activeDocument = documents.length - 1;
+      }
     } else await browserImport(file);
     if (!importAsLayer) { documentName = file.name.replace(/\.[^.]+$/, ''); dirty = false; }
     else dirty = true;
-    refresh(); status(`已${importAsLayer ? '导入图层' : '打开'} ${file.name}`);
+    historyPreviews.clear();
+    refresh(); renderTabs(); scheduleSessionSave(); status(`已${importAsLayer ? '导入图层' : '打开'} ${file.name}`);
   } catch (error) { status(error.message, true); }
 }
 
 async function browserImport(file) {
-  if (/\.(tga|ppm|pzdoc)$/i.test(file.name)) throw new Error('导入图层暂不支持此格式；请使用 CLI 转换为 PNG');
+  if (/\.(tga|ppm|pzdoc|psd|ora)$/i.test(file.name)) throw new Error('导入图层暂不支持此格式；请打开文件或使用 CLI 转换为 PNG');
   const bitmap = await createImageBitmap(file);
   try {
     if (bitmap.width > 32768 || bitmap.height > 32768 || bitmap.width * bitmap.height > 64 * 1024 * 1024) throw new Error('图像尺寸过大');
@@ -472,12 +923,110 @@ function setZoom(value) {
   if (![...select.options].some((option) => +option.value === zoom)) select.add(new Option(`${Math.round(zoom * 100)}%`, zoom));
   select.value = zoom;
   layoutCanvas(); drawOverlay();
+  savePreferences();
 }
 
-for (const [tool, name, shortcut, icon] of tools) {
+const preferenceKey = 'paint-z.preferences';
+const preferenceFields = ['color', 'secondary', 'diameter', 'hardness', 'brush-opacity', 'tolerance', 'filled', 'contiguous', 'sample-merged', 'clone-aligned', 'strength', 'tone-range', 'liquify-mode', 'combine'];
+
+function readPreferences() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(preferenceKey));
+    return stored && typeof stored === 'object' ? stored : {};
+  } catch { return {}; }
+}
+
+function savePreferences() {
+  if (!wasm) return;
+  const fields = {};
+  for (const id of preferenceFields) {
+    const input = element(id);
+    fields[id] = input.type === 'checkbox' ? input.checked : input.value;
+  }
+  try {
+    localStorage.setItem(preferenceKey, JSON.stringify({ fields, tool: currentTool, zoom, grid: element('grid').checked, gridSubdivision }));
+  } catch { /* Storage can be disabled or full; painting must keep working. */ }
+}
+
+function applyPreferences() {
+  const stored = readPreferences();
+  for (const [id, value] of Object.entries(stored.fields ?? {})) {
+    const input = element(id);
+    if (!input) continue;
+    if (input.type === 'checkbox') input.checked = Boolean(value);
+    else if (value != null) input.value = String(value);
+  }
+  element('grid').checked = Boolean(stored.grid);
+  if (Number.isInteger(stored.gridSubdivision)) {
+    gridSubdivision = Math.max(2, Math.min(8, stored.gridSubdivision));
+    element('grid-subdivision-value').textContent = `${gridSubdivision} × ${gridSubdivision}`;
+  }
+  if (Number.isFinite(stored.zoom)) setZoom(stored.zoom);
+  const tool = tools.find(([value]) => value === stored.tool);
+  selectTool(tool ? tool[0] : 'stroke');
+}
+
+function addToolButton(parent, [tool, name, shortcut, icon], tonal = false) {
   const button = document.createElement('button');
-  button.dataset.tool = tool; button.title = `${name}${shortcut ? ` (${shortcut})` : ''}`; button.setAttribute('aria-label', name); button.textContent = icon;
-  button.onclick = () => selectTool(tool); element('tools').append(button);
+  button.dataset.tool = tool;
+  button.title = `${name}${shortcut ? ` (${shortcut})` : ''}`;
+  button.setAttribute('aria-label', name);
+  if (tonal) {
+    const symbol = document.createElement('span');
+    symbol.className = 'tool-symbol';
+    symbol.setAttribute('aria-hidden', 'true');
+    symbol.textContent = icon;
+    const label = document.createElement('span');
+    label.className = 'tool-label';
+    label.textContent = name;
+    button.append(symbol, label);
+  } else button.textContent = icon;
+  button.onclick = () => selectTool(tool);
+  parent.append(button);
+}
+
+const toolsElement = element('tools');
+const tonalTools = document.createElement('section');
+tonalTools.className = 'tonal-tools';
+tonalTools.setAttribute('aria-label', '明暗工具');
+const tonalHeading = document.createElement('h2');
+tonalHeading.textContent = '明暗';
+tonalTools.append(tonalHeading);
+for (const entry of tools.filter(([tool]) => tool === 'dodge')) addToolButton(tonalTools, entry, true);
+for (const entry of tools) {
+  if (entry[0] === 'dodge') continue;
+  if (entry[0] === 'move_pixels') toolsElement.append(tonalTools);
+  addToolButton(toolsElement, entry);
+  if (entry[0] === 'grid_warp') {
+    const controls = document.createElement('section');
+    controls.id = 'grid-controls';
+    controls.className = 'grid-warp-controls';
+    controls.hidden = true;
+    const heading = document.createElement('h2');
+    heading.textContent = '网格细分';
+    const description = document.createElement('p');
+    description.textContent = '增加控制点，让局部变形更精细';
+    const actions = document.createElement('div');
+    actions.className = 'action-grid';
+    const reduce = document.createElement('button');
+    reduce.textContent = '− 减少';
+    reduce.onclick = () => setGridSubdivision(gridSubdivision - 1);
+    const increase = document.createElement('button');
+    increase.textContent = '+ 细分';
+    increase.onclick = () => setGridSubdivision(gridSubdivision + 1);
+    const value = document.createElement('output');
+    value.id = 'grid-subdivision-value';
+    value.textContent = `${gridSubdivision} × ${gridSubdivision}`;
+    actions.append(reduce, increase);
+    controls.append(heading, description, actions, value);
+    toolsElement.append(controls);
+  }
+}
+function setGridSubdivision(value) {
+  gridSubdivision = Math.max(2, Math.min(8, value));
+  element('grid-subdivision-value').textContent = `${gridSubdivision} × ${gridSubdivision}`;
+  savePreferences();
+  if (currentTool === 'grid_warp') selectTool(currentTool);
 }
 for (const [value, name] of Object.entries(blendNames)) element('layer-blend').add(new Option(name, value));
 for (const [value, name] of Object.entries(effectNames)) element('effect-kind').add(new Option(name, value));
@@ -487,10 +1036,10 @@ element('new').onclick = () => openSize('new');
 element('resize').onclick = () => openSize('resize');
 element('new-dialog').addEventListener('close', () => {
   if (element('new-dialog').returnValue !== 'ok') return;
-  if (sizeOperation === 'new' && dirty && !confirm('当前修改尚未保存，仍要新建吗？')) return;
-  if (command({ op: sizeOperation, width: +element('new-width').value, height: +element('new-height').value, filter: element('filter').value })) {
-    if (sizeOperation === 'new') { dirty = false; documentName = '未命名'; refresh(); }
-  }
+  const width = +element('new-width').value;
+  const height = +element('new-height').value;
+  if (sizeOperation === 'new') { newDocument(width, height); return; }
+  command({ op: 'resize', width, height, filter: element('filter').value });
 });
 element('open').onclick = () => { importAsLayer = false; element('file-input').click(); };
 element('import').onclick = () => { importAsLayer = true; element('file-input').click(); };
@@ -502,6 +1051,22 @@ element('undo').onclick = () => command({ op: 'undo' });
 element('redo').onclick = () => command({ op: 'redo' });
 element('help').onclick = () => element('help-dialog').showModal();
 element('crop').onclick = () => command({ op: 'crop_selection' });
+element('transform-selection').onclick = () => {
+  if (!state.selection) { status('先建立选区', true); return; }
+  element('transform-scale-x').value = 100;
+  element('transform-scale-y').value = 100;
+  element('transform-angle').value = 0;
+  element('transform-mask-only').checked = false;
+  element('transform-dialog').showModal();
+};
+element('transform-dialog').addEventListener('close', () => {
+  if (element('transform-dialog').returnValue !== 'ok') return;
+  command({
+    op: element('transform-mask-only').checked ? 'move_selection' : 'move_pixels',
+    scale_x: +element('transform-scale-x').value / 100, scale_y: +element('transform-scale-y').value / 100,
+    angle: +element('transform-angle').value, filter: element('transform-filter').value,
+  });
+});
 element('layer-up').onclick = () => command({ op: 'move_layer', destination: Math.min(state.layers.length - 1, state.active + 1) });
 element('layer-down').onclick = () => command({ op: 'move_layer', destination: Math.max(0, state.active - 1) });
 element('layer-name').onchange = () => command({ op: 'layer', name: element('layer-name').value });
@@ -512,28 +1077,91 @@ element('layer-lock').onchange = () => command({ op: 'layer', locked: element('l
 element('edit-text').onclick = () => openText(null, false);
 element('text-dialog').addEventListener('close', () => {
   if (element('text-dialog').returnValue !== 'ok') return;
-  const operation = { op: 'text', as_layer: textIsNew, name: '文字', content: element('text-content').value, size: +element('text-size').value, horizontal: +element('text-x').value, vertical: +element('text-y').value, color: element('color').value };
+  const operation = { op: 'text', as_layer: textIsNew, name: '文字', content: element('text-content').value, size: +element('text-size').value, font_family: element('text-font').value, bold: element('text-bold').checked, italic: element('text-italic').checked, alignment: element('text-alignment').value, horizontal: +element('text-x').value, vertical: +element('text-y').value, color: element('color').value };
   command(operation, textRgba(operation));
 });
 element('effects').onclick = () => { element('effects-dialog').showModal(); effectsPreview(); };
 element('effect-kind').onchange = () => {
-  const defaults = { gamma: 1, posterize: 6, threshold: 128, saturation: 1, brightness: 20, contrast: 0.25, noise: 20, vignette: 0.5, sharpen: 0.3, hue: 45 };
+  const defaults = { gamma: 1, levels: 0, posterize: 6, threshold: 128, saturation: 1, brightness: 20, contrast: 0.25, noise: 20, vignette: 0.5, sharpen: 0.3, hue: 45 };
   element('effect-amount').value = defaults[element('effect-kind').value] ?? 0;
   effectsPreview();
 };
-for (const id of ['effect-amount', 'effect-radius', 'effect-seed']) element(id).oninput = effectsPreview;
+for (const id of ['effect-amount', 'effect-radius', 'effect-seed', 'effect-black', 'effect-white', 'effect-gamma', 'curve-points', 'curve-channel']) element(id).oninput = effectsPreview;
+element('layer-offset-x').onchange = () => command({ op: 'layer', offset_x: +element('layer-offset-x').value });
+element('layer-offset-y').onchange = () => command({ op: 'layer', offset_y: +element('layer-offset-y').value });
+element('histogram-channel').onchange = drawHistogram;
+element('color-profile').onchange = () => command({ op: 'color_profile', profile: element('color-profile').value });
+element('convert-profile').onclick = () => command({ op: 'color_profile', profile: element('color-profile').value, convert: true });
+element('assign-profile').onclick = () => element('icc-input').click();
+element('icc-input').onchange = async () => {
+  const file = element('icc-input').files[0];
+  if (file) command({ op: 'color_profile' }, new Uint8Array(await file.arrayBuffer()), 'ICC 配置已指定');
+  element('icc-input').value = '';
+};
+element('layer-nest').onclick = () => {
+  const group = [...state.layers.slice(0, state.active)].reverse().find((layer) => layer.group);
+  if (!group) return status('请在当前层下方先建立图层组', true);
+  command({ op: 'layer', index: state.active, parent: group.id });
+};
+element('layer-unnest').onclick = () => command({ op: 'layer', index: state.active, ungroup: true });
 element('effects-dialog').addEventListener('close', () => {
-  clearTimeout(previewTimer); restoreImage();
+  clearTimeout(previewTimer); previewWorker?.terminate(); previewWorker = null; restoreImage();
   if (element('effects-dialog').returnValue === 'ok') command(effectCommand());
 });
-element('swap').onclick = () => { const previous = element('color').value; element('color').value = element('secondary').value; element('secondary').value = previous; };
+element('swap').onclick = () => { const previous = element('color').value; element('color').value = element('secondary').value; element('secondary').value = previous; savePreferences(); };
 element('zoom').onchange = () => setZoom(+element('zoom').value);
-element('grid').onchange = drawOverlay;
+for (const id of preferenceFields) {
+  element(id).addEventListener('input', savePreferences);
+  element(id).addEventListener('change', savePreferences);
+}
+const brushPresetKey = 'paint-z.brush-presets';
+function brushPresets() {
+  try { return JSON.parse(localStorage.getItem(brushPresetKey)) ?? []; } catch { return []; }
+}
+function renderBrushPresets(selected = element('brush-preset').value) {
+  const select = element('brush-preset');
+  select.replaceChildren(new Option('自定义', ''));
+  for (const preset of brushPresets()) select.append(new Option(preset.name, preset.name));
+  select.value = brushPresets().some((preset) => preset.name === selected) ? selected : '';
+  element('brush-preset-delete').disabled = select.value === '';
+}
+element('brush-preset').onchange = () => {
+  const preset = brushPresets().find((item) => item.name === element('brush-preset').value);
+  element('brush-preset-delete').disabled = !preset;
+  if (!preset) return;
+  element('diameter').value = preset.diameter;
+  element('hardness').value = preset.hardness;
+  element('brush-opacity').value = preset.opacity;
+  element('brush-preset-name').value = preset.name;
+  status(`已载入笔刷预设「${preset.name}」`);
+  savePreferences();
+};
+element('brush-preset-save').onclick = () => {
+  const name = element('brush-preset-name').value.trim();
+  if (!name) { status('先输入预设名称', true); return; }
+  const presets = brushPresets().filter((item) => item.name !== name);
+  presets.push({ name, diameter: +element('diameter').value, hardness: +element('hardness').value, opacity: +element('brush-opacity').value });
+  localStorage.setItem(brushPresetKey, JSON.stringify(presets));
+  renderBrushPresets(name);
+  element('brush-preset-delete').disabled = false;
+  status(`已保存笔刷预设「${name}」`);
+};
+element('brush-preset-delete').onclick = () => {
+  const name = element('brush-preset').value;
+  if (!name) return;
+  localStorage.setItem(brushPresetKey, JSON.stringify(brushPresets().filter((item) => item.name !== name)));
+  element('brush-preset-name').value = '';
+  renderBrushPresets('');
+  status(`已删除笔刷预设「${name}」`);
+};
+renderBrushPresets();
+element('grid').onchange = () => { drawOverlay(); savePreferences(); };
 element('fit').onclick = () => setZoom(Math.min((viewport.clientWidth - 120) / state.width, (viewport.clientHeight - 120) / state.height, 1));
 viewport.addEventListener('wheel', (event) => { if (event.ctrlKey && state) { event.preventDefault(); setZoom(zoom * (event.deltaY < 0 ? 1.25 : 0.8)); } }, { passive: false });
 viewport.addEventListener('dragover', (event) => event.preventDefault());
 viewport.addEventListener('drop', (event) => { event.preventDefault(); importAsLayer = event.shiftKey; openFile(event.dataTransfer.files[0]); });
-window.addEventListener('beforeunload', (event) => { if (dirty) { event.preventDefault(); event.returnValue = ''; } });
+window.addEventListener('beforeunload', (event) => { if (dirty || documents.some((item) => item.dirty)) { event.preventDefault(); event.returnValue = ''; } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') persistSession(); });
 window.addEventListener('blur', () => { spaceDown = false; endGesture(null, true); });
 window.addEventListener('keydown', (event) => {
   if (!wasm || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName) || document.querySelector('dialog[open]')) return;
@@ -547,7 +1175,8 @@ window.addEventListener('keydown', (event) => {
   }
   if (key === 'delete' || key === 'backspace') { event.preventDefault(); command({ op: 'clear' }); }
   else if (key === 'x') element('swap').click();
-  else if (key === '[' || key === ']') element('diameter').value = Math.min(1024, Math.max(1, +element('diameter').value + (key === '[' ? -1 : 1)));
+  else if (key === '[' || key === ']') { element('diameter').value = Math.min(1024, Math.max(1, +element('diameter').value + (key === '[' ? -1 : 1))); savePreferences(); }
+  else if (key === 'u') selectTool('dodge');
   else { const tool = tools.find((entry) => entry[2].toLowerCase() === key); if (tool) selectTool(tool[0]); }
 });
 window.addEventListener('keyup', (event) => { if (event.code === 'Space') spaceDown = false; });
@@ -557,6 +1186,9 @@ try {
   if (!response.ok) throw new Error(`无法加载 paint-z.wasm (${response.status})；先运行 zig build web`);
   const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
   wasm = instance.exports;
-  refresh(); selectTool('stroke');
+  sessionDatabase = await openSessionDatabase();
+  refresh(); renderTabs(); applyPreferences();
+  if (await restoreSession()) status('已恢复上次编辑会话');
+  else { documents[0].project = captureDocument(); scheduleSessionSave(); }
   window.paintZ = { command, getState: () => structuredClone(state), getTool: () => currentTool };
 } catch (error) { status(`${error.message} · 请通过 HTTP 打开，而不是双击 HTML`, true); }

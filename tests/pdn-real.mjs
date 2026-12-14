@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+
+const paintNetDirectory = process.env.PAINTNET_DIR;
+if (!paintNetDirectory) {
+  console.log('SKIP: set PAINTNET_DIR and use a .NET 11 SDK to run the real Paint.NET plugin test');
+  process.exit(0);
+}
+
+const dotnet = process.env.PAINTZ_DOTNET || 'dotnet';
+const plugin = `${paintNetDirectory}/Effects/Flip.dll`;
+assert.ok(existsSync(plugin), `Paint.NET Flip.dll not found: ${plugin}`);
+const output = '.tmp_azskills-work-30a1ce605186e7441c3f75bb08bfc40e75ed92b382d77296919b188c978db3aa-pdn-real-artifacts';
+const build = spawnSync(dotnet, ['build', 'pdn-host/PaintZ.RealPdnHost/PaintZ.RealPdnHost.csproj', '--artifacts-path', output, '--nologo'], { encoding: 'utf8' });
+assert.equal(build.status, 0, `${build.stdout}\n${build.stderr}`);
+
+const host = `${output}/bin/PaintZ.RealPdnHost/debug/PaintZ.RealPdnHost.dll`;
+const source = [
+  10, 20, 30, 255, 40, 50, 60, 128, 70, 80, 90, 64,
+  100, 110, 120, 255, 130, 140, 150, 128, 160, 170, 180, 64,
+];
+const request = {
+  protocolVersion: 3,
+  typeName: 'Flip.FlipHEffect',
+  width: 3,
+  height: 2,
+  roi: { x: 0, y: 0, width: 3, height: 2 },
+  properties: {},
+  pixels: Buffer.from(source).toString('base64'),
+};
+const result = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
+  input: JSON.stringify(request),
+  encoding: 'utf8',
+  env: { ...process.env, DOTNET_ReadyToRun: '0' },
+});
+assert.equal(result.status, 0, result.stderr);
+const response = JSON.parse(result.stdout);
+assert.equal(response.protocolVersion, 1);
+assert.equal(response.width, 3);
+assert.equal(response.height, 2);
+assert.deepEqual([...Buffer.from(response.pixels, 'base64')], [
+  70, 80, 90, 64, 40, 50, 60, 128, 10, 20, 30, 255,
+  160, 170, 180, 64, 130, 140, 150, 128, 100, 110, 120, 255,
+]);
+
+const describe = (typeName, pluginPath) => spawnSync(dotnet, [host, paintNetDirectory, pluginPath], {
+  input: JSON.stringify({ protocolVersion: 3, action: 'describe', typeName }),
+  encoding: 'utf8',
+  env: { ...process.env, DOTNET_ReadyToRun: '0' },
+});
+
+const flipDescription = describe('Flip.FlipHEffect', plugin);
+assert.equal(flipDescription.status, 0, flipDescription.stderr);
+assert.deepEqual(JSON.parse(flipDescription.stdout).properties, []);
+
+const malformed = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
+  input: JSON.stringify({ ...request, pixels: Buffer.from([1, 2]).toString('base64') }),
+  encoding: 'utf8',
+  env: { ...process.env, DOTNET_ReadyToRun: '0' },
+});
+assert.notEqual(malformed.status, 0, 'invalid images must fail before plugin execution');
+assert.equal(malformed.stdout, '', 'failed plugin calls must not return partial output');
+
+const badRoi = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
+  input: JSON.stringify({ ...request, roi: { x: 2, y: 0, width: 2, height: 2 } }),
+  encoding: 'utf8',
+  env: { ...process.env, DOTNET_ReadyToRun: '0' },
+});
+assert.notEqual(badRoi.status, 0, 'regions outside the surface must be rejected');
+assert.equal(badRoi.stdout, '', 'rejected regions must not return partial output');
+
+const unknownProperty = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
+  input: JSON.stringify({ ...request, properties: { Radius: 1 } }),
+  encoding: 'utf8',
+  env: { ...process.env, DOTNET_ReadyToRun: '0' },
+});
+assert.notEqual(unknownProperty.status, 0, 'properties the effect does not expose must be rejected');
+assert.equal(unknownProperty.stdout, '', 'rejected properties must not return partial output');
+
+const blurPlugin = `${paintNetDirectory}/Effects/GaussianBlurPlus.dll`;
+if (existsSync(blurPlugin)) {
+  const description = describe('GaussianBlurPlusEffect.GaussianBlurPlusEffectPlugin', blurPlugin);
+  assert.equal(description.status, 0, description.stderr);
+  const metadata = JSON.parse(description.stdout);
+  assert.equal(metadata.protocolVersion, 1);
+  assert.equal(metadata.typeName, 'GaussianBlurPlusEffect.GaussianBlurPlusEffectPlugin');
+  assert.ok(metadata.properties.some(({ name, kind }) => name === 'Amount1' && kind === 'number'),
+    'property-based effects expose discoverable numeric parameters');
+  for (const property of metadata.properties) {
+    assert.equal(typeof property.defaultValue, 'string');
+    assert.ok(['number', 'boolean', 'enum', 'unsupported'].includes(property.kind));
+    assert.ok(Array.isArray(property.choices));
+  }
+
+  const split = Buffer.alloc(4 * 4 * 4);
+  for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+    const offset = (y * 4 + x) * 4;
+    if (x < 2) split[offset] = 255; else split[offset + 2] = 255;
+    split[offset + 3] = 255;
+  }
+  const blurRequest = {
+    protocolVersion: 3,
+    typeName: 'GaussianBlurPlusEffect.GaussianBlurPlusEffectPlugin',
+    width: 4,
+    height: 4,
+    roi: { x: 0, y: 0, width: 4, height: 4 },
+    properties: { Amount1: 4 },
+    pixels: split.toString('base64'),
+  };
+  const blurred = spawnSync(dotnet, [host, paintNetDirectory, blurPlugin], {
+    input: JSON.stringify(blurRequest),
+    encoding: 'utf8',
+    env: { ...process.env, DOTNET_ReadyToRun: '0' },
+  });
+  assert.equal(blurred.status, 0, blurred.stderr);
+  const blurPixels = Buffer.from(JSON.parse(blurred.stdout).pixels, 'base64');
+  const row = [...blurPixels.subarray(0, 16)];
+  assert.ok(row[0] > 0 && row[0] < 255 && row[2] > 0 && row[2] < 255,
+    'the property-based plugin must blend red into blue across the row');
+  assert.ok(row[0] > row[12], 'red fades away from the red half of the image');
+
+  const unconfigured = spawnSync(dotnet, [host, paintNetDirectory, blurPlugin], {
+    input: JSON.stringify({ ...blurRequest, properties: {} }),
+    encoding: 'utf8',
+    env: { ...process.env, DOTNET_ReadyToRun: '0' },
+  });
+  assert.equal(unconfigured.status, 0, unconfigured.stderr);
+  console.log('PASS: actual Paint.NET Flip.dll plus property discovery and GaussianBlurPlus rendering under the .NET 11 host');
+} else {
+  console.log('PASS: actual Paint.NET Flip.dll, propertyless effect discovery, .NET 11 host, 3x2 RGBA output, property rejection and failure atomicity');
+}

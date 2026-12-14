@@ -1,0 +1,255 @@
+using System.Drawing;
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Text.Json;
+
+const int maximumDimension = 32768;
+const int maximumBytes = 512 * 1024 * 1024;
+var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+
+try
+{
+    if (args.Length != 2) throw new InvalidDataException("Usage: PaintZ.RealPdnHost <Paint.NET directory> <plugin DLL>");
+    var request = await JsonSerializer.DeserializeAsync<Request>(Console.OpenStandardInput(), jsonOptions)
+        ?? throw new InvalidDataException("Missing render request.");
+    Validate(request);
+    var paintNetDirectory = Path.GetFullPath(args[0]);
+    var pluginPath = Path.GetFullPath(args[1]);
+    if (!File.Exists(Path.Combine(paintNetDirectory, "PaintDotNet.Core.dll"))) throw new FileNotFoundException("Paint.NET API assemblies were not found.");
+    if (!File.Exists(pluginPath)) throw new FileNotFoundException("Plugin assembly was not found.", pluginPath);
+
+    AssemblyLoadContext.Default.Resolving += (_, name) =>
+    {
+        var candidate = Path.Combine(paintNetDirectory, $"{name.Name}.dll");
+        return File.Exists(candidate) ? AssemblyLoadContext.Default.LoadFromAssemblyPath(candidate) : null;
+    };
+
+    var coreAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Core");
+    LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Effects");
+    LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Effects.Legacy");
+    var effectsCoreAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Effects.Core");
+    var primitiveAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Primitives");
+    var pluginAssembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(pluginPath);
+    var effectType = pluginAssembly.GetType(request.TypeName, throwOnError: true)!;
+    var effect = Activator.CreateInstance(effectType)!;
+    ConfigureEffectServices(effect, effectType, paintNetDirectory);
+    if (request.Action == "describe")
+    {
+        var descriptors = DescribeProperties(effect, effectType);
+        await JsonSerializer.SerializeAsync(Console.OpenStandardOutput(), new DescribeResponse(1, request.TypeName, descriptors), jsonOptions);
+        return 0;
+    }
+    if (request.Action != "render") throw new InvalidDataException("Unsupported operation.");
+    var surfaceType = coreAssembly.GetType("PaintDotNet.Surface", throwOnError: true)!;
+    var colorType = coreAssembly.GetType("PaintDotNet.ColorBgra", throwOnError: true)!;
+    var renderArgsType = coreAssembly.GetType("PaintDotNet.RenderArgs", throwOnError: true)!;
+    var sourceSurface = Activator.CreateInstance(surfaceType, request.Width, request.Height)!;
+    var destinationSurface = Activator.CreateInstance(surfaceType, request.Width, request.Height)!;
+    var sourcePixels = Convert.FromBase64String(request.Pixels);
+    var colorIndexer = surfaceType.GetProperties().Single(property => property.Name == "Item" && property.GetIndexParameters().Length == 2 && property.GetIndexParameters().All(parameter => parameter.ParameterType == typeof(int)));
+    for (var y = 0; y < request.Height; y++)
+    for (var x = 0; x < request.Width; x++)
+    {
+        var offset = (y * request.Width + x) * 4;
+        var color = Activator.CreateInstance(colorType)!;
+        colorType.GetField("Bgra")!.SetValue(color, PackBgra(sourcePixels, offset));
+        colorIndexer.SetValue(sourceSurface, color, [x, y]);
+    }
+
+    using var sourceArgs = (IDisposable)Activator.CreateInstance(renderArgsType, sourceSurface)!;
+    using var destinationArgs = (IDisposable)Activator.CreateInstance(renderArgsType, destinationSurface)!;
+    var environmentType = effectsCoreAssembly.GetType("PaintDotNet.Effects.EffectEnvironmentParameters", throwOnError: true)!;
+    var environment = environmentType.GetProperty("DefaultParameters", BindingFlags.Static | BindingFlags.Public)!.GetValue(null)!;
+    var selectionInfo = CreateSelectionInfo(effectsCoreAssembly, coreAssembly, primitiveAssembly, request.Roi);
+    environmentType.GetField("selectionInfo", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(environment, selectionInfo);
+    var environmentProperty = effectType.BaseType!.GetProperty("EnvironmentParameters", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
+    (environmentProperty.SetMethod ?? environmentProperty.GetSetMethod(nonPublic: true))!.Invoke(effect, [environment]);
+
+    var token = CreateConfigToken(effect, effectType, effectsCoreAssembly, request.Properties);
+    effectType.GetMethod("SetRenderInfo", BindingFlags.Instance | BindingFlags.Public)!.Invoke(effect, [token, destinationArgs, sourceArgs]);
+
+    var render = effectType.GetMethods(BindingFlags.Instance | BindingFlags.Public).Single(method => method.Name == "Render" && method.GetParameters().Length == 6);
+    var rois = new[] { new Rectangle(request.Roi.X, request.Roi.Y, request.Roi.Width, request.Roi.Height) };
+    render.Invoke(effect, [token, destinationArgs, sourceArgs, rois, 0, rois.Length]);
+    if (renderArgsType.GetProperty("Surface")?.GetValue(destinationArgs) is null)
+        throw new InvalidDataException("The effect did not produce a destination surface.");
+
+    var output = new byte[sourcePixels.Length];
+    for (var y = 0; y < request.Height; y++)
+    for (var x = 0; x < request.Width; x++)
+    {
+        var offset = (y * request.Width + x) * 4;
+        var color = colorIndexer.GetValue(destinationSurface, [x, y])!;
+        UnpackBgra((uint)colorType.GetField("Bgra")!.GetValue(color)!, output, offset);
+    }
+
+    await JsonSerializer.SerializeAsync(Console.OpenStandardOutput(), new Response(1, request.Width, request.Height, Convert.ToBase64String(output)), jsonOptions);
+    return 0;
+}
+catch (Exception error)
+{
+    for (var current = error; current is not null; current = current.InnerException)
+        Console.Error.WriteLine($"{current.GetType().Name}: {current.Message}");
+    if (Environment.GetEnvironmentVariable("PAINTZ_DEBUG_STACK") == "1")
+        for (var current = error; current is not null; current = current.InnerException)
+            Console.Error.WriteLine(current.StackTrace);
+    return 1;
+}
+
+static void Validate(Request request)
+{
+    if (request.ProtocolVersion != 3) throw new InvalidDataException("Unsupported protocol version.");
+    if (string.IsNullOrWhiteSpace(request.TypeName) || request.TypeName.Length > 256) throw new InvalidDataException("Invalid effect type name.");
+    if (request.Action is not ("render" or "describe")) throw new InvalidDataException("Unsupported operation.");
+    if (request.Action == "describe") return;
+    if (request.Width is < 1 or > maximumDimension || request.Height is < 1 or > maximumDimension) throw new InvalidDataException("Invalid image dimensions.");
+    if (request.Roi.X < 0 || request.Roi.Y < 0 || request.Roi.Width < 1 || request.Roi.Height < 1 || request.Roi.X + request.Roi.Width > request.Width || request.Roi.Y + request.Roi.Height > request.Height) throw new InvalidDataException("Invalid region of interest.");
+    if (request.Properties.Count > 128 || request.Properties.Any(property => property.Key.Length is < 1 or > 128 || !double.IsFinite(property.Value))) throw new InvalidDataException("Invalid effect properties.");
+    var expectedBytes = checked((long)request.Width * request.Height * 4);
+    if (expectedBytes > maximumBytes || Convert.FromBase64String(request.Pixels).LongLength != expectedBytes) throw new InvalidDataException("Invalid RGBA buffer length.");
+}
+
+static PropertyDescriptor[] DescribeProperties(object effect, Type effectType)
+{
+    var collection = CreatePropertyCollection(effect, effectType);
+    if (collection is null) return [];
+    var namesProperty = collection.GetType().GetProperty("PropertyNames", BindingFlags.Instance | BindingFlags.Public)
+        ?? throw new InvalidDataException("The effect property collection does not expose property names.");
+    if (namesProperty.GetValue(collection) is not System.Collections.IEnumerable names)
+        throw new InvalidDataException("The effect property names are not enumerable.");
+
+    var tryGetProperty = collection.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public)
+        .Single(method => method.Name == "TryGetProperty" && method.GetParameters().Length == 2);
+    var descriptors = new List<PropertyDescriptor>();
+    foreach (var nameValue in names)
+    {
+        if (nameValue is not string name) throw new InvalidDataException("An effect property name is not a string.");
+        var arguments = new object?[] { name, null };
+        if (tryGetProperty.Invoke(collection, arguments) is not true || arguments[1] is null)
+            throw new InvalidDataException($"Could not inspect effect property: {name}");
+        var property = arguments[1]!;
+        var valueProperty = property.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
+            .Where(candidate => candidate.Name == "Value" && candidate.GetIndexParameters().Length == 0 && candidate.GetMethod is not null)
+            .OrderByDescending(candidate => InheritanceDepth(candidate.DeclaringType))
+            .FirstOrDefault() ?? throw new InvalidDataException($"Effect property has no readable value: {name}");
+        var valueType = valueProperty.PropertyType;
+        var value = valueProperty.GetValue(property);
+        var kind = valueType.IsEnum ? "enum" : valueType == typeof(bool) ? "boolean"
+            : IsNumeric(valueType) ? "number" : "unsupported";
+        var choices = valueType.IsEnum ? Enum.GetNames(valueType) : [];
+        descriptors.Add(new PropertyDescriptor(name, kind, value?.ToString() ?? string.Empty, choices));
+    }
+    return descriptors.ToArray();
+}
+
+static object? CreatePropertyCollection(object effect, Type effectType)
+{
+    var createCollection = effectType.GetMethod("CreatePropertyCollection", BindingFlags.Instance | BindingFlags.Public, []);
+    if (createCollection is null) return null;
+    return createCollection.Invoke(effect, []) ?? throw new InvalidDataException("The effect returned no property collection.");
+}
+
+static bool IsNumeric(Type type) => Type.GetTypeCode(type) is
+    TypeCode.Byte or TypeCode.SByte or TypeCode.Int16 or TypeCode.UInt16 or TypeCode.Int32 or TypeCode.UInt32 or
+    TypeCode.Int64 or TypeCode.UInt64 or TypeCode.Single or TypeCode.Double or TypeCode.Decimal;
+
+static object? CreateConfigToken(object effect, Type effectType, Assembly effectsCoreAssembly, Dictionary<string, double> values)
+{
+    var properties = CreatePropertyCollection(effect, effectType);
+    if (properties is null)
+    {
+        if (values.Count != 0) throw new InvalidDataException("The effect does not expose configurable properties.");
+        return null;
+    }
+
+    var collectionType = properties.GetType();
+    var tryGetProperty = collectionType.GetMethods(BindingFlags.Instance | BindingFlags.Public)
+        .Single(method => method.Name == "TryGetProperty" && method.GetParameters().Length == 2);
+    var arguments = new object?[] { null, null };
+    foreach (var (name, value) in values)
+    {
+        arguments[0] = name;
+        arguments[1] = null;
+        if (tryGetProperty.Invoke(properties, arguments) is not true || arguments[1] is null) throw new InvalidDataException($"Unknown effect property: {name}");
+        var property = arguments[1]!;
+        var valueProperty = property.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
+            .Where(candidate => candidate.Name == "Value" && candidate.GetIndexParameters().Length == 0 && candidate.SetMethod is not null)
+            .OrderByDescending(candidate => InheritanceDepth(candidate.DeclaringType))
+            .First();
+        var valueType = valueProperty.PropertyType;
+        var converted = valueType == typeof(bool) ? (object)(value != 0)
+            : valueType == typeof(int) ? checked((int)Math.Round(value))
+            : valueType == typeof(float) ? (float)value
+            : valueType.IsEnum ? Enum.ToObject(valueType, checked((int)Math.Round(value)))
+            : Convert.ChangeType(value, valueType, System.Globalization.CultureInfo.InvariantCulture);
+        valueProperty.SetValue(property, converted);
+    }
+
+    var tokenType = effectsCoreAssembly.GetType("PaintDotNet.Effects.PropertyBasedEffectConfigToken", throwOnError: true)!;
+    var constructor = tokenType.GetConstructors(BindingFlags.Instance | BindingFlags.Public)
+        .Single(candidate => candidate.GetParameters().Length == 1 && candidate.GetParameters()[0].ParameterType == collectionType);
+    return constructor.Invoke([properties]);
+}
+
+static Assembly LoadPdnAssembly(string paintNetDirectory, string name) =>
+    AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.Combine(paintNetDirectory, $"{name}.dll"));
+
+static int InheritanceDepth(Type? type)
+{
+    var depth = 0;
+    for (; type is not null; type = type.BaseType) depth++;
+    return depth;
+}
+
+static IEnumerable<Type> BaseTypes(Type type)
+{
+    for (var current = type; current is not null; current = current.BaseType) yield return current;
+}
+
+static void ConfigureEffectServices(object effect, Type effectType, string paintNetDirectory)
+{
+    var appAssembly = LoadPdnAssembly(paintNetDirectory, "paintdotnet");
+    LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Resources");
+    var factoryType = appAssembly.GetType("PaintDotNet.AppModel.EnumLocalizerFactory", throwOnError: true)!;
+    Func<Type, bool> allowedEnumType = _ => true;
+    var enumLocalizerFactory = Activator.CreateInstance(factoryType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, [allowedEnumType], null)!;
+    var servicesField = BaseTypes(effectType)
+        .SelectMany(type => type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+        .Single(field => field.FieldType == typeof(IServiceProvider) && field.Name == "services");
+    servicesField.SetValue(effect, new EffectServiceProvider(enumLocalizerFactory));
+}
+
+static object CreateSelectionInfo(Assembly effectsCoreAssembly, Assembly coreAssembly, Assembly primitiveAssembly, Roi roi)
+{
+    var selectionInfoType = effectsCoreAssembly.GetType("PaintDotNet.Effects.EffectSelectionInfo", throwOnError: true)!;
+    var selectionRegionType = coreAssembly.GetType("PaintDotNet.PdnRegion", throwOnError: true)!;
+    var selectionRegion = Activator.CreateInstance(selectionRegionType, new Rectangle(roi.X, roi.Y, roi.Width, roi.Height))!;
+    var rectType = primitiveAssembly.GetType("PaintDotNet.Rendering.RectInt32", throwOnError: true)!;
+    var bounds = Activator.CreateInstance(rectType, roi.X, roi.Y, roi.Width, roi.Height)!;
+    var constructor = selectionInfoType.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+        .Single(candidate => candidate.GetParameters().Length == 2 && candidate.GetParameters()[0].ParameterType == selectionRegionType);
+    return constructor.Invoke([selectionRegion, bounds]);
+}
+
+static uint PackBgra(byte[] rgba, int offset) =>
+    (uint)(rgba[offset + 2] | rgba[offset + 1] << 8 | rgba[offset] << 16 | rgba[offset + 3] << 24);
+
+static void UnpackBgra(uint bgra, byte[] rgba, int offset)
+{
+    rgba[offset] = (byte)(bgra >> 16);
+    rgba[offset + 1] = (byte)(bgra >> 8);
+    rgba[offset + 2] = (byte)bgra;
+    rgba[offset + 3] = (byte)(bgra >> 24);
+}
+
+sealed record Roi(int X, int Y, int Width, int Height);
+sealed record Request(int ProtocolVersion, string TypeName, int Width, int Height, Roi Roi, Dictionary<string, double> Properties, string Pixels, string Action = "render");
+sealed record Response(int ProtocolVersion, int Width, int Height, string Pixels);
+sealed record PropertyDescriptor(string Name, string Kind, string DefaultValue, string[] Choices);
+sealed record DescribeResponse(int ProtocolVersion, string TypeName, PropertyDescriptor[] Properties);
+
+sealed class EffectServiceProvider(object enumLocalizerFactory) : IServiceProvider
+{
+    public object? GetService(Type serviceType) =>
+        serviceType.IsInstanceOfType(enumLocalizerFactory) ? enumLocalizerFactory : null;
+}

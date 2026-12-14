@@ -2,20 +2,31 @@ const std = @import("std");
 const Color = @import("color.zig").Color;
 const Surface = @import("surface.zig").Surface;
 
+pub const FontFamily = enum { sans_serif, serif, monospace };
+pub const Alignment = enum { left, center, right };
+
 pub const Text = struct {
     content: []u8,
     horizontal: i32,
     vertical: i32,
     size: u16,
     color: Color,
+    font_family: FontFamily = .sans_serif,
+    bold: bool = false,
+    italic: bool = false,
+    alignment: Alignment = .left,
 
     pub fn init(allocator: std.mem.Allocator, content: []const u8, horizontal: i32, vertical: i32, size: u16, color: Color) !Text {
+        return initStyled(allocator, content, horizontal, vertical, size, color, .{});
+    }
+
+    pub fn initStyled(allocator: std.mem.Allocator, content: []const u8, horizontal: i32, vertical: i32, size: u16, color: Color, style: Style) !Text {
         if (content.len > 65536 or !std.unicode.utf8ValidateSlice(content) or size == 0 or size > 4096 or @abs(@as(i64, horizontal)) > 1000000 or @abs(@as(i64, vertical)) > 1000000) return error.InvalidText;
-        return .{ .content = try allocator.dupe(u8, content), .horizontal = horizontal, .vertical = vertical, .size = size, .color = color };
+        return .{ .content = try allocator.dupe(u8, content), .horizontal = horizontal, .vertical = vertical, .size = size, .color = color, .font_family = style.font_family, .bold = style.bold, .italic = style.italic, .alignment = style.alignment };
     }
 
     pub fn clone(self: Text, allocator: std.mem.Allocator) !Text {
-        return init(allocator, self.content, self.horizontal, self.vertical, self.size, self.color);
+        return initStyled(allocator, self.content, self.horizontal, self.vertical, self.size, self.color, .{ .font_family = self.font_family, .bold = self.bold, .italic = self.italic, .alignment = self.alignment });
     }
 
     pub fn deinit(self: *Text, allocator: std.mem.Allocator) void {
@@ -26,28 +37,46 @@ pub const Text = struct {
         var result = try Surface.init(allocator, width, height);
         errdefer result.deinit();
         const unit: i32 = @max(1, @divTrunc(@as(i32, self.size), 7));
-        var horizontal = self.horizontal;
         var vertical = self.vertical;
-        for (self.content) |character| {
-            if (character == '\n') {
-                horizontal = self.horizontal;
-                vertical += unit * 9;
-                continue;
+        var line_start: usize = 0;
+        var cursor: usize = 0;
+        while (cursor <= self.content.len) : (cursor += 1) {
+            if (cursor != self.content.len and self.content[cursor] != '\n') continue;
+            const line = self.content[line_start..cursor];
+            const line_width: i32 = @as(i32, @intCast(line.len)) * unit * 6;
+            var horizontal = self.horizontal;
+            if (self.alignment == .center) horizontal -= @divTrunc(line_width, 2) else if (self.alignment == .right) horizontal -= line_width;
+            for (line) |character| {
+                if (character < 32 or character > 126) return error.FontRequiresBrowser;
+                const glyph = glyphs(character);
+                for (0..7) |row| for (0..5) |column| {
+                    if (glyph[row] & (@as(u5, 16) >> @intCast(column)) == 0) continue;
+                    const italic_offset: i32 = if (self.italic) @intCast((6 - row) / 3) else 0;
+                    var offset_vertical: i32 = 0;
+                    while (offset_vertical < unit) : (offset_vertical += 1) {
+                        var offset_horizontal: i32 = 0;
+                        while (offset_horizontal < unit) : (offset_horizontal += 1) {
+                            const x = horizontal + @as(i32, @intCast(column)) * unit + offset_horizontal + italic_offset;
+                            const y = vertical + @as(i32, @intCast(row)) * unit + offset_vertical;
+                            try result.set(x, y, self.color);
+                            if (self.bold) try result.set(x + unit, y, self.color);
+                        }
+                    }
+                };
+                horizontal += unit * 6;
             }
-            if (character < 32 or character > 126) return error.FontRequiresBrowser;
-            const glyph = glyphs(character);
-            for (0..7) |row| for (0..5) |column| {
-                if (glyph[row] & (@as(u5, 16) >> @intCast(column)) == 0) continue;
-                var offset_vertical: i32 = 0;
-                while (offset_vertical < unit) : (offset_vertical += 1) {
-                    var offset_horizontal: i32 = 0;
-                    while (offset_horizontal < unit) : (offset_horizontal += 1) try result.set(horizontal + @as(i32, @intCast(column)) * unit + offset_horizontal, vertical + @as(i32, @intCast(row)) * unit + offset_vertical, self.color);
-                }
-            };
-            horizontal += unit * 6;
+            vertical += unit * 9;
+            line_start = cursor + 1;
         }
         return result;
     }
+};
+
+pub const Style = struct {
+    font_family: FontFamily = .sans_serif,
+    bold: bool = false,
+    italic: bool = false,
+    alignment: Alignment = .left,
 };
 
 fn glyphs(character: u8) [7]u5 {
@@ -110,4 +139,19 @@ test "portable editable text rasterization clips and rejects missing font covera
     var unicode = try Text.init(std.testing.allocator, "绘画", 0, 0, 14, .black);
     defer unicode.deinit(std.testing.allocator);
     try std.testing.expectError(error.FontRequiresBrowser, unicode.render(std.testing.allocator, 10, 10));
+}
+
+test "portable text aligns every line independently" {
+    var text = try Text.initStyled(std.testing.allocator, "A\nA", 20, 0, 7, .white, .{ .alignment = .right });
+    defer text.deinit(std.testing.allocator);
+    var image = try text.render(std.testing.allocator, 32, 20);
+    defer image.deinit();
+    for ([_]u32{ 0, 9 }) |top| {
+        var leftmost: ?u32 = null;
+        for (top..top + 7) |y| for (0..32) |x| {
+            if (!image.get(@intCast(x), @intCast(y)).eql(.white)) continue;
+            if (leftmost == null or x < leftmost.?) leftmost = @intCast(x);
+        };
+        try std.testing.expectEqual(@as(?u32, 14), leftmost);
+    }
 }

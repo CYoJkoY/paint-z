@@ -1,0 +1,122 @@
+# paint-z 与成熟绘图编辑器的能力对比
+
+分析日期：2026-12-14。基线记录：`4d517d3`。后续补齐 PSD 与 OpenRaster 图层组互操作、单入口明暗笔刷和无损 WebP。上游对照固定到下列提交，避免把可变 README 当长期证据。
+
+## 结论
+
+paint-z 已有可复用的栅格编辑核心，但仍**不能称为达到 paint.rs 或 paint.c 的整体水平**。
+20 种混合模式、19 种效果和浏览器工具栏不等于完整的编辑工作流。
+本轮已补齐分支式历史、选区变换手柄与两种移动模式、曲线/每通道直方图、
+ICC 基础、逐采样笔压与修复/涂抹、图层组与偏移、后台可取消预览和性能基线。
+本轮还补上图章采样活动图层或合成图像的选项、独立 .NET 效果宿主原型，以及
+可拖动四角的透视变形。透视操作使用逆单应映射，同步变换像素和选区蒙版；
+四边形必须有限、凸且非退化。另有 .NET 8 自定义 `IPaintZEffect` 宿主，以及
+已用真实 Paint.NET 5.2.1 `Flip.dll` 逐字节验证、并用属性型 `GaussianBlurPlus.dll`
+验证属性像素结果的 .NET 11 经典 Effect 宿主；后者证明经典与属性型经典 Effect
+的像素兼容，协议可传递命名数值属性，但属性 UI、FileType、GPU API 等仍未覆盖。
+剩余缺口包括完整 Paint.NET API/FileType/GPU
+插件兼容、原生 GUI、原生中文/系统字体渲染与大图性能验证。
+
+## 依据与边界
+
+- [paint.rs README（提交 `0aecc981a6ae0cd183caf3d7f9afc467f2abd8ec`）](https://github.com/daijro/paint.rs/blob/0aecc981a6ae0cd183caf3d7f9afc467f2abd8ec/README.md)：
+  描述跨平台原生/Web、可编辑文字、透视变形、液化、对象选择、内容感知工具、
+  多格式及 Paint.NET DLL 插件。其 [PLUGINS.md](https://github.com/daijro/paint.rs/blob/0aecc981a6ae0cd183caf3d7f9afc467f2abd8ec/PLUGINS.md)
+  进一步描述嵌入 CoreCLR、替代 Paint.NET API、WinForms/GPU/FileType 支持，并明确
+  仍有 API 与平台限制；文档中的插件数量和成功率属于上游自报，未在本项目复测。
+- [paint.c README（提交 `d35776d9da210e5e55baf9b9a9c7800d99f10acc`）](https://github.com/vancevoj/paint.c/blob/d35776d9da210e5e55baf9b9a9c7800d99f10acc/README.md)：
+  声明 Paint.NET 5.1 工作流、笔压、分支撤销、原生 C 插件及 PNG/JPEG/BMP/GIF/TGA/TIFF/WebP/DDS/ORA/PDN。
+  README 明确写明它不加载 Paint.NET .NET 插件，只加载自身 C API 插件。
+- [paintdotjs README（提交 `5193554bacf8233446664b335a4c4d32c47efd17`）](https://github.com/LabyStudio/paintdotjs/blob/5193554bacf8233446664b335a4c4d32c47efd17/README.md)：
+  描述 Web/Electron、触控、字体与快捷键设置、JavaScript 插件 API、离线工作流及
+  PDN/PSD/多种格式；也明确列出原生 Paint.NET DLL 插件不能加载及性能限制。
+- [Paint.NET Move Tools](https://www.getpaint.net/doc/latest/MoveTools.html)、
+  [History Window](https://www.getpaint.net/doc/latest/HistoryWindow.html)：
+  区分移动选中像素与移动选区，支持缩放、旋转及点击历史条目导航。
+- [paintdotjs README](https://github.com/LabyStudio/paintdotjs/blob/master/README.md)：
+  自述基于 3.36.7 编辑模型、跟随新版 UI；包含触控、字体/快捷键设置、
+  插件 API 和离线 Web 工作流，同时明确浏览器、性能和 PDN 兼容性限制。
+- paint-z 结论来自实际实现：`src/document.zig`、`src/selection.zig`、
+  `src/transform.zig`、`src/history.zig`、`src/frontend.zig`、`src/effects.zig`、
+  `src/codec.zig`、`src/main.zig`、`src/web.zig` 与 `web/app.js`。
+
+本对比不是竞品全量源码审计，也不是速度、画质或兼容性的实测排名。
+Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不复制参考项目代码。
+
+## 能力矩阵（本轮改进后）
+
+| 领域 | paint-z 0.2.0 实际能力 | 对照及差距 | 优先级 |
+| --- | --- | --- | --- |
+| 文档/图层 | 稀疏 COW tile；名称、可见性、锁、透明度、20 混合模式；复制/重排/合并；图层组（嵌套≤32 层、继承锁）与有符号图层偏移；图层面板显示等比缩略图 | 已有组、偏移、图层缩略图与浏览器文档标签（每个文档序列化快照保存在内存）；merge-down 对下层混合有约束 | P1 |
+| 选区 | 矩形/椭圆/套索/魔棒、五种组合、反选/扩展/羽化；移动选区与移动像素分离；仿射手柄、独立四角透视与可细分网格变形工具 | 网格为 2×2 至 8×8，双线性正向映射并以牛顿迭代求逆；共享控制点让格线位置连续，切线仍不保证连续；细分设置随浏览器偏好恢复，透视角点不保存 | P1 |
+| 变换 | 整图最近邻/双线性/双三次缩放、裁剪/翻转/90°旋转；选区仿射、四角透视与连续网格变形同步处理图层像素和选区蒙版；另有独立液化笔刷 | 液化覆盖推挤、收缩、膨胀、旋转和平滑；网格是分片双线性映射，尚非连续样条或基于能量的自由形变，单次操作遍历画布，仍缺大型画布性能证据 | P1 |
+| 历史 | 分支式历史树、按稳定 id 跳转、每节点仅存受影响 tile、64 节点上限、可点击历史面板，每条记录显示该状态的缩略图 | 已具备 paint.c 式多分支保留；缩略图按需渲染并缓存 | P2 |
+| 绘制 | 软笔刷/铅笔/橡皮/形状/渐变/桶/图章/修复/涂抹；左栏单一「明暗」工具（O 或 U，仿 PixiEditor Brightness）：左键变亮、右键变暗；默认作用于全部色调，可调强度或限定阴影/中间调/高光；逐采样笔压；图章可选活动图层或合成图像，并可切换对齐/非对齐采样；大小/硬度/不透明度可存为命名笔刷预设 | 已有跨层采样、明暗涂绘与笔刷预设；按 HSL 明度重算色度，跨明度中点仍保持色相/饱和度，纯红等饱和色与黑色也能画出高光；范围蒙版使用平滑 HSL 明度分档 | P1 |
+| 色彩/效果 | 19 效果（含色阶、曲线、通道）、选区混合、最多 64 阶段 pipeline、后台可取消 Web Worker 预览、每通道直方图、ICC 校验与 sRGB/Display P3 转换 | 曲线仅有分段线性控制点；paint.rs 在更完整的工具链和整体编辑体验上仍领先 | P1 |
+| 文字 | 浏览器支持可编辑的字体族选择、粗体/斜体、对齐与样式持久化；原文和渲染像素同时保存；CLI 内置 ASCII 位图字体 | 原生渲染仍不支持系统字体及中文，浏览器字体依赖本机安装 | P1 |
+| 文件 | Zig PNG/BMP/TGA/PPM/JPEG/GIF 和无损 WebP 导入/导出；CRC 工程 PZDOC001–005；OpenRaster `.ora` 图层导入/导出；Paint.NET `.pdn` 图层导入/导出，导出使用 gzip 分块；PSD v1 分层 RGB 8-bit 导入/导出，支持嵌套组、raw/PackBits、`luni` 名称、偏移、不透明度和可映射混合模式 | WebP 已验证 Pillow/libwebp 双向像素互操作和 Chromium 读取，原生有损/动画 WebP、AVIF、TIFF、DDS 仍缺；GIF 导出为单帧。PSD 通过 psd-tools 1.28.0 独立读取，尚缺图层蒙版、剪切、混合范围、PSB/16-bit/CMYK 和主流 GUI 验证。JPEG 已支持 8-bit Huffman 基线、渐进扫描、DRI 重启标记、Adobe CMYK 与 YCCK，尚缺 12-bit。PDN 导出覆盖 Paint.NET 4 的 14 种混合模式，尚缺图层组。`.ora` 保留嵌套组、偏移与透明度，文字转为像素 | P1 |
+| 性能 | 稀疏存储及 COW 快照；后台可取消预览；`tests/benchmark.mjs` 记录 composite/编码基线 | composite/多数算法仍扫描全画布；无局部重绘、GPU 或已证实大图性能 | P1 |
+| 插件 | .NET 8 自定义 `IPaintZEffect` 宿主（样本插件可实现属性描述接口）；.NET 11 真实 Paint.NET 5.2.1 经典 `Flip.dll` 逐字节通过测试，属性型 `GaussianBlurPlus.dll` 也在注入运行时服务后通过属性像素测试；真实宿主增加 describe 协议，可发现属性名、类型、默认值及枚举项，Zig CLI `pdn-describe` 经同一超时与响应校验打印该 JSON；Zig CLI `pdn-effect` 可对活动图层运行外部宿主，提供全程截止时间、响应校验与失败事务回滚，把选择边界框作为 ROI 传给宿主，按名传递效果属性（宿主经 `PropertyCollection` 与 `SetRenderInfo` 应用），并在宿主返回后按文档选择（硬边与羽化覆盖率）把插件输出合成回原图；空选区不启动宿主 | 属性发现只输出 JSON，尚无属性编辑 UI 或设置持久化，不暴露未验证的范围；插件仍渲染整层画布，ROI 只是边界框（不含逐像素覆盖率），未覆盖 `EffectConfigDialog`、FileType、GPU API、插件依赖、非 Windows；进程边界不是安全沙箱；paint.c C API 与 paintdotjs JS API 也未实现 | P0 |
+| 交互/交付 | 暗色 Web 多文档标签、标尺/网格/缩放、CLI；偏好跨刷新保留；IndexedDB 自动保存全部打开文档的 PZDOC 快照并在启动时恢复活动标签 | 无原生 GUI、安装包、离线运行；浏览器本地存储仍受配额与用户清理影响，撤销历史不进入恢复快照；paintdotjs 是有价值的 Web 工作流参照 | P2 |
+
+## 本轮选择及架构理由
+
+1. **统一重采样与仿射选区变换**：最近邻、双线性、双三次共享预乘透明度采样；
+   缩放使用边缘钳制，选区变换使用透明边界，避免把外部颜色带入选区。
+   逆向映射支持平移、绕选区中心旋转、非均匀缩放和负缩放镜像。
+   像素与蒙版使用同一映射；另提供仅变换选区的路径。
+   核心操作先准备替换文档再交换，错误不污染原文档；沿用现有事务而非另建历史系统。
+   四点透视继续复用同一逆向采样器：用户拖动四角定义目标四边形，核心求逆
+   单应矩阵并回采像素与蒙版。这样 UI 保持单工具、四个明确控制点；代价是只做
+   凸四边形的整体透视；液化另用独立左栏画笔工具，不扩展透视手柄状态。
+   液化在每个手势开始时保存一份源快照，并对各笔刷覆盖区域逆向采样，
+   避免按扫描次序污染相邻像素；支持推挤、收缩、膨胀、旋转和平滑，
+   压力、硬度、选区和蒙版控制影响范围。网格变形把控制点划成四边形，
+   每格双线性映射后牛顿求逆回采整层，相邻格在公共边上取值一致，并按
+   选区覆盖率与原像素混合。
+2. **分支式历史树**：提交追加子节点而不丢弃 redo 分支，节点仅保存受影响
+   tile 的补丁；按稳定 id 跳转，UI 展示当前路径与其他分支，超出上限时裁剪
+   最旧叶子。
+3. **贯通交付**：核心、CLI、JSON/Wasm、浏览器入口、测试和文档同时更新。
+   浏览器提供角点缩放和参数对话框，旋转/镜像/精确偏移无需手写 JSON。
+4. **色阶、曲线与直方图**：色阶按输入黑白场归一化后应用伽马；曲线用 2–32
+   个单调控制点分段线性插值，并可限定单通道；直方图按可见 alpha 与选区
+   覆盖率加权，只读、不进入历史，浏览器面板可切换各通道或亮度。
+
+不选择先增加几十个效果：那不能修复编辑基础的断层。
+**Paint.NET 插件兼容仍是当前最高优先级架构缺口之一。** paint.rs 的证据表明，
+兼容不是把 DLL 交给 CLR 反射即可：需要实现 PaintDotNet 程序集身份/API 面、经典
+Effect 与属性系统、设置窗桥接、FileType、GPU API、区域渲染/取消，以及 Windows 与
+其他平台的运行时部署。本轮已用真实 Paint.NET API 程序集和 `Flip.dll` 证明经典
+Effect 的像素路径可运行并已接入 CLI，但这只覆盖一个无属性 UI 的效果；其余 API 面仍未实现。
+paint.c 明确选择自身 C API，paintdotjs 选择 JS API；二者都不能作为 PDN DLL 兼容的替代证明。
+不选择一次移植内容感知填充或 SAM：运行时/模型/质量验证成本远高于本轮基础能力收益。
+
+## 验收与后续
+
+本轮验收覆盖：仿射几何、透明边缘、最近邻与高质量采样、部分覆盖率蒙版、
+锁/文字层、空选区和非有限/退化参数、重叠移动、撤销重做、分配失败回滚；
+历史跳转及分支丢弃；Wasm 预览隔离和真实浏览器操作。
+
+当前仍不能宣称与 paint.rs、paint.c 或 paintdotjs 等价。推荐次序：
+Paint.NET 插件宿主原型与兼容矩阵 → 原生字体渲染 →
+稠密/可细分网格变形 → 局部重绘/GPU、大图性能和桌面包装。
+内容感知及高级变形须另设画质样本、算法基准、取消行为和性能门槛。
+
+OpenRaster 互操作已补齐（见
+`docs/decisions/implemented/feature/2026-12-13-openraster.md`），Paint.NET PDN
+导入也已实现并用真实 4.21 样本对照 pypdn
+（`docs/decisions/implemented/feature/2026-12-14-pdn-import.md`），PDN 导出见
+`docs/decisions/implemented/feature/2026-12-14-pdn-export.md`；PNG 写出使用
+flate 压缩；JPEG 导入与导出均由 Zig 核心处理（导出为基线 4:4:4、透明铺白；
+导入支持基线、渐进扫描、DRI 重启标记和 Adobe CMYK，测试与 Pillow 独立解码
+对照；12-bit 精度尚不支持），GIF 由 Zig 核心解析（多帧、透明、
+隔行、帧处置与延迟）并导出单帧 256 色调色板 GIF89a。无损单帧 WebP 的
+CLI、Wasm 和浏览器互操作证据见[编解码器决策](decisions/implemented/feature/2026-12-14-native-webp.md)。
+
+JPEG 解码支持 8-bit Huffman 基线及渐进式扫描，并校验 DRI 重启间隔中的 RST
+标记序列、逐间隔重置预测状态；12-bit 精度仍不支持。渐进式解码由 Pillow
+独立像素参考覆盖；文件能力表中的格式限制说明应以此为准。
+
+PSD 组导出的独立读取证据、解析器对组名的语义以及尚未完成的 GUI 互操作验证，见
+`docs/decisions/implemented/feature/2026-12-14-psd-layered-group-export.md`。

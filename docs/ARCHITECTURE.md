@@ -32,6 +32,42 @@ an optional selection mask. The active index can be moved, and `composite`
 folds the visible layers bottom to top through `blend.composite`. Layer count
 is capped at 256.
 
+Layers may also form groups: a layer with `group = true` carries no pixels of
+its own and composites its children recursively (`compositeChildren`), which
+may themselves be groups up to a depth of 32. Every layer has a stable `id` and
+an optional `parent` group id; `editablePixels` rejects a group or an ancestor
+that is locked, and `mergeDown` refuses layers with different parents or
+offsets. Layers also carry signed `offset_x`/`offset_y`, accumulated through
+the group chain by `offset`, so a child is drawn shifted relative to its
+group's origin. `PZDOC004` persists the ids, parents, group flag, offsets, the
+document colour profile and an optional ICC byte blob. `PZDOC005` adds editable
+text font family, bold/italic flags and alignment; older project versions
+decode with the default text style.
+
+The web layer panel requests `Session.state`, which embeds a 32-pixel
+aspect-preserving base64 RGBA thumbnail per non-group layer, produced by
+`transform.thumbnail` (a bilinear resize). Group rows omit it because they hold
+no pixels of their own.
+
+Named brush presets (diameter, hardness, opacity) live in browser
+`localStorage` under `paint-z.brush-presets`; they configure the tool options
+only and never enter the document or its history.
+
+Session preferences live under `paint-z.preferences`: zoom, pixel grid, the
+foreground/background colours, the selected tool, and the shared tool options
+(diameter, hardness, opacity, tolerance, fill mode, sample mode, dodge/burn
+strength and tonal range, liquify mode, grid-warp subdivision, selection
+combine mode). They restore on load and never enter the document or its
+history; storage failures are ignored so painting keeps working with storage
+disabled.
+
+The browser's `paint-z-session` IndexedDB database stores a debounced snapshot
+of every open document and the active tab under one `latest` session record.
+Each snapshot uses the regular PZDOC encoder, so document content, layers,
+selection, and text recover after reload, while undo history does not. Writes
+run after edits and tab changes and on page visibility loss. Recovery is
+best-effort and does not block editing when IndexedDB is unavailable or full.
+
 ## Selection
 
 `Selection` (`src/selection.zig`) wraps an 8-bit coverage mask. Rectangles,
@@ -48,6 +84,16 @@ layer keeps both the record and its rasterised pixels. `Document.setText`
 replaces the pixels and the record atomically, `rasterizeText` drops the record
 to make the layer ordinary, and the project format persists both so a text
 layer stays editable across save/load.
+
+## Clone sampling
+
+`clone_stamp` snapshots either the active layer or, when `sample_merged` is set,
+the visible document composite. The composite is remapped into active-layer
+coordinates using the accumulated group/layer offset before stamping, so the
+source and destination use the same local coordinate space. The browser exposes
+the option only while the Clone Stamp tool is active; JSON and the CLI `image`
+suffix expose the same behavior to scripts. Healing retains its existing
+active-layer source behavior.
 
 ## Blending
 
@@ -68,14 +114,80 @@ shared by blending, brushes and erasing.
 
 ## Transactional history
 
-`Editor` (`src/history.zig`) owns the live document and two stacks of
-snapshots. `begin(label)` clones the document into a working copy; the caller
-edits that copy. `commit` pushes the previous document onto the undo stack,
-installs the working copy and clears the redo stack (a new edit is a new
-branch). Dropping an uncommitted `Edit` deinitializes the working copy, which
-is the rollback path. Because snapshots share tiles, keeping 64 mementos is
-usually far cheaper than 64 full copies. The history limit is enforced by
-dropping the oldest entry.
+`Editor` (`src/history.zig`) keeps a branching tree of committed states, not a
+pair of linear stacks. Each `Node` holds a document snapshot, a label, its
+`parent`, its `children`, a stable `id` and the tile `patches` that produced it.
+`begin(label)` clones the document into a working copy; the caller edits that
+copy. `commit` appends the edited document as a new child of the current node
+instead of discarding existing redo branches, then prunes the oldest leaf
+branches once the node count exceeds the limit (the current node and its
+ancestors are never pruned).
+
+Because a `Surface` patch records only the changed 32x32 tiles (refcounted),
+each node stores just the touched tiles rather than a full pixel copy;
+`applyPatches` replays them when a state is materialised. `undo`/`redo` walk
+parent/child; `seek(id)` jumps to any node by its stable id (used by the
+`history-id` CLI command and the clickable history panel); `jump(position)`
+moves along the current path. `labels()` returns the current path
+oldest-to-newest, and `branches()` reports every node with its parent, label
+and tile count. `materializedDocument(id)` rebuilds a node's full state so the
+history panel can render a small thumbnail per entry through the
+`pz_history_thumbnail` Wasm export. Dropping an uncommitted `Edit` deinitializes the working copy,
+which is the rollback path.
+
+## Plugins
+
+`pdn-host/` contains two separate-process hosts:
+
+- `PaintZ.PdnHost` (`.NET 8`) runs paint-z's own small `IPaintZEffect` ABI. It
+  loads one managed effect assembly, exchanges a versioned JSON/base64 RGBA
+  request, validates dimensions and byte count, and writes the result only
+  after the effect succeeds. `tests/pdn-host.mjs` builds the sample invert
+  effect and checks success plus malformed-input failure.
+- `PaintZ.RealPdnHost` (`.NET 11-windows`) loads a real Paint.NET classic
+  `Effect` DLL. It resolves `PaintDotNet.*` assemblies from an installed
+  Paint.NET directory, creates `Surface`, `RenderArgs`,
+  `EffectEnvironmentParameters` and `EffectSelectionInfo`, invokes the effect's
+  six-argument `Render`, injects the `IEnumLocalizerFactory` service that
+  property-based effects request, and returns BGRA pixels as RGBA.
+  `tests/pdn-real.mjs` runs Paint.NET's real `Flip.dll` on a 3x2 asymmetric
+  image, asserts the exact flipped bytes, asserts malformed input exits
+  non-zero without partial output, and then runs `GaussianBlurPlus.dll` with a
+  radius property and checks the red/blue blend. It needs `PAINTNET_DIR`, a
+  .NET 11 SDK (`PAINTZ_DOTNET` or `dotnet`), and sets `DOTNET_ReadyToRun=0`;
+  without them it is skipped.
+
+The CLI `pdn-effect [name=value ...]` command dispatches one classic effect
+against the active layer through the isolated host. It commits one history
+transaction only after the whole-layer response passes protocol validation;
+failures do not export a partial result. The process client enforces a
+whole-call deadline and response size limit. The document selection's bounding
+box is sent as the region of interest, and named effect properties are applied
+through the host's `PropertyBasedEffect` property collection before rendering.
+
+The real-PDN host proves classic `Effect` pixel compatibility for one real
+plug-in; it is **not full Paint.NET compatibility**. Property values are
+passed, but property UI (IndirectUI), WinForms/`EffectConfigDialog`, FileType and GPU APIs, plug-in
+dependencies, region rendering, cancellation and non-Windows deployment remain
+unimplemented, and a separate process is a lifecycle boundary, not a security
+sandbox. The CLI dispatches classic effects; the Wasm editor cannot load .NET
+assemblies.
+
+The real host protocol also supports `action: "describe"`: it creates the
+effect's property collection and returns names, primitive kinds, current
+default values and enum member names. This is metadata discovery only; it does
+not construct IndirectUI controls, expose inferred numeric ranges, persist
+settings or add a browser property editor. The Zig client exposes it as
+`pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>`,
+reusing the same process deadline, exit-code and response-size checks as
+`render`, and validating protocol version, echoed type name and property kinds
+before printing. The real-plugin test checks the
+propertyless `Flip.dll` case and, when available, the property-based
+`GaussianBlurPlus.dll` case.
+The staged boundary and compatibility matrix are tracked in
+`docs/decisions/implemented/architecture/2026-12-13-plugin-compatibility-boundary.md`.
+The Zig core continues to own document transactions and must validate a full
+result before committing it.
 
 ## Tools
 
@@ -83,7 +195,9 @@ dropping the oldest entry.
 
 - `stroke` walks a polyline and computes the distance from each pixel centre
   to the nearest segment, so overlapping segments do not accumulate opacity;
-  coverage is feathered by brush hardness.
+  coverage is feathered by brush hardness. Each point carries its own
+  `pressure`, interpolated along the segment, so a pen stroke changes width
+  per sample rather than averaging one value over the stroke.
 - `shape` renders rectangle/ellipse outlines or fills with anti-aliased edges.
 - `floodFill` is a 4-connected BFS with optional colour tolerance and a
   rectangular selection clip.
@@ -91,34 +205,154 @@ dropping the oldest entry.
   bleed dark fringes.
 - `cloneStamp` copies from a snapshot of the surface so overlapping source and
   destination regions do not smear.
+- `retouch` implements both the healing brush (`healing = true`, sampling an
+  offset source and matching local colour) and the smudge tool (dragging
+  colour along the stroke); both act only inside the painted coverage mask.
+- `dodgeBurn` powers the single left-toolbox 明暗 tool (O or U). The left mouse
+  button (and pen/touch) paints `dodge`, the right mouse button paints `burn`,
+  and Alt+left or the pen eraser end also paints `burn` so devices without a
+  right button can darken, following PixiEditor's Brightness brush. Brush size, hardness,
+  opacity and per-sample pen pressure control coverage; adjustable strength
+  defaults to all tones and can use a smooth HSL-lightness mask for shadows,
+  midtones, or highlights. A lightness-based chroma rescale preserves HSL hue
+  and saturation, including when crossing the lightness midpoint; alpha is
+  unchanged.
+- Editable text keeps its content and browser-rendered pixels alongside a
+  persisted font-family choice, bold/italic flags and alignment. Browser
+  rendering uses the chosen system font; the portable native rasterizer remains
+  an ASCII bitmap fallback.
+- `liquify` snapshots the source once per gesture and inverse-samples that
+  stable image for push, pinch, bloat and twirl warps; smooth blends toward a
+  premultiplied-alpha local average. Brush pressure, hardness, selection and
+  mask coverage limit each dab, keeping results independent of pixel traversal
+  order and undoable as one normal edit.
 
 Every tool takes an optional selection mask and respects layer bounds.
 
 ## Effects
 
-`src/effects.zig` implements 18 adjustments and filters (colour adjustments,
-threshold/posterize, noise, vignette, box/gaussian blur, sharpen, emboss, edge
-detection, pixelate). `apply` runs one effect and `pipeline` chains up to 64 in
-a single transaction, each stage honouring the selection and preserving alpha
-and the source surface.
+`src/effects.zig` implements 19 adjustments and filters (colour adjustments,
+levels, threshold/posterize, noise, vignette, box/gaussian blur, sharpen,
+emboss, edge detection, pixelate). `apply` runs one effect and `pipeline`
+chains up to 64 in a single transaction, each stage honouring the selection and
+preserving alpha and the source surface. `levels` maps the input black/white
+points to the full range and then applies gamma. `histogram` accumulates
+alpha-weighted RGB and luminance bins (multiplied by selection coverage) for
+the UI, and is exposed through the read-only `pz_histogram` Wasm entry point.
+
+`curves` is also available: `curveTable` validates 2–32 monotonic control
+points that span input 0 to 255 and interpolates them piecewise-linearly into a
+256-entry lookup, and the `channel` option (`rgb`, `red`, `green`, `blue`)
+restricts the curve to one channel. The browser histogram panel can show any
+single channel or luminance, not just the combined view.
+
+## Colour management
+
+`src/profile.zig` validates an ICC profile structurally (declared size,
+`acsp` signature, RGB/XYZ data space, tag table bounds) and converts between
+sRGB and Display P3 with a linear-light matrix and the sRGB transfer curve,
+preserving alpha. `Document.assignIcc` stores a validated profile blob and
+`convertProfile` remaps every layer between the two built-in profiles; a
+custom ICC blob cannot be converted yet and returns
+`CustomIccConversionUnsupported`.
 
 ## Transforms
 
 `src/transform.zig` applies an operation to a surface or every layer of a
-document: resize (nearest or alpha-correct bilinear), crop (with transparent
-padding outside the source), horizontal/vertical flip and clockwise rotation.
-`document` works on a clone first, so a failed allocation leaves the original
-untouched.
+document: resize (nearest, alpha-correct bilinear or bicubic), crop (with
+transparent padding outside the source), horizontal/vertical flip and clockwise
+rotation. Affine selection transforms move/scale/rotate selected pixels or
+transform only the selection mask, using inverse mapping and a shared
+nearest/bilinear/bicubic sampler. Four-corner perspective warps a selection
+through one inverse homography, while a grid warp splits the layer into
+quadrilaterals and inverse-maps each with a Newton-solved bilinear map, so
+adjacent cells agree on their shared edges; results blend by selection
+coverage. `document` works on a clone first, so a failed allocation leaves the
+original untouched.
 
 ## Codecs
 
 `src/codec.zig` contains a hand-written PNG encoder (RGBA8, single IDAT,
-zlib-wrapped stored deflate blocks) and decoder (all five filters, 8/16-bit
+zlib-wrapped deflate via `std.compress.flate`) and decoder (all five filters, 8/16-bit
 grayscale, gray+alpha, RGB, RGBA, palette at 1/2/4/8 bits, `tRNS` transparency,
 strict CRC, trailing-data and truncation checks), plus BMP (24/32-bit,
 `BI_BITFIELDS` alpha masks), TGA (true-colour, RLE, both origins) and PPM P6
-codecs. `src/project.zig` defines the native `PZDOC001`-`PZDOC003` formats with
-a CRC32 trailer and length validation on decode.
+codecs. `src/jpeg.zig` encodes baseline 4:4:4 JPEG and decodes 8-bit baseline and
+progressive Huffman streams: DQT/DHT/SOF0-2/SOS parsing, canonical Huffman tables,
+inverse DCT and nearest-neighbour chroma upsampling to opaque RGB. Restart
+intervals are decoded with sequence-checked RST markers and reset DC predictors.
+Adobe transform 0 CMYK and transform 2 YCCK are converted to RGB; 12-bit precision remains
+unsupported.
+`src/gif.zig` decodes GIF87a/GIF89a stills and animations (global and local
+colour tables, transparency, interlacing, frame disposal, delays) and encodes a
+single-frame GIF89a with a 256-entry palette and variant-LZW compression.
+The decode test compares against a Pillow-decoded fixture with a per-channel
+tolerance, so encoder and decoder cannot share the same mistake unnoticed.
+`src/webp.zig` reads RIFF/VP8L still images, including the four reversible
+transforms, local Huffman groups, LZ77 and the color cache. The encoder combines
+channel prefix codes and backward references for repeated pixels. CLI and Wasm
+use the same codecs. The browser delegates lossy and animated WebP to its image
+decoder. See the [WebP codec decision](decisions/implemented/feature/2026-12-14-native-webp.md).
+`src/project.zig` defines the native `PZDOC001`-`PZDOC005` formats with
+a CRC32 trailer and length validation on decode; `PZDOC004` adds layer ids,
+group parents, offsets, the colour profile and an optional ICC blob, while
+`PZDOC005` persists editable text style.
+
+`src/openraster.zig` adds OpenRaster (`.ora`) layered interchange.
+`src/ora_zip.zig` is a strict ZIP reader (stored/deflate, data descriptors,
+central-directory cross-checks, CRC32) and a stored-entry writer;
+`src/ora_xml.zig` escapes text and parses the limited, entity-decoding XML
+subset needed for `stack.xml` without accepting DTDs. Export reverses the
+layer list (OpenRaster stacks are top-first) and writes `mimetype` first,
+per-layer PNGs, a merged image and a thumbnail. Import maps signed layer
+offsets onto layers (pixel data outside the canvas is clipped at composite
+time), reads nested `<stack>` groups with their hierarchy, offsets, opacity
+and blend modes, and builds a new document before replacing anything, so
+corrupt input is atomic. Export writes the same nested structure. Export
+rejects non-sRGB profiles with `UnsupportedOraProfile` rather than changing
+color silently.
+`src/formats.zig` sniffs `PZDOC`, `PDN3`, `PK` and image signatures so the CLI, the
+JSON front end and the browser share one dispatch.
+
+`src/pdn_format.zig` imports Paint.NET `.pdn` documents in pure Zig. It parses
+the NRBF stream after the `PDN3` header (class records, member references,
+typed primitives, single-dimensional arrays and `BinaryArray` records), reads
+LayerList members, and decodes each layer's `MemoryBlock` surface: gzip or raw
+chunks with big-endian chunk headers, possibly out of order, into BGRA rows.
+Member lookup accepts both the metadata spelling (`Layer+properties`) and
+pypdn's `_` spelling. Layer name, visibility, opacity and blend mode map to
+`Document`; all 14 Paint.NET 4 modes are mapped, and unsupported blend modes fail with `UnsupportedPdnBlendMode`
+instead of silently changing the image, and a partially built document is
+freed before the error propagates. `src/pdn_42_fixture.pdn`, an 800×600
+Paint.NET 4.21 sample, is embedded in the unit tests and its flat composite was
+verified pixel-for-pixel against pypdn.
+
+`src/psd_format.zig` reads layered Photoshop PSD v1 files with 8-bit RGB
+channels. It parses the layer/mask section with bounded slices, preserves the
+bottom-to-top layer stack, signed bounds, visibility, opacity and supported
+blend keys, prefers the `luni` Unicode layer name over the Pascal name, and
+decodes raw or PackBits channel payloads (including row-length
+tables). It reconstructs nested groups from `lsct`/`lsdk` section-divider
+records, including the bounding and folder-close markers, and rejects
+unbalanced or overly deep group structures. It rejects PSB, other color
+modes/depths, masks, clipping, blending ranges and unsupported blend keys
+rather than silently changing the render. Layer channel data is stored in
+layer-local coordinates and the layer rectangle becomes the document offset.
+The same file also writes PSD v1: raw
+R/G/B/A channels per raster layer, `luni` names, opacity, visibility, offsets
+and the blend modes that have a Photoshop key, plus a flattened composite.
+Nested groups are emitted as pass-through folder records and type-1 section
+dividers. Unreachable parent structures and blend modes without a key are
+rejected explicitly. External PSD-reader verification remains outstanding.
+
+The same file exports Paint.NET 4 documents. It writes the `PDN3` header with
+the versioned XML metadata, a minimal NRBF stream (`SerializedStreamHeader`,
+`BinaryLibrary`, a layer `ArrayList` and a `Layer` class per layer with
+`properties` holding name, visibility, opacity, blend mode and offset), then
+one uncompressed `MemoryBlock` per layer in 1 MiB big-endian chunks. Blend
+modes map to Paint.NET's numeric encoding; layer offsets are baked into a
+full-document BGRA surface so the file opens in place. Groups and blend modes
+outside the Paint.NET 4 set are rejected rather than flattened.
 
 ## Front ends
 
@@ -129,8 +363,15 @@ a CRC32 trailer and length validation on decode.
   (editor plus clipboard), which keeps the browser and tests on the same code
   paths as the CLI.
 - `src/web.zig` exports a small C ABI (`pz_alloc`, `pz_apply`, `pz_open`,
-  `pz_preview`, `pz_state`, `pz_render`, `pz_mask`, `pz_encode`, ...) built for
-  `wasm32-freestanding`; `web/app.js` drives it from a Canvas UI.
+  `pz_open_preview_snapshot`, `pz_preview`, `pz_state`, `pz_render`, `pz_mask`,
+  `pz_histogram`, `pz_encode`, ...) built for `wasm32-freestanding`;
+  `web/app.js` drives it from a Canvas UI. Live previews (strokes, effect
+  dialogs) run in `web/preview-worker.js`, a Web Worker with its own Wasm
+  instance: the main thread encodes the current project, transfers it to the
+  worker, which reopens it with `pz_open_preview_snapshot` and applies the
+  preview command there. A newer preview or a cancel simply terminates the
+  worker, so a stale preview can never commit to history and a slow one never
+  blocks the UI.
 
 ## Error handling and testing
 
@@ -141,3 +382,9 @@ tool geometry, selections, text, effects, transforms, codec round trips,
 corrupt project data, and `checkAllAllocationFailures` for the history and
 project codecs. `tests/wasm.mjs` checks the WebAssembly ABI and
 `tests/browser.mjs` drives the UI end to end with Playwright.
+`tests/pdn-host.mjs` builds and exercises the experimental .NET sidecar and
+sample plug-in ABI. `tests/pdn-real.mjs` (skipped without `PAINTNET_DIR` and a
+.NET 11 SDK) runs real Paint.NET classic effects, both a plain `Flip.dll` and a
+property-based `GaussianBlurPlus.dll`, and compares exact and blended pixels.
+`tests/benchmark.mjs` measures composite and project-encode latency (median and
+p95) on a 512x512 document as a lightweight regression baseline.

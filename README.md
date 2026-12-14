@@ -35,20 +35,87 @@ node web/serve.mjs 8080
 # open http://127.0.0.1:8080
 ```
 
+Zoom, the pixel grid, grid-warp subdivision, foreground/background colours,
+the selected tool and the shared tool options are kept in `localStorage` and
+restored on reload; named
+brush presets are stored separately. The browser also keeps debounced PZDOC
+snapshots of all open documents in IndexedDB and restores the session on the
+next launch (undo history is not included).
+
+## .NET effect hosts
+
+`pdn-host/` contains two separate-process hosts:
+
+- `PaintZ.PdnHost` (`.NET 8`) runs paint-z's own `IPaintZEffect` contract with a
+  sample invert plug-in. `node tests/pdn-host.mjs` checks the versioned
+  JSON/base64 RGBA protocol, pixel output, length validation and failure
+  atomicity.
+- `PaintZ.RealPdnHost` (`.NET 11-windows`) loads an actual Paint.NET classic
+  `Effect` assembly against the installed Paint.NET API assemblies, builds
+  `Surface`/`RenderArgs`, supplies `EffectEnvironmentParameters` and calls
+  `Render`. `node tests/pdn-real.mjs` flips a 3x2 RGBA image with Paint.NET's
+  real `Flip.dll`, checks every output byte plus malformed-input failure, then
+  runs the property-based `GaussianBlurPlus.dll` with a radius property and
+  checks that red and blue blend across the row.
+  It requires `PAINTNET_DIR` (a Paint.NET 5.x install), a .NET 11 SDK
+  (`PAINTZ_DOTNET` or `dotnet` on `PATH`) and is skipped otherwise; it runs the
+  host with `DOTNET_ReadyToRun=0` because Paint.NET's ReadyToRun assemblies are
+  not compatible with every JIT.
+
+The Zig CLI can invoke the real classic effect host with `pdn-effect`, passing
+named effect properties as trailing `name=value` arguments. The host also has
+a protocol-level `describe` operation that discovers a property's name, value
+kind, default value and enum choices from a real `PropertyBasedEffect`; it does
+not invent numeric bounds or claim to reproduce Paint.NET's IndirectUI dialog.
+Real discovery is asserted for the sample GaussianBlurPlus plugin in
+`tests/pdn-real.mjs` when Paint.NET 5.x and .NET 11 are installed. This is
+  not full Paint.NET plugin compatibility: property UI (IndirectUI),
+  `EffectConfigDialog`, FileType and GPU effects, plug-in dependencies,
+per-pixel selection coverage and region-limited rendering, and non-Windows
+platforms remain unsupported. The process
+boundary manages lifecycle and timeouts but is not a security sandbox. See
+[`docs/decisions/implemented/architecture/2026-12-13-plugin-compatibility-boundary.md`](docs/decisions/implemented/architecture/2026-12-13-plugin-compatibility-boundary.md)
+for the verified scope and remaining compatibility gaps.
+
 ## CLI
 
 ```
-paint-z info <file.pzdoc>
-paint-z export <file.pzdoc> <output.png|ppm|bmp|tga>
+paint-z info <file.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg|gif>
+paint-z export <input> <output>
 paint-z script <commands.txt> [output.png]
 paint-z demo [output.png]
-paint-z convert <input.png|ppm|bmp|tga> <output.png|ppm|bmp|tga>
+paint-z convert <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg|gif> <output.pzdoc|ora|pdn|png|ppm|bmp|tga|jpg|jpeg|gif>
+paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value ...]
+paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
 paint-z effects
 ```
 
 `info` prints document size, layer stack and blend settings. `export` flattens
-the document and writes a PNG (RGBA), PPM (opaque, composited over white), BMP
-or TGA.
+the document for single-image outputs (PNG RGBA, PPM opaque over white, BMP,
+TGA or JPEG) and keeps the layer stack for `.pzdoc`, OpenRaster `.ora` and
+Paint.NET `.pdn` outputs.
+`convert` decodes any supported input into a layered document first.
+`pdn-effect` applies a Paint.NET classic `Effect` to the active layer and saves
+the result. It commits the change as one editor history transaction, clips the
+result through the active selection (including feathered coverage), and accepts
+paths with spaces through normal process argument quoting. The selection's
+bounding box is sent to the host as the region of interest, so plugins can query
+the real selection bounds; the plugin still renders the full layer surface and
+the ROI carries no per-pixel coverage, so selection-sensitive plugins are not
+yet equivalent to Paint.NET's interactive host. An empty selection returns the
+layer unchanged without starting the host. For example, pass
+`Flip.FlipHEffect` with Paint.NET's `Effects/Flip.dll`. The host requires the
+matching .NET 11 SDK/runtime and a built `PaintZ.RealPdnHost.dll`; build it with
+`dotnet build pdn-host/PaintZ.RealPdnHost/PaintZ.RealPdnHost.csproj`. Set
+`DOTNET_ReadyToRun=0` in the CLI process environment for Paint.NET's ReadyToRun
+assemblies. The command processes the full active layer before clipping to the
+document selection; named numeric properties are passed to classic
+`PropertyBasedEffect` plugins. IndirectUI settings dialogs, file type plugins,
+GPU plugins and plugin-dependency isolation are not implemented.
+`pdn-describe` queries the same host without opening an image and prints the
+effect's discoverable properties as JSON (name, value kind, default value and
+enum choices). It validates the host response before printing it; it does not
+invent numeric bounds or build IndirectUI controls.
 
 ## Scripting
 
@@ -59,7 +126,7 @@ committed to the undo history. See `examples/poster.txt`.
 | Command | Description |
 | --- | --- |
 | `new <w> <h>` | Replace the document with a blank one |
-| `open <file.pzdoc>` / `save <file.pzdoc>` | Load / store a project |
+| `open <file.pzdoc\|ora\|pdn\|png\|ppm\|bmp\|tga>` / `save <file.pzdoc\|ora\|pdn>` | Load any supported file / store a project, OpenRaster or Paint.NET document |
 | `add-layer <name>`, `duplicate-layer <i>`, `remove-layer <i>`, `move-layer <from> <to>`, `select-layer <i>` | Layer stack editing |
 | `rename-layer <i> <name>`, `layer-opacity <i> <0-255>`, `layer-blend <i> <mode>`, `layer-visible <i> <true\|false>` | Layer properties |
 | `fill <color>` | Fill the active layer |
@@ -68,7 +135,9 @@ committed to the undo history. See `examples/poster.txt`.
 | `rect` / `ellipse <color> <l> <t> <r> <b> [filled]` | Shape outlines or fills |
 | `flood <x> <y> <color> [tolerance]` | Flood fill |
 | `gradient <c0> <c1> <x0> <y0> <x1> <y1>` | Premultiplied-alpha linear gradient |
-| `resize <w> <h> [nearest\|bilinear]`, `crop <l> <t> <r> <b>`, `flip-h`, `flip-v`, `rotate` | Canvas transforms |
+| `resize <w> <h> [nearest\|bilinear\|bicubic]`, `crop <l> <t> <r> <b>`, `flip-h`, `flip-v`, `rotate` | Canvas transforms |
+| `move-pixels <dx> <dy> [scale-x scale-y angle filter]`, `move-selection <dx> <dy> [scale-x scale-y angle filter]` | Transform selected pixels or only the selection mask; negative scales mirror |
+| `perspective x1 y1 x2 y2 x3 y3 x4 y4 [filter]` | Apply a four-corner perspective transform to the active selection or canvas |
 | `flatten` | Merge all layers |
 | `select-rect <l> <t> <r> <b> [ellipse] [mode]`, `select-lasso <x> <y> ... [mode]`, `select-wand <x> <y> [tolerance] [global]` | Build a selection mask (`replace`, `add`, `subtract`, `intersect`, `xor`) |
 | `select-invert`, `select-clear`, `select-grow <radius>`, `select-feather <radius>` | Modify the selection |
@@ -76,8 +145,10 @@ committed to the undo history. See `examples/poster.txt`.
 | `rasterize-text`, `merge-down`, `lock-layer <true\|false>` | Layer operations |
 | `effect <name> [amount=<n>] [radius=<n>] [seed=<n>]` | Apply one effect to the active layer |
 | `effect-pipeline <name> ... ; <name> ...` | Chain several effects in one transaction |
-| `clone-stamp <x> <y> ... <offset-x> <offset-y> <diameter>` | Clone-stamp strokes |
-| `undo`, `redo` | History navigation |
+| `clone-stamp <x> <y> ... <offset-x> <offset-y> <diameter> [image]` | Clone-stamp strokes; append `image` to sample the visible composite instead of only the active layer |
+| `dodge` / `burn` | Tonal brush commands that brighten or darken existing pixels; the browser's single 明暗 tool maps left and right mouse buttons to them, with strength and tonal-range controls |
+| `liquify <x> <y> ... <diameter> [strength] [mode]` | Warp painted pixels with `push`, `pinch`, `bloat`, `twirl` or `smooth` |
+| `undo`, `redo`, `history <position>` | History navigation; position 0 is the oldest retained state and the current state is the history length |
 
 Colors are `#rrggbb` or `#rrggbbaa`. Blend modes: `normal`, `multiply`,
 `additive`, `color_burn`, `color_dodge`, `reflect`, `glow`, `overlay`,
@@ -91,11 +162,23 @@ listed by `paint-z effects`.
 Paint.NET-flavoured dark UI (`index.html`, `style.css`, `app.js`) and a small
 static server. The UI exposes brush, pencil, eraser, colour picker, bucket,
 gradient, line, rectangle, ellipse, rectangular/elliptical/lasso/magic-wand
-selection, text, clone stamp, move-pixels and hand tools; layer visibility,
-name, blend mode, opacity and lock; ruler, pixel grid, zoom and pan; and
-dialogs for new/resize, text, effects (with live preview), export and
-shortcuts. It accepts drag-and-drop files and averages pen pressure over a
-stroke.
+selection, text, clone stamp (active layer or visible composite sampling),
+healing brush, and smudge. The left toolbox's **明暗** section has one tool,
+modelled on PixiEditor's Brightness brush: the left mouse button (or pen/touch)
+brightens existing pixels and the right mouse button darkens them as you drag;
+Alt+left (or the pen eraser end) also darkens, so touch and pen-only devices can
+reach both directions; O and U both select it. It retains HSL hue and saturation and preserves alpha,
+defaults to all tones (with optional shadow/midtone/highlight targeting), and
+uses adjustable strength, brush opacity and per-sample pen pressure. Hovering
+shows the current brush diameter. The adjacent `液化` brush can push, pinch,
+bloat, twirl or smooth pixels under the brush; move-pixels,
+move-selection, four-corner perspective and hand tools; layer visibility, name, blend mode, opacity,
+lock and grouping (nest/unnest into groups); ruler, pixel grid, zoom and pan;
+and dialogs for new/resize, text, effects (with a cancellable background
+preview, levels black/white/gamma fields and curves control points), a
+per-channel or luminance histogram of the composite, colour-profile
+assignment/conversion, export and shortcuts. It accepts drag-and-drop files
+(including `.ora`) and applies pen pressure per sample along a stroke.
 
 ## Architecture
 
@@ -105,18 +188,29 @@ See `docs/ARCHITECTURE.md`. In short:
   cheap snapshot and a write copies only the touched tile.
 - `src/document.zig` - layers (name, pixels, visibility, opacity, blend mode)
   and compositing, plus selection state and editable text layers.
-- `src/history.zig` - transactional editing: `begin` clones, `commit` pushes a
-  memento, dropping the edit rolls back; a new commit clears redo.
+- `src/history.zig` - transactional editing on a branching history tree:
+  `begin` clones, `commit` appends a child node (existing redo branches are
+  kept), dropping the edit rolls back; each node stores only its changed tiles.
 - `src/blend.zig` / `src/color.zig` - 20 separable blend modes and
   Paint.NET-style 8-bit alpha compositing.
-- `src/tools.zig` - brush strokes, shapes, flood fill, gradients, clone stamp.
+- `src/tools.zig` - brush strokes, shapes, flood fill, gradients, clone stamp,
+  dodge/burn tonal brushes and snapshot-based liquify warps.
 - `src/selection.zig` - rectangle/ellipse/polygon/wand masks, boolean
   combination, invert, grow and feather.
 - `src/text.zig` - editable text layers with a built-in bitmap font.
-- `src/effects.zig` - 18 adjustments and filters, single or chained.
-- `src/transform.zig` - resize (nearest/bilinear), crop, flip, rotate.
+- `src/effects.zig` - 19 adjustments and filters (including levels), single or
+  chained, plus an alpha-weighted RGB/luminance histogram.
+- `src/transform.zig` - resize (nearest/bilinear/bicubic), crop, flip, rotate, affine selection transforms and aspect-preserving thumbnails.
 - `src/codec.zig` - hand-written PNG encoder/decoder and BMP/TGA/PPM codecs.
-- `src/project.zig` - `PZDOC001`-`PZDOC003` project format with CRC32 integrity check.
+- `src/project.zig` - `PZDOC001`-`PZDOC005` project format with CRC32 integrity check.
+- `src/profile.zig` - ICC profile validation and sRGB/Display P3 conversion.
+- `src/pdn_format.zig` - Paint.NET `.pdn` import and export (NRBF metadata,
+  gzip/raw chunked BGRA surfaces, layers and blend modes).
+- `src/psd_format.zig` - layered Photoshop PSD v1 RGB 8-bit import with raw or
+  PackBits channels, layer offsets, visibility, opacity and mapped blend modes.
+- `src/openraster.zig` - OpenRaster `.ora` layer import/export on a strict ZIP
+  reader (`src/ora_zip.zig`) and a small XML parser (`src/ora_xml.zig`).
+- `src/formats.zig` - sniffs and dispatches project, PDN, OpenRaster and image files.
 - `src/frontend.zig` - the shared JSON command layer used by the CLI and Wasm.
 - `src/web.zig` - the Wasm C ABI consumed by the browser UI.
 
@@ -126,14 +220,69 @@ See `docs/ARCHITECTURE.md`. In short:
 visibility/opacity/blend byte, UTF-8 name and straight RGBA8 pixels, followed
 by a little-endian CRC32 of everything before it. `PZDOC002` adds the
 selection mask; `PZDOC003` adds layer lock flags and editable text records.
+`PZDOC004` adds stable layer ids, group parents, layer offsets, the document
+colour profile and an optional ICC profile blob. `PZDOC005` adds text font
+family, bold/italic flags and alignment. Older versions still decode; text
+without stored styles receives sans-serif, regular, left-aligned defaults.
 Files are capped at 256 MiB and documents at 256 layers / 64 million pixels.
+
+## OpenRaster
+
+`.ora` is the interchange format for layered documents (GIMP, Krita,
+MyPaint and others). Export writes the required `mimetype` entry first and
+uncompressed, a `stack.xml`, one PNG per layer under `data/`, plus
+`mergedimage.png` and `Thumbnails/thumbnail.png`. Layer names, visibility,
+opacity, signed layer offsets, nested layer groups (as nested `<stack>`
+elements with their own opacity, blend mode and offset) and the
+OpenRaster-compatible blend modes are preserved. Text layers
+are written as their rendered pixels, so they reopen as ordinary layers;
+selections and lock flags are not part of OpenRaster. A layer using a blend
+mode OpenRaster cannot express (`additive`, `reflect`, ...) makes the export
+fail with `UnsupportedOraBlendMode` instead of silently changing the image.
+
+Import accepts stored and deflated entries, with or without data descriptors,
+nested group stacks with signed offsets (pixel data outside the canvas is
+clipped), and restores group hierarchy, offsets, opacity and blend modes.
+Non-PNG layers and unknown composite modes are rejected with an error, and a
+failed import leaves the open document
+unchanged. Entry names must be relative UTF-8 paths, the declared sizes are
+capped, and every entry is CRC-checked before use.
+
+## Paint.NET PDN
+
+`.pdn` documents written by Paint.NET 3/4/5 are imported: the NRBF
+metadata stream is parsed for the layer list and each layer's gzip-compressed
+chunked BGRA surface, then mapped onto paint-z layers with their name,
+visibility, opacity and blend mode. Import is atomic; an unsupported blend
+mode or a truncated stream leaves the open document unchanged.
+
+Export writes a Paint.NET 4 document (`PDN3` header, versioned XML header, an
+NRBF stream with one layer record per layer and uncompressed 1 MiB BGRA
+chunks). Layer name, visibility, opacity and blend mode are preserved and
+layer offsets are baked into a full-document surface, so the file opens at the
+right position in Paint.NET. Layer groups (or any layer with a parent) and the
+blend modes Paint.NET 4 cannot express are rejected with
+`UnsupportedPdnGroups`/`UnsupportedPdnBlendMode` instead of being flattened
+silently; text layers are written as their current raster pixels.
+
+## Photoshop PSD
+
+PSD v1 layered RGB documents at 8 bits per channel can be opened and converted.
+Raw and PackBits channel data are supported; layer order, bounds/offsets, names,
+opacity, visibility and common normal/multiply/screen/overlay/darken/lighten/
+difference/hard-light/soft-light/color-burn/color-dodge modes are mapped into
+the editor. Unicode `luni` layer names take precedence over the legacy Pascal
+name. Import rejects PSB, non-RGB or non-8-bit documents, groups, layer
+masks, clipping layers, blending ranges and unsupported blend modes with an
+explicit error. The PSD exporter is not implemented yet.
 
 ## Tests
 
 `zig build test` runs the library suite (sparse tiles, blend reference values,
 layer compositing, transaction rollback and branching, tools, selections, text,
-effects, transforms, PNG/BMP/TGA/PPM round trips, project corruption handling,
-plus `checkAllAllocationFailures` for the history and project codecs), the CLI
+effects, transforms, PNG/BMP/TGA/PPM round trips, PSD/PDN parsing and corruption handling,
+OpenRaster round trips/corruption/offset clipping, plus
+`checkAllAllocationFailures` for the history, project and OpenRaster codecs), the CLI
 helpers and the JSON front-end command layer.
 
 The browser stack has two additional Node checks (they need Node and a
@@ -143,6 +292,12 @@ Playwright-compatible browser):
 zig build web
 node tests/wasm.mjs      # WebAssembly ABI and codecs, no browser needed
 node tests/browser.mjs   # full UI flow via Playwright
+node tests/pdn-host.mjs  # paint-z's own IPaintZEffect ABI in a .NET sidecar
+PAINTNET_DIR=<Paint.NET dir> PAINTZ_DOTNET=<.NET 11 SDK/dotnet> node tests/pdn-real.mjs
+                         # real Paint.NET classic Effect pixel compatibility
+node tests/benchmark.mjs # composite / project-encode timings (after zig build web)
+python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
+                         # independent Python ZIP/XML/PNG interoperability check
 ```
 
 `tests/browser.mjs` honours `PAINTZ_PLAYWRIGHT` (module path) and
@@ -153,9 +308,15 @@ node tests/browser.mjs   # full UI flow via Playwright
 - The native text renderer uses a built-in bitmap font limited to printable
   ASCII; the browser UI renders any browser font (including Chinese) and stores
   the rendered pixels alongside the editable text.
-- JPEG, WebP, GIF and AVIF are decoded/encoded by the browser, not the Zig core.
-- The browser editor and the CLI share the same core, but the UI is intentionally
-  a single document with no plugin system.
+- JPEG import and export are native in the Zig core: export is baseline 4:4:4,
+  quality 92, transparency composited over white; import decodes baseline
+  and progressive 8-bit Huffman streams, including restart intervals, CMYK and YCCK.
+  GIF import/export is native in the Zig core
+  (single-frame export with a 256-colour palette; animated GIFs import one layer per frame, named with its delay).
+- The CLI and browser editor read and write still lossless WebP (`.webp`),
+  including transparency. The browser uses its image decoder for lossy and
+  animated WebP, AVIF, SVG and import-as-layer. Animated WebP opens as a still.
+- The Paint.NET effect bridge is available through the Windows CLI.
 
 ## License
 

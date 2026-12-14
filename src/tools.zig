@@ -4,7 +4,7 @@ const Color = @import("color.zig").Color;
 const scale = @import("color.zig").scale;
 const blend = @import("blend.zig");
 
-pub const Point = struct { horizontal: f64, vertical: f64 };
+pub const Point = struct { horizontal: f64, vertical: f64, pressure: f64 = 1 };
 pub const Rect = struct {
     left: i32,
     top: i32,
@@ -32,6 +32,7 @@ pub const Brush = struct {
 };
 
 fn validatePoint(point: Point) !void {
+    if (!std.math.isFinite(point.pressure) or point.pressure < 0 or point.pressure > 1) return error.InvalidPressure;
     if (!std.math.isFinite(point.horizontal) or !std.math.isFinite(point.vertical) or @abs(point.horizontal) > 1_000_000 or @abs(point.vertical) > 1_000_000) return error.InvalidCoordinate;
 }
 
@@ -43,6 +44,19 @@ fn distanceSquared(point: Point, start: Point, end: Point) f64 {
     const horizontal = point.horizontal - start.horizontal - fraction * delta_horizontal;
     const vertical = point.vertical - start.vertical - fraction * delta_vertical;
     return horizontal * horizontal + vertical * vertical;
+}
+
+fn segmentCoverage(point: Point, start: Point, end: Point, brush: Brush) f64 {
+    const delta_x = end.horizontal - start.horizontal;
+    const delta_y = end.vertical - start.vertical;
+    const length = delta_x * delta_x + delta_y * delta_y;
+    const fraction = if (length == 0) 0 else std.math.clamp(((point.horizontal - start.horizontal) * delta_x + (point.vertical - start.vertical) * delta_y) / length, 0, 1);
+    const pressure = start.pressure * (1 - fraction) + end.pressure * fraction;
+    if (pressure == 0) return 0;
+    const radius = brush.diameter * pressure / 2;
+    const distance = distanceSquared(point, start, end);
+    if (brush.pixelated) return if (distance <= radius * radius) pressure else 0;
+    return pressure * std.math.clamp((radius + 0.5 - @sqrt(distance)) / @max(1, radius * (1 - brush.hardness)), 0, 1);
 }
 
 fn apply(surface: *Surface, horizontal: i32, vertical: i32, brush: Brush, coverage: u8) !void {
@@ -77,17 +91,65 @@ pub fn stroke(surface: *Surface, points: []const Point, brush: Brush) !void {
         bottom = @max(bottom, point.vertical);
     }
     const radius = brush.diameter / 2;
-    const feather = @max(1, radius * (1 - brush.hardness));
     const minimum_horizontal: usize = @intFromFloat(std.math.clamp(@floor(left - radius - 1), 0, @as(f64, @floatFromInt(surface.width))));
     const maximum_horizontal: usize = @intFromFloat(std.math.clamp(@ceil(right + radius + 1), 0, @as(f64, @floatFromInt(surface.width))));
     const minimum_vertical: usize = @intFromFloat(std.math.clamp(@floor(top - radius - 1), 0, @as(f64, @floatFromInt(surface.height))));
     const maximum_vertical: usize = @intFromFloat(std.math.clamp(@ceil(bottom + radius + 1), 0, @as(f64, @floatFromInt(surface.height))));
     for (minimum_vertical..maximum_vertical) |row| for (minimum_horizontal..maximum_horizontal) |column| {
         const sample: Point = .{ .horizontal = @as(f64, @floatFromInt(column)) + 0.5, .vertical = @as(f64, @floatFromInt(row)) + 0.5 };
-        var nearest = distanceSquared(sample, points[0], points[0]);
-        for (points[0 .. points.len - 1], points[1..]) |start, end| nearest = @min(nearest, distanceSquared(sample, start, end));
-        const coverage = if (brush.pixelated) @as(f64, if (nearest <= radius * radius) 1 else 0) else std.math.clamp((radius + 0.5 - @sqrt(nearest)) / feather, 0, 1);
+        var coverage = segmentCoverage(sample, points[0], points[0], brush);
+        for (points[0 .. points.len - 1], points[1..]) |start, end| coverage = @max(coverage, segmentCoverage(sample, start, end, brush));
         try apply(surface, @intCast(column), @intCast(row), brush, @intFromFloat(@round(255 * coverage)));
+    };
+}
+
+pub fn retouch(destination: *Surface, points: []const Point, offset_x: i32, offset_y: i32, brush: Brush, healing: bool) !void {
+    try brush.validate();
+    if (points.len == 0) return;
+    var snapshot = try destination.clone();
+    defer snapshot.deinit();
+    var coverage = try Surface.init(destination.allocator, destination.width, destination.height);
+    defer coverage.deinit();
+    var coverage_brush = brush;
+    coverage_brush.color = .white;
+    coverage_brush.erase = false;
+    try stroke(&coverage, points, coverage_brush);
+    const drag_x = points[points.len - 1].horizontal - points[0].horizontal;
+    const drag_y = points[points.len - 1].vertical - points[0].vertical;
+    if (@abs(@as(i64, offset_x)) > 1000000 or @abs(@as(i64, offset_y)) > 1000000) return error.InvalidCoordinate;
+    const reach: i32 = @intFromFloat(@min(32, @max(1, brush.diameter / 2)));
+    for (0..destination.height) |row| for (0..destination.width) |column| {
+        const horizontal: i32 = @intCast(column);
+        const vertical: i32 = @intCast(row);
+        const weight = coverage.get(horizontal, vertical).alpha;
+        if (weight == 0) continue;
+        const source_x = horizontal + if (healing) offset_x else -@as(i32, @intFromFloat(@round(drag_x)));
+        const source_y = vertical + if (healing) offset_y else -@as(i32, @intFromFloat(@round(drag_y)));
+        if (source_x < 0 or source_y < 0 or source_x >= destination.width or source_y >= destination.height) continue;
+        var value = snapshot.get(source_x, source_y);
+        if (healing) {
+            var source_sum: [3]i64 = @splat(0);
+            var target_sum: [3]i64 = @splat(0);
+            var count: i64 = 0;
+            var delta_y: i32 = -reach;
+            while (delta_y <= reach) : (delta_y += 1) {
+                var delta_x: i32 = -reach;
+                while (delta_x <= reach) : (delta_x += 1) {
+                    const source = snapshot.get(source_x + delta_x, source_y + delta_y);
+                    const target = snapshot.get(horizontal + delta_x, vertical + delta_y);
+                    if (source.alpha == 0 or target.alpha == 0) continue;
+                    inline for (.{ "red", "green", "blue" }, 0..) |field, index| {
+                        source_sum[index] += @field(source, field);
+                        target_sum[index] += @field(target, field);
+                    }
+                    count += 1;
+                }
+            }
+            if (count > 0) inline for (.{ "red", "green", "blue" }, 0..) |field, index| {
+                @field(value, field) = @intCast(std.math.clamp(@as(i64, @field(value, field)) + @divTrunc(target_sum[index] - source_sum[index], count), 0, 255));
+            };
+        }
+        try destination.set(horizontal, vertical, blend.composite(snapshot.get(horizontal, vertical), value, .normal, weight));
     };
 }
 
@@ -207,6 +269,197 @@ pub fn cloneStamp(destination: *Surface, source: Surface, points: []const Point,
     };
 }
 
+pub const DodgeBurn = enum { dodge, burn };
+pub const DodgeBurnRange = enum { all, highlights, midtones, shadows };
+
+/// Lighten (`dodge`) or darken (`burn`) the painted pixels while preserving
+/// their HSL hue and saturation, keeping alpha untouched. `strength` (0..1) is
+/// the fraction of remaining lightness toward white or black at full coverage.
+pub fn dodgeBurn(destination: *Surface, points: []const Point, mode: DodgeBurn, range: DodgeBurnRange, strength: f64, brush: Brush) !void {
+    try brush.validate();
+    if (!std.math.isFinite(strength) or strength < 0 or strength > 1) return error.InvalidStrength;
+    if (points.len == 0) return;
+    var coverage = try Surface.init(destination.allocator, destination.width, destination.height);
+    defer coverage.deinit();
+    var stencil = brush;
+    stencil.color = .white;
+    stencil.erase = false;
+    try stroke(&coverage, points, stencil);
+    for (0..destination.height) |row| for (0..destination.width) |column| {
+        const horizontal: i32 = @intCast(column);
+        const vertical: i32 = @intCast(row);
+        const weight = coverage.get(horizontal, vertical).alpha;
+        if (weight == 0) continue;
+        const original = destination.get(horizontal, vertical);
+        if (original.alpha == 0) continue;
+        // Paint.NET classifies shadows/midtones/highlights by HSL lightness
+        // (the midpoint of the max and min channels), not perceptual luminance.
+        const lightness = (@as(f64, @floatFromInt(@max(original.red, @max(original.green, original.blue)))) + @as(f64, @floatFromInt(@min(original.red, @min(original.green, original.blue))))) / 510;
+        const tonal_weight = switch (range) {
+            .all => 1,
+            .shadows => 1 - smoothstep(0.18, 0.55, lightness),
+            .midtones => smoothstep(0.12, 0.42, lightness) * (1 - smoothstep(0.58, 0.88, lightness)),
+            .highlights => smoothstep(0.45, 0.82, lightness),
+        };
+        const amount = strength * @as(f64, @floatFromInt(weight)) / 255 * tonal_weight;
+        if (amount == 0) continue;
+        const target = if (mode == .dodge) lightness + (1 - lightness) * amount else lightness * (1 - amount);
+        const envelope = 1 - @abs(2 * lightness - 1);
+        const chroma_scale = if (envelope == 0) 0 else (1 - @abs(2 * target - 1)) / envelope;
+        var shaded = original;
+        inline for (.{ "red", "green", "blue" }) |field| {
+            const channel = @as(f64, @floatFromInt(@field(original, field)));
+            const adjusted = 255 * target + (channel - 255 * lightness) * chroma_scale;
+            @field(shaded, field) = @intFromFloat(@round(std.math.clamp(adjusted, 0, 255)));
+        }
+        try destination.set(horizontal, vertical, shaded);
+    };
+}
+
+fn smoothstep(edge0: f64, edge1: f64, value: f64) f64 {
+    const normalized = std.math.clamp((value - edge0) / (edge1 - edge0), 0, 1);
+    return normalized * normalized * (3 - 2 * normalized);
+}
+
+pub const LiquifyMode = enum { push, pinch, bloat, twirl, smooth };
+
+fn bilinear(surface: Surface, horizontal: f64, vertical: f64) Color {
+    const column: i32 = @intFromFloat(@floor(horizontal));
+    const row: i32 = @intFromFloat(@floor(vertical));
+    const fraction_horizontal = horizontal - @floor(horizontal);
+    const fraction_vertical = vertical - @floor(vertical);
+    var alpha: f64 = 0;
+    var channels: [3]f64 = @splat(0);
+    for (0..2) |row_offset| for (0..2) |column_offset| {
+        const weight = (if (column_offset == 0) 1 - fraction_horizontal else fraction_horizontal) * (if (row_offset == 0) 1 - fraction_vertical else fraction_vertical);
+        if (weight == 0) continue;
+        const value = surface.get(column + @as(i32, @intCast(column_offset)), row + @as(i32, @intCast(row_offset)));
+        const weighted_alpha = @as(f64, @floatFromInt(value.alpha)) * weight;
+        alpha += weighted_alpha;
+        inline for (.{ "red", "green", "blue" }, 0..) |field, index| channels[index] += @as(f64, @floatFromInt(@field(value, field))) * weighted_alpha;
+    };
+    if (alpha < 0.5) return .transparent;
+    var result: Color = .{ .alpha = @intFromFloat(@round(std.math.clamp(alpha, 0, 255))) };
+    inline for (.{ "red", "green", "blue" }, 0..) |field, index| @field(result, field) = @intFromFloat(@round(std.math.clamp(channels[index] / alpha, 0, 255)));
+    return result;
+}
+
+/// Warp painted pixels around a brush path: `push` drags them with the stroke,
+/// `pinch` and `bloat` contract or expand toward the dab centre, `twirl`
+/// rotates them around it and `smooth` averages them toward their neighbours.
+/// Every dab reads the snapshot taken when the operation started, so the
+/// result does not depend on the order in which pixels are visited.
+pub fn liquify(destination: *Surface, points: []const Point, mode: LiquifyMode, strength: f64, brush: Brush) !void {
+    try brush.validate();
+    if (!std.math.isFinite(strength) or strength < 0 or strength > 1) return error.InvalidStrength;
+    if (points.len == 0) return;
+    if (points.len > 1_000_000) return error.TooManyPoints;
+    for (points) |point| try validatePoint(point);
+    var snapshot = try destination.clone();
+    defer snapshot.deinit();
+    const radius = brush.diameter / 2;
+    if (radius < 0.5) return;
+    const falloff = @max(0.5, radius * (1 - brush.hardness));
+    var index: usize = 0;
+    while (index < points.len) : (index += 1) {
+        const start = points[index];
+        const end = if (index + 1 < points.len) points[index + 1] else start;
+        const center_horizontal = (start.horizontal + end.horizontal) / 2;
+        const center_vertical = (start.vertical + end.vertical) / 2;
+        const pressure = (start.pressure + end.pressure) / 2;
+        const push_horizontal = end.horizontal - start.horizontal;
+        const push_vertical = end.vertical - start.vertical;
+        if (mode == .push and push_horizontal == 0 and push_vertical == 0) continue;
+        const dab_radius = radius * pressure;
+        if (dab_radius < 0.5) continue;
+        const left: i32 = @intFromFloat(@max(0, @floor(center_horizontal - dab_radius)));
+        const top: i32 = @intFromFloat(@max(0, @floor(center_vertical - dab_radius)));
+        const right: i32 = @intFromFloat(@min(@as(f64, @floatFromInt(destination.width)), @ceil(center_horizontal + dab_radius)));
+        const bottom: i32 = @intFromFloat(@min(@as(f64, @floatFromInt(destination.height)), @ceil(center_vertical + dab_radius)));
+        for (@as(usize, @intCast(top))..@as(usize, @intCast(bottom))) |row| for (@as(usize, @intCast(left))..@as(usize, @intCast(right))) |column| {
+            const horizontal: i32 = @intCast(column);
+            const vertical: i32 = @intCast(row);
+            if (brush.selection) |selection| if (!selection.contains(horizontal, vertical)) continue;
+            const selected = if (brush.mask) |mask| mask.coverage(horizontal, vertical) else 255;
+            if (selected == 0) continue;
+            const delta_horizontal = @as(f64, @floatFromInt(column)) + 0.5 - center_horizontal;
+            const delta_vertical = @as(f64, @floatFromInt(row)) + 0.5 - center_vertical;
+            const distance = @sqrt(delta_horizontal * delta_horizontal + delta_vertical * delta_vertical);
+            if (distance >= dab_radius) continue;
+            const weight = std.math.clamp((dab_radius + 0.5 - distance) / falloff, 0, 1) * strength * @as(f64, @floatFromInt(selected)) / 255;
+            if (weight <= 0) continue;
+            var source_horizontal = @as(f64, @floatFromInt(column)) + 0.5;
+            var source_vertical = @as(f64, @floatFromInt(row)) + 0.5;
+            switch (mode) {
+                .push => {
+                    source_horizontal -= push_horizontal * weight;
+                    source_vertical -= push_vertical * weight;
+                },
+                .pinch, .bloat => {
+                    const factor = if (mode == .pinch) 1 + weight else 1 / (1 + weight);
+                    source_horizontal = center_horizontal + delta_horizontal * factor;
+                    source_vertical = center_vertical + delta_vertical * factor;
+                },
+                .twirl => {
+                    const angle = weight * std.math.pi / 2;
+                    const cosine = @cos(angle);
+                    const sine = @sin(angle);
+                    source_horizontal = center_horizontal + delta_horizontal * cosine - delta_vertical * sine;
+                    source_vertical = center_vertical + delta_horizontal * sine + delta_vertical * cosine;
+                },
+                .smooth => {
+                    var sum: [4]f64 = @splat(0);
+                    var count: f64 = 0;
+                    for (0..3) |offset_y| for (0..3) |offset_x| {
+                        const value = snapshot.get(horizontal + @as(i32, @intCast(offset_x)) - 1, vertical + @as(i32, @intCast(offset_y)) - 1);
+                        if (value.alpha == 0) continue;
+                        const alpha: f64 = @floatFromInt(value.alpha);
+                        sum[0] += @as(f64, @floatFromInt(value.red)) * alpha;
+                        sum[1] += @as(f64, @floatFromInt(value.green)) * alpha;
+                        sum[2] += @as(f64, @floatFromInt(value.blue)) * alpha;
+                        sum[3] += alpha;
+                        count += 1;
+                    };
+                    if (count == 0) continue;
+                    var averaged: Color = .{ .alpha = @intFromFloat(@round(sum[3] / count)) };
+                    inline for (.{ "red", "green", "blue" }, 0..) |field, channel| @field(averaged, field) = @intFromFloat(@round(sum[channel] / sum[3]));
+                    const original = snapshot.get(horizontal, vertical);
+                    try destination.set(horizontal, vertical, mix(original, averaged, weight));
+                    continue;
+                },
+            }
+            const warped = bilinear(snapshot, source_horizontal - 0.5, source_vertical - 0.5);
+            try destination.set(horizontal, vertical, if (mode == .push) mix(snapshot.get(horizontal, vertical), warped, weight) else warped);
+        };
+    }
+}
+
+fn mix(first: Color, second: Color, amount: f64) Color {
+    var result: Color = .{};
+    inline for (.{ "red", "green", "blue", "alpha" }) |field| {
+        const value = @as(f64, @floatFromInt(@field(first, field))) * (1 - amount) + @as(f64, @floatFromInt(@field(second, field))) * amount;
+        @field(result, field) = @intFromFloat(@round(std.math.clamp(value, 0, 255)));
+    }
+    return result;
+}
+
+test "liquify pushes, pinches and twirls inside the dab while leaving the rest intact" {
+    var surface = try Surface.init(std.testing.allocator, 16, 16);
+    defer surface.deinit();
+    try surface.set(7, 8, .white);
+    try surface.set(8, 8, .white);
+    try surface.set(9, 8, .white);
+    const dab = [_]Point{ .{ .horizontal = 8, .vertical = 8 }, .{ .horizontal = 10, .vertical = 8 } };
+    try liquify(&surface, &dab, .push, 1, .{ .diameter = 9, .hardness = 1 });
+    try std.testing.expectEqual(0, surface.get(7, 8).alpha);
+    try std.testing.expectEqual(255, surface.get(9, 8).alpha);
+    try std.testing.expectEqual(0, surface.get(0, 0).alpha);
+    try liquify(&surface, &dab, .pinch, 1, .{ .diameter = 9, .hardness = 1 });
+    try liquify(&surface, &dab, .twirl, 1, .{ .diameter = 9, .hardness = 1 });
+    try liquify(&surface, &dab, .smooth, 1, .{ .diameter = 9, .hardness = 1 });
+    try std.testing.expectError(error.InvalidStrength, liquify(&surface, &dab, .push, 2, .{ .diameter = 9 }));
+}
+
 test "continuous brush coverage does not accumulate at overlapping path segments" {
     var surface = try Surface.init(std.testing.allocator, 20, 20);
     defer surface.deinit();
@@ -235,4 +488,143 @@ test "ellipse outline and premultiplied gradient" {
     try std.testing.expectEqual(0, surface.get(5, 5).alpha);
     try gradient(&surface, .{ .horizontal = 0, .vertical = 0 }, .{ .horizontal = 10, .vertical = 0 }, .transparent, Color.rgba(255, 0, 0, 255), null);
     try std.testing.expectEqual(255, surface.get(5, 5).red);
+}
+
+test "stroke uses per-sample pressure and retouch tools alter only painted pixels" {
+    var surface = try Surface.init(std.testing.allocator, 24, 12);
+    defer surface.deinit();
+    try fill(&surface, .{ .color = Color.rgba(100, 100, 100, 255) });
+    const untouched = surface.get(0, 0);
+    const points = [_]Point{ .{ .horizontal = 2.5, .vertical = 6.5, .pressure = 1 }, .{ .horizontal = 20.5, .vertical = 6.5, .pressure = 0.1 } };
+    try stroke(&surface, &points, .{ .diameter = 8, .hardness = 1, .color = .black });
+    try std.testing.expect(surface.get(3, 6).red < surface.get(19, 6).red);
+    try surface.set(8, 6, .{ .red = 255, .alpha = 255 });
+    const before = surface.get(12, 6);
+    const dab = [_]Point{.{ .horizontal = 12.5, .vertical = 6.5, .pressure = 1 }};
+    try retouch(&surface, &dab, -4, 0, .{ .diameter = 3, .hardness = 1 }, true);
+    try std.testing.expect(!surface.get(12, 6).eql(before));
+    try std.testing.expect(surface.get(0, 0).eql(untouched));
+}
+test "dodge and burn change lightness only under the brush" {
+    var surface = try Surface.init(std.testing.allocator, 16, 8);
+    defer surface.deinit();
+    const base = Color.rgba(80, 120, 40, 200);
+    try surface.set(8, 4, base);
+    const untouched = surface.get(0, 0);
+    const dab = [_]Point{.{ .horizontal = 8.5, .vertical = 4.5, .pressure = 1 }};
+    try dodgeBurn(&surface, &dab, .dodge, .midtones, 1, .{ .diameter = 3, .hardness = 1 });
+    const lightened = surface.get(8, 4);
+    try std.testing.expect(lightened.red > base.red and lightened.green > base.green and lightened.blue > base.blue);
+    try std.testing.expectEqual(base.alpha, lightened.alpha);
+    try dodgeBurn(&surface, &dab, .burn, .highlights, 1, .{ .diameter = 3, .hardness = 1 });
+    try dodgeBurn(&surface, &dab, .burn, .highlights, 1, .{ .diameter = 3, .hardness = 1 });
+    const darkened = surface.get(8, 4);
+    try std.testing.expect(darkened.red < lightened.red and darkened.green < lightened.green and darkened.blue < lightened.blue);
+    try std.testing.expectEqual(base.alpha, darkened.alpha);
+    try std.testing.expect(surface.get(0, 0).eql(untouched));
+    try std.testing.expectError(error.InvalidStrength, dodgeBurn(&surface, &dab, .dodge, .midtones, 2, .{ .diameter = 3 }));
+}
+
+test "dodge and burn tonal ranges protect pixels outside their band" {
+    var surface = try Surface.init(std.testing.allocator, 9, 3);
+    defer surface.deinit();
+    try surface.set(2, 1, Color.rgba(30, 30, 30, 255));
+    try surface.set(4, 1, Color.rgba(100, 100, 100, 255));
+    try surface.set(6, 1, Color.rgba(230, 230, 230, 255));
+    const points = [_]Point{.{ .horizontal = 4.5, .vertical = 1.5 }};
+    try dodgeBurn(&surface, &points, .dodge, .highlights, 1, .{ .diameter = 9, .hardness = 1 });
+    try std.testing.expectEqual(30, surface.get(2, 1).red);
+    try std.testing.expectEqual(100, surface.get(4, 1).red);
+    try std.testing.expect(surface.get(6, 1).red > 230);
+}
+
+test "dodge and burn respond to brush opacity and per-sample pressure" {
+    var full = try Surface.init(std.testing.allocator, 5, 1);
+    defer full.deinit();
+    var low_pressure = try Surface.init(std.testing.allocator, 5, 1);
+    defer low_pressure.deinit();
+    var low_opacity = try Surface.init(std.testing.allocator, 5, 1);
+    defer low_opacity.deinit();
+    const base = Color.rgba(80, 120, 40, 255);
+    try full.set(2, 0, base);
+    try low_pressure.set(2, 0, base);
+    try low_opacity.set(2, 0, base);
+    const full_pressure = [_]Point{.{ .horizontal = 2.5, .vertical = 0.5, .pressure = 1 }};
+    const quarter_pressure = [_]Point{.{ .horizontal = 2.5, .vertical = 0.5, .pressure = 0.25 }};
+    try dodgeBurn(&full, &full_pressure, .dodge, .midtones, 1, .{ .diameter = 3, .hardness = 1 });
+    try dodgeBurn(&low_pressure, &quarter_pressure, .dodge, .midtones, 1, .{ .diameter = 3, .hardness = 1 });
+    try dodgeBurn(&low_opacity, &full_pressure, .dodge, .midtones, 1, .{ .diameter = 3, .hardness = 1, .opacity = 64 });
+    try std.testing.expect(full.get(2, 0).red > low_pressure.get(2, 0).red);
+    try std.testing.expect(full.get(2, 0).green > low_opacity.get(2, 0).green);
+    try std.testing.expectEqual(base.alpha, low_pressure.get(2, 0).alpha);
+    try std.testing.expectEqual(base.alpha, low_opacity.get(2, 0).alpha);
+}
+
+test "dodge preserves HSL hue and saturation across the lightness midpoint" {
+    var surface = try Surface.init(std.testing.allocator, 3, 1);
+    defer surface.deinit();
+    const base = Color.rgba(80, 40, 20, 192);
+    try surface.set(1, 0, base);
+    const point = [_]Point{.{ .horizontal = 1.5, .vertical = 0.5 }};
+    try dodgeBurn(&surface, &point, .dodge, .all, 0.5, .{ .diameter = 3, .hardness = 1 });
+    const lightened = surface.get(1, 0);
+    try std.testing.expect(lightened.eql(Color.rgba(214, 132, 91, 192)));
+}
+
+test "dodge tonal ranges follow HSL lightness, not luminance" {
+    var shadows = try Surface.init(std.testing.allocator, 3, 1);
+    defer shadows.deinit();
+    var midtones = try Surface.init(std.testing.allocator, 3, 1);
+    defer midtones.deinit();
+    // Pure blue has low luminance but HSL lightness 0.5, so it belongs to midtones.
+    try shadows.set(1, 0, Color.rgba(0, 0, 255, 255));
+    try midtones.set(1, 0, Color.rgba(0, 0, 255, 255));
+    const point = [_]Point{.{ .horizontal = 1.5, .vertical = 0.5 }};
+    try dodgeBurn(&shadows, &point, .burn, .shadows, 1, .{ .diameter = 3, .hardness = 1 });
+    try dodgeBurn(&midtones, &point, .burn, .midtones, 1, .{ .diameter = 3, .hardness = 1 });
+    try std.testing.expect(midtones.get(1, 0).blue < shadows.get(1, 0).blue);
+}
+
+test "dodge can add highlights to saturated colors and black" {
+    var surface = try Surface.init(std.testing.allocator, 5, 1);
+    defer surface.deinit();
+    try surface.set(0, 0, Color.rgba(255, 0, 0, 192));
+    try surface.set(1, 0, Color.black);
+    try surface.set(2, 0, Color.rgba(0, 0, 255, 128));
+    try surface.set(3, 0, Color.white);
+    const point = [_]Point{.{ .horizontal = 2.5, .vertical = 0.5 }};
+    try dodgeBurn(&surface, &point, .dodge, .all, 0.25, .{ .diameter = 12 });
+    try std.testing.expect(surface.get(0, 0).eql(Color.rgba(255, 64, 64, 192)));
+    try std.testing.expect(surface.get(1, 0).eql(Color.rgba(64, 64, 64, 255)));
+    try std.testing.expect(surface.get(2, 0).eql(Color.rgba(64, 64, 255, 128)));
+    try std.testing.expect(surface.get(3, 0).eql(Color.white));
+    try std.testing.expect(surface.get(4, 0).eql(Color.transparent));
+    try dodgeBurn(&surface, &point, .burn, .all, 1, .{ .diameter = 12 });
+    try std.testing.expect(surface.get(0, 0).eql(Color.rgba(0, 0, 0, 192)));
+    try std.testing.expect(surface.get(3, 0).eql(Color.black));
+}
+
+test "tonal strokes respect feathered selections and do not stack within one gesture" {
+    var surface = try Surface.init(std.testing.allocator, 3, 1);
+    defer surface.deinit();
+    var selection = try @import("selection.zig").Selection.init(std.testing.allocator, 3, 1);
+    defer selection.deinit();
+    try surface.fill(Color.rgba(80, 80, 80, 192));
+    try selection.mask.set(0, 0, .white);
+    try selection.mask.set(1, 0, .{ .alpha = 128 });
+    const points = [_]Point{ .{ .horizontal = 0.5, .vertical = 0.5 }, .{ .horizontal = 2.5, .vertical = 0.5 }, .{ .horizontal = 0.5, .vertical = 0.5 } };
+    const brush: Brush = .{ .diameter = 9, .mask = &selection };
+    var single = try surface.clone();
+    defer single.deinit();
+    try dodgeBurn(&single, points[0..1], .dodge, .all, 0.5, brush);
+    try dodgeBurn(&surface, &points, .dodge, .all, 0.5, brush);
+    for (0..3) |column| try std.testing.expect(surface.get(@intCast(column), 0).eql(single.get(@intCast(column), 0)));
+    try std.testing.expect(surface.get(0, 0).red > surface.get(1, 0).red);
+    try std.testing.expect(surface.get(1, 0).red > surface.get(2, 0).red);
+    try std.testing.expect(surface.get(2, 0).eql(Color.rgba(80, 80, 80, 192)));
+    const first = surface.get(0, 0);
+    try dodgeBurn(&surface, &points, .dodge, .all, 0, brush);
+    try std.testing.expect(surface.get(0, 0).eql(first));
+    try dodgeBurn(&surface, &points, .dodge, .all, 0.5, brush);
+    try std.testing.expect(surface.get(0, 0).red > first.red);
 }

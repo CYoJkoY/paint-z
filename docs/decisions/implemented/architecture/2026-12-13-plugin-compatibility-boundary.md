@@ -1,0 +1,56 @@
+# Agent Note: 插件兼容边界与 Paint.NET 宿主路线
+
+Status: implemented
+
+宿主边界已实现：自定义 `IPaintZEffect` 协议、加载真实 Paint.NET 经典 Effect 的 .NET 11 宿主，以及 Zig CLI 的独立进程调用。经典 Effect 像素兼容由真实 `Flip.dll` 测试证明；完整 Paint.NET 插件兼容仍未实现。
+
+## Problem
+
+paint.rs 的固定版本文档说明，它以嵌入式 CoreCLR 和自有 Paint.NET API 替代层运行原始 DLL，覆盖经典 Effect、部分 WinForms 设置窗、FileType 与 GPU API，并同时列出尚未覆盖的 API、平台和系统依赖限制。paint.c 选择独立的 C 插件接口，并明确不加载 Paint.NET .NET 插件；paintdotjs 提供独立版本化 JavaScript API，也明确原生 DLL 不兼容。因此，通用插件接口、DLL 反射加载、单个效果跑通均不能证明 Paint.NET 兼容。
+
+当前 Zig/Wasm 核心是平台无关的，浏览器不能直接加载任意 .NET 程序集。真实 PDN 验证需要 Paint.NET 5.x（面向 .NET 11）安装与 .NET 11 SDK，本机默认只有 .NET 8 SDK，因此测试在缺少环境变量时跳过。`pdn-host/PaintZ.RealPdnHost` 从 Paint.NET 目录解析 `PaintDotNet.*` 程序集，构造 `Surface`、`RenderArgs`、`EffectEnvironmentParameters` 与 `EffectSelectionInfo`，调用经典效果的六参数 `Render`，再把 BGRA 转回 RGBA。宿主还为效果注入 `IEnumLocalizerFactory` 服务（由 Paint.NET 自身的 `EnumLocalizerFactory` 实现），否则属性型插件的 `OnCreatePropertyCollection` 会因缺少服务而失败。`tests/pdn-real.mjs` 用 Paint.NET 5.2.1 自带的 `Flip.dll` 对 3×2 非对称图像做水平翻转并逐字节断言，同时断言畸形输入非零退出且无部分输出；随后用属性型 `GaussianBlurPlus.dll` 在红/蓝各半的 4×4 图像上设置 `Amount1` 半径，断言红蓝在行内混合且红色向远离红色半边衰减。运行时设置 `DOTNET_ReadyToRun=0`，因为 Paint.NET 的 ReadyToRun 程序集并非与所有 JIT 兼容。该证据覆盖经典 Effect 与属性型经典 Effect 的像素路径，不覆盖属性 UI、FileType 或 GPU 插件。
+
+## Decision
+
+1. PDN 兼容层作为隔离的宿主边界实现，不把 `PaintDotNet.*` 替代类型混入 Zig 核心。宿主通过明确版本的二进制协议传输图像区域、效果属性、取消信号与元数据；Zig 保留文档、选择、历史和事务的所有权。
+2. 插件执行结果必须先写入隔离缓冲区，成功且尺寸、格式、范围校验通过后才提交至历史；异常、取消和非法输出保持文档不变。
+3. 兼容验收按真实 DLL 清单分层覆盖经典 Effect、属性/IndirectUI、EffectConfigDialog、FileType、GPU API、插件依赖、取消/区域渲染及 Windows 外平台。每个条目记录插件版本、API 能力和像素差异，不以“加载成功”代替行为兼容。
+4. 宿主权限按网络、文件、子进程、原生库分别隔离；无法形成硬隔离的平台不把权限提示宣传为安全沙箱。Web 侧只允许受限插件格式，不因 .NET 桌面宿主而开放浏览器任意代码执行。
+5. `pdn-host/` 同时包含 .NET 8 自定义效果协议与反相样本，以及 .NET 11 的真实 Paint.NET 经典 Effect 宿主。Zig CLI 的 `pdn-effect` 命令以隔离事务渲染活动图层，并支持外部宿主超时与失败回滚；自定义宿主与真实宿主的像素验证分别由 `tests/pdn-host.mjs`、`tests/pdn-real.mjs` 覆盖。`IPaintZEffect` 仍是 paint-z 自定义接口。PDN/PSD 文件格式解析是另一个互操作任务，不能由插件宿主替代。
+6. 协议版本 2 把选择边界框作为 ROI 传入宿主：宿主用该矩形构造 `EffectSelectionInfo`、`PdnRegion` 与六参数 `Render` 的 ROI 列表，因此插件可以查询真实选择边界。坐标仍是整层画布坐标，宿主仍渲染整层；CLI 在宿主成功返回后，将输出按 paint-z 的选择蒙版覆盖率合成回原图层，因此硬选择与羽化选择都限制最终改动。空选区不启动宿主并原样返回。失败仍不污染文档与历史。
+7. 已达成：隔离宿主可加载真实 Paint.NET 经典 Effect DLL 并通过像素兼容测试（`tests/pdn-real.mjs`，Paint.NET 5.2.1 `Flip.dll`，3×2 RGBA 逐字节断言，含越界 ROI 拒绝）；Zig CLI 能管理宿主进程，覆盖活动图层像素往返、硬超时、异常回滚与进程退出；兼容层不在 Zig 核心中引入 `PaintDotNet.*` 类型。`src/pdn.zig` 的进程夹具测试断言协议版本、ROI 字段、不透明与半透明选择的结果裁切，以及空选区不调用宿主。
+8. 协议版本 3 携带效果属性：请求的 `properties` 是以 Paint.NET 属性名为键的有限浮点数映射。宿主对 `PropertyBasedEffect` 调用其公开 `CreatePropertyCollection`，用 `PropertyCollection.TryGetProperty` 按名查找，以最具体的可写 `Property.Value` 赋值（按声明的值类型转换为布尔、整数、浮点或枚举），再构造 `PropertyBasedEffectConfigToken` 并先调用 `SetRenderInfo(token, destination, source)`，最后把同一 token 传给六参数 `Render`。未知属性名或非有限值在渲染前失败，不返回部分结果。属性型插件需要的运行时服务由宿主注入；在 `.NET 11` 下 `GaussianBlurPlus.dll` 已通过真实像素测试，属性值经自定义宿主协议另有端到端测试。
+9. 真实宿主增加协议级 `action: "describe"`：实例化效果并创建属性集合，通过 `PropertyNames` 与 `TryGetProperty` 返回属性名、`Value` 的类型类别、默认值及枚举成员。它只提供基础反射信息，不从属性类猜测数值范围，不声称可构造 IndirectUI。测试在真实 Paint.NET 安装存在时验证 `Flip.dll` 返回空属性列表，并验证 `GaussianBlurPlus.dll` 暴露数值属性。Zig 客户端以 `pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>` 复用 `render` 的进程截止时间、退出码与响应大小限制，并在打印前校验协议版本、回显类型名与属性类别；自定义 .NET 8 宿主通过 `IPaintZEffectWithProperties` 为样本插件提供同样的发现路径。属性编辑 UI 与设置持久化仍未实现。
+
+## Alternatives considered
+
+- 直接把 `PaintDotNet.*` 替代类型嵌入 Zig 核心：会让 CLR 生命周期和兼容代码污染平台无关核心，浏览器与 Wasm 也无法承载任意 .NET 程序集，因此保留为隔离宿主。
+- 只提供自有的 `IPaintZEffect` 接口：实现简单，但无法证明任何真实 Paint.NET 插件兼容，只能作为协议与像素校验的第一片切片。
+- 以“能加载 DLL”作为兼容标准：加载成功不等于行为兼容，必须按真实 DLL 清单分层验收像素、属性 UI、FileType 与 GPU API。
+
+## Consequences
+
+分离宿主隔离 CLR 生命周期和兼容代码；Zig CLI 当前可以调用经典 Effect 并在失败时丢弃事务。代价是跨进程复制完整图像、需要管理独立运行时，并且不能覆盖依赖 Windows 专属设施的插件。describe 元数据为后续设置 UI 提供输入，但当前不构造控件、不暴露未验证范围，也不持久化设置。JSON/base64 协议有内存复制开销，也没有进程权限收缩或区域更新机制；该进程边界不是安全沙箱。当前 CLI 把选择边界框作为 ROI 交给宿主，并在宿主返回后按文档选择（含羽化覆盖率）合成插件输出；宿主仍渲染整层画布。协议版本 3 可按属性名为经典 `PropertyBasedEffect` 赋有限浮点值并运行 `SetRenderInfo`；枚举值设置、属性编辑器、IndirectUI 和 `EffectConfigDialog` 仍未实现。将 CLR 直接嵌入 Wasm 不可行，因此浏览器要么使用不同的受限 ABI，要么明确标记不支持原生 PDN DLL。
+
+## Risks
+
+- 跨进程复制完整图像有性能与内存代价；Zig 客户端对整次调用设有全程截止时间并在超时时终止子进程，但协议没有进程权限收缩或区域更新机制，不构成安全沙箱。
+- 依赖 Windows 专属设施的插件无法在非 Windows 平台或浏览器中运行；Web 侧只能支持受限插件格式。
+- 若没有可复现的真实 PDN DLL 样本与版本化运行时，兼容性声明容易停留在手工实验，无法由 CI 证明。
+
+## 未完成事项
+
+- 基于 describe 元数据实现类型安全的数值/布尔/枚举设置界面，并持久化用户设置；对照 Paint.NET IndirectUI 展示规则而非仅依赖 `Value` 类型。
+- 属性编辑器、IndirectUI 与持久化 UI，以及记录每个插件版本、API 能力与像素差异的版本化兼容矩阵。
+- 目前 ROI 只表达选择边界框，不携带选区逐像素覆盖率；属性 UI（IndirectUI）仍未实现，属性只能通过请求映射设置。
+- 实现设置属性枚举与持久化，再评估 WinForms 窗口和 FileType/GPU API 的可行范围。
+- 加入更多公开插件样本与版本化兼容矩阵；目前自动化证据覆盖 Paint.NET 5.2.1 中的经典 `Flip.dll` 与属性型 `GaussianBlurPlus.dll`。
+- 记录 .NET 11 SDK 与 Paint.NET 5.x 的测试环境要求，并让 CI 在具备这些依赖时有条件运行 `tests/pdn-real.mjs`。
+
+本轮通过 `node tests/pdn-host.mjs`（自定义 ABI：构建独立进程宿主及样本插件，检查反相像素值、`Amount` 属性的部分强度结果、越界属性值拒绝、RGBA 长度校验和失败时无部分输出）。真实插件测试命令为 `PAINTNET_DIR=<Paint.NET 目录> PAINTZ_DOTNET=<.NET 11 SDK dotnet> node tests/pdn-real.mjs`：覆盖 `Flip.dll` 水平翻转逐字节断言、无属性效果描述为空、越界 ROI 与未知属性拒绝、失败原子性，以及属性型 `GaussianBlurPlus.dll` 的属性发现与半径属性像素结果。本机没有 Paint.NET 5.x 或 .NET 11，本轮该测试输出 SKIP；上文保留的是已有像素测试证据，新增 describe 元数据路径尚未在真实程序集上运行，不宣称实测通过。
+
+## 依据
+
+- [paint.rs 插件文档（固定提交）](https://github.com/daijro/paint.rs/blob/0aecc981a6ae0cd183caf3d7f9afc467f2abd8ec/PLUGINS.md)
+- [paint.c README（固定提交）](https://github.com/vancevoj/paint.c/blob/d35776d9da210e5e55baf9b9a9c7800d99f10acc/README.md)
+- [paintdotjs README（固定提交）](https://github.com/LabyStudio/paintdotjs/blob/5193554bacf8233446664b335a4c4d32c47efd17/README.md)

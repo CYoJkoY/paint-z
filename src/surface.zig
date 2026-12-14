@@ -6,6 +6,18 @@ pub const tile_side = 32;
 pub const max_pixels = 64 * 1024 * 1024;
 const Tile = struct { references: usize = 1, pixels: [tile_side * tile_side]Color = @splat(.transparent) };
 
+pub const Patch = struct {
+    index: usize,
+    tile: ?*Tile,
+
+    pub fn deinit(self: Patch, allocator: Allocator) void {
+        if (self.tile) |tile| {
+            tile.references -= 1;
+            if (tile.references == 0) allocator.destroy(tile);
+        }
+    }
+};
+
 pub const Surface = struct {
     allocator: Allocator,
     width: u32,
@@ -41,6 +53,35 @@ pub const Surface = struct {
         var result = self;
         result.tiles = tiles;
         return result;
+    }
+
+    pub fn changes(self: Surface, previous: ?Surface) ![]Patch {
+        var patches: std.ArrayList(Patch) = .empty;
+        errdefer {
+            for (patches.items) |patch| patch.deinit(self.allocator);
+            patches.deinit(self.allocator);
+        }
+        for (self.tiles, 0..) |tile, index| {
+            const before = if (previous) |old| if (old.width == self.width and old.height == self.height) old.tiles[index] else null else null;
+            if (tile == before) continue;
+            if (tile != null and before != null and std.mem.eql(u8, std.mem.asBytes(&tile.?.pixels), std.mem.asBytes(&before.?.pixels))) continue;
+            try patches.append(self.allocator, .{ .index = index, .tile = tile });
+            if (tile) |present| present.references += 1;
+        }
+        return patches.toOwnedSlice(self.allocator);
+    }
+
+    pub fn applyPatches(self: *Surface, patches: []const Patch) void {
+        for (patches) |patch| {
+            if (self.tiles[patch.index]) |tile| self.release(tile);
+            self.tiles[patch.index] = patch.tile;
+            if (patch.tile) |tile| tile.references += 1;
+        }
+    }
+
+    pub fn clearTiles(self: *Surface) void {
+        for (self.tiles) |tile| if (tile) |present| self.release(present);
+        @memset(self.tiles, null);
     }
 
     pub fn get(self: Surface, horizontal: i32, vertical: i32) Color {

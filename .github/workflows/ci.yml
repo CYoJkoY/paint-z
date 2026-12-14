@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ZIG_VERSION: 0.17.1
+  NODE_VERSION: 24
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install Playwright
+        run: |
+          npm init -y
+          npm install --no-audit --no-fund playwright@1
+          npx playwright install chromium
+      - name: Format check
+        run: zig fmt --check build.zig build.zig.zon src
+      - name: Build
+        run: zig build
+      - name: Unit tests
+        run: zig build test
+      - name: Build the browser editor
+        run: zig build web
+      - name: Wasm tests
+        run: node tests/wasm.mjs
+      - name: Browser tests
+        env:
+          PAINTZ_PLAYWRIGHT: ${{ github.workspace }}/node_modules/playwright
+        run: node tests/browser.mjs

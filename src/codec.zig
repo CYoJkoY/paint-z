@@ -1,6 +1,9 @@
 const std = @import("std");
 const Surface = @import("surface.zig").Surface;
 const Color = @import("color.zig").Color;
+const jpeg = @import("jpeg.zig");
+const gif = @import("gif.zig");
+const webp = @import("webp.zig");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const signature = "\x89PNG\r\n\x1a\n";
@@ -16,14 +19,61 @@ fn chunk(writer: *Writer, kind: *const [4]u8, bytes: []const u8) !void {
 }
 
 pub fn encodePng(allocator: Allocator, source: Surface) ![]u8 {
+    const row_bytes = @as(usize, source.width) * 4;
+    const previous_row = try allocator.alloc(u8, row_bytes);
+    defer allocator.free(previous_row);
+    @memset(previous_row, 0);
+    const current_row = try allocator.alloc(u8, row_bytes);
+    defer allocator.free(current_row);
+    const best_row = try allocator.alloc(u8, row_bytes);
+    defer allocator.free(best_row);
     var raw: Writer.Allocating = .init(allocator);
     defer raw.deinit();
     for (0..source.height) |row| {
-        try raw.writer.writeByte(0);
         for (0..source.width) |column| {
             const value = source.get(@intCast(column), @intCast(row));
-            try raw.writer.writeAll(&.{ value.red, value.green, value.blue, value.alpha });
+            current_row[column * 4 ..][0..4].* = .{ value.red, value.green, value.blue, value.alpha };
         }
+        var best_filter: u8 = 0;
+        var best_score: u64 = std.math.maxInt(u64);
+        for ([_]u8{ 0, 1, 2, 3, 4 }) |filter| {
+            var score: u64 = 0;
+            for (0..row_bytes) |index| {
+                const left: u8 = if (index >= 4) current_row[index - 4] else 0;
+                const above: u8 = previous_row[index];
+                const corner: u8 = if (index >= 4) previous_row[index - 4] else 0;
+                const predicted: u8 = switch (filter) {
+                    0 => 0,
+                    1 => left,
+                    2 => above,
+                    3 => @intCast((@as(u16, left) + above) / 2),
+                    else => paeth(left, above, corner),
+                };
+                const residual: u8 = current_row[index] -% predicted;
+                const signed: i16 = if (residual > 127) @as(i16, residual) - 256 else residual;
+                score += @intCast(@abs(signed));
+            }
+            if (score < best_score) {
+                best_filter = filter;
+                best_score = score;
+                for (0..row_bytes) |index| {
+                    const left: u8 = if (index >= 4) current_row[index - 4] else 0;
+                    const above: u8 = previous_row[index];
+                    const corner: u8 = if (index >= 4) previous_row[index - 4] else 0;
+                    const predicted: u8 = switch (filter) {
+                        0 => 0,
+                        1 => left,
+                        2 => above,
+                        3 => @intCast((@as(u16, left) + above) / 2),
+                        else => paeth(left, above, corner),
+                    };
+                    best_row[index] = current_row[index] -% predicted;
+                }
+            }
+        }
+        try raw.writer.writeByte(best_filter);
+        try raw.writer.writeAll(best_row);
+        @memcpy(previous_row, current_row);
     }
     var compressed: Writer.Allocating = try .initCapacity(allocator, 4096);
     defer compressed.deinit();
@@ -384,9 +434,12 @@ pub fn decodeTga(allocator: Allocator, bytes: []const u8) !Surface {
 }
 
 pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
+    if (webp.isWebp(bytes)) return webp.decode(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, signature)) return decodePng(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, "P6") or std.mem.startsWith(u8, bytes, "P3")) return decodePpm(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, "BM")) return decodeBmp(allocator, bytes);
+    if (bytes.len >= 2 and bytes[0] == 0xff and bytes[1] == 0xd8) return jpeg.decode(allocator, bytes);
+    if (gif.isGif(bytes)) return gif.decode(allocator, bytes);
     return decodeTga(allocator, bytes);
 }
 
@@ -396,6 +449,9 @@ pub fn encode(allocator: Allocator, source: Surface, format: Format) ![]u8 {
         .ppm => encodePpm(allocator, source),
         .bmp => encodeBmp(allocator, source),
         .tga => encodeTga(allocator, source),
+        .jpeg => jpeg.encode(allocator, source, 92),
+        .gif => gif.encode(allocator, source),
+        .webp => webp.encode(allocator, source),
     };
 }
 
@@ -404,6 +460,9 @@ pub const Format = enum {
     ppm,
     bmp,
     tga,
+    jpeg,
+    gif,
+    webp,
 
     pub fn fromPath(path: []const u8) ?Format {
         const extension = std.fs.path.extension(path);
@@ -411,6 +470,9 @@ pub const Format = enum {
         if (std.ascii.eqlIgnoreCase(extension, ".ppm")) return .ppm;
         if (std.ascii.eqlIgnoreCase(extension, ".bmp")) return .bmp;
         if (std.ascii.eqlIgnoreCase(extension, ".tga")) return .tga;
+        if (std.ascii.eqlIgnoreCase(extension, ".jpg") or std.ascii.eqlIgnoreCase(extension, ".jpeg")) return .jpeg;
+        if (std.ascii.eqlIgnoreCase(extension, ".gif")) return .gif;
+        if (std.ascii.eqlIgnoreCase(extension, ".webp")) return .webp;
         return null;
     }
 };
@@ -455,4 +517,42 @@ test "BMP, TGA and binary/ASCII PPM round trips" {
     var binary_back = try decodePpm(std.testing.allocator, binary);
     defer binary_back.deinit();
     try std.testing.expectEqual(7, binary_back.width);
+}
+
+test "JPEG round trips through the codec and reports unsupported variants" {
+    var image = try Surface.init(std.testing.allocator, 9, 6);
+    defer image.deinit();
+    for (0..image.height) |row| for (0..image.width) |column| {
+        try image.set(@intCast(column), @intCast(row), Color.rgba(@intCast(column * 28), @intCast(row * 42), @intCast(column * 4 + row * 6), 255));
+    };
+    const bytes = try encode(std.testing.allocator, image, .jpeg);
+    defer std.testing.allocator.free(bytes);
+    try std.testing.expect(std.mem.startsWith(u8, bytes, &.{ 0xff, 0xd8 }));
+    var decoded = try decode(std.testing.allocator, bytes);
+    defer decoded.deinit();
+    try std.testing.expectEqual(9, decoded.width);
+    try std.testing.expectEqual(6, decoded.height);
+    const middle = decoded.get(4, 3);
+    try std.testing.expectEqual(255, middle.alpha);
+    try std.testing.expect(@abs(@as(i32, middle.red) - image.get(4, 3).red) <= 24);
+    try std.testing.expectError(error.TruncatedJpeg, decode(std.testing.allocator, bytes[0 .. bytes.len - 40]));
+    try std.testing.expectEqual(Format.jpeg, Format.fromPath("painting.JPG").?);
+    try std.testing.expectEqual(Format.jpeg, Format.fromPath("painting.jpeg").?);
+}
+
+test "GIF round trips through the codec" {
+    var image = try Surface.init(std.testing.allocator, 6, 3);
+    defer image.deinit();
+    try image.fill(Color.rgba(10, 20, 30, 255));
+    try image.set(5, 2, Color.rgba(250, 120, 0, 255));
+    const bytes = try encode(std.testing.allocator, image, .gif);
+    defer std.testing.allocator.free(bytes);
+    try std.testing.expect(gif.isGif(bytes));
+    var decoded = try decode(std.testing.allocator, bytes);
+    defer decoded.deinit();
+    try std.testing.expectEqual(6, decoded.width);
+    try std.testing.expectEqual(3, decoded.height);
+    try std.testing.expect(decoded.get(0, 0).eql(image.get(0, 0)));
+    try std.testing.expect(decoded.get(5, 2).eql(image.get(5, 2)));
+    try std.testing.expectEqual(Format.gif, Format.fromPath("painting.GIF").?);
 }
