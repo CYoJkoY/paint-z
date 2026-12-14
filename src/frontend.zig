@@ -250,7 +250,7 @@ pub const Session = struct {
                 var merged = if (command.sample_merged) try document.composite() else null;
                 defer if (merged) |*pixels| pixels.deinit();
                 const source = merged orelse document.layers.items[index].pixels;
-                const origin = if (command.sample_merged) .{ .horizontal = @as(i32, 0), .vertical = @as(i32, 0) } else document.offset(index);
+                const origin: core.Offset = if (command.sample_merged) .{ .horizontal = 0, .vertical = 0 } else document.offset(index);
                 const destination = document.offset(document.active);
                 const horizontal = @as(i64, command.horizontal) + destination.horizontal - origin.horizontal;
                 const vertical = @as(i64, command.vertical) + destination.vertical - origin.vertical;
