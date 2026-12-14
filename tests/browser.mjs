@@ -256,9 +256,10 @@ try {
   await command({ op: 'rectangle', right: 16, bottom: 16, filled: true, color: '#d23e36' });
   const gridBounds = await page.locator('#overlay').boundingBox();
   await page.locator('[data-tool="grid_warp"]').click();
-  await page.mouse.move(gridBounds.x + 16, gridBounds.y + 16);
+  await page.locator('#grid-controls').getByRole('button', { name: '+ 细分' }).click();
+  await page.mouse.move(gridBounds.x + 21, gridBounds.y + 21);
   await page.mouse.down();
-  await page.mouse.move(gridBounds.x + 22, gridBounds.y + 16, { steps: 4 });
+  await page.mouse.move(gridBounds.x + 25, gridBounds.y + 21, { steps: 4 });
   await page.mouse.up();
   assert.equal((await state()).undo, 2, 'grid warp commits a reversible mesh transform');
   const tabs = page.locator('#tabs [role="tab"]');

@@ -43,6 +43,10 @@ main { display: flex; flex: 1; min-height: 0; }
 .tonal-tools button { min-height: 30px; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 4px; font-size: 11px; }
 .tool-symbol { color: #e2c99c; font-size: 15px; line-height: 1; }
 .tonal-tools button.active .tool-symbol { color: white; }
+.grid-warp-controls { grid-column: 1 / -1; display: grid; gap: 4px; margin: 3px 0 5px; padding: 8px 0 2px; border-top: 1px solid var(--edge); }
+.grid-warp-controls h2 { margin: 0 0 1px; color: #aeb2b7; font-size: 10px; font-weight: 500; letter-spacing: 1px; text-align: center; }
+.grid-warp-controls p { margin: 0 0 3px; color: #7f858c; font-size: 9px; line-height: 1.35; text-align: center; }
+.grid-warp-controls output { color: #aeb2b7; font-size: 10px; text-align: center; }
 .workbench { min-width: 0; flex: 1; display: flex; flex-direction: column; }
 .canvas-bar { height: 37px; display: flex; align-items: center; gap: 18px; padding: 0 14px; background: #1d2023; color: #90959d; }
 .canvas-bar span:first-child { color: #d1d3d5; font-variant-numeric: tabular-nums; }

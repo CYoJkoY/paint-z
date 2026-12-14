@@ -27,6 +27,7 @@ let textIsNew = true;
 let sizeOperation = 'new';
 let transformCorner = null;
 let previewWorker = null;
+let gridSubdivision = 2;
 
 const tools = [
   ['stroke', '画笔', 'B', '●'], ['pencil', '铅笔', 'P', '✎'], ['erase', '橡皮', 'E', '▰'], ['picker', '取色', 'K', '◉'],
@@ -322,14 +323,16 @@ function drawOverlay() {
       overlayContext.closePath();
       overlayContext.stroke();
     } else if (grid) {
-      for (let row = 0; row < 3; row++) {
+      const columns = gesture?.gridColumns ?? gridSubdivision;
+      const rows = gesture?.gridRows ?? gridSubdivision;
+      for (let row = 0; row <= rows; row++) {
         overlayContext.beginPath();
-        for (let column = 0; column < 3; column++) overlayContext[column ? 'lineTo' : 'moveTo'](grid[row * 3 + column].horizontal, grid[row * 3 + column].vertical);
+        for (let column = 0; column <= columns; column++) overlayContext[column ? 'lineTo' : 'moveTo'](grid[row * (columns + 1) + column].horizontal, grid[row * (columns + 1) + column].vertical);
         overlayContext.stroke();
       }
-      for (let column = 0; column < 3; column++) {
+      for (let column = 0; column <= columns; column++) {
         overlayContext.beginPath();
-        for (let row = 0; row < 3; row++) overlayContext[row ? 'lineTo' : 'moveTo'](grid[row * 3 + column].horizontal, grid[row * 3 + column].vertical);
+        for (let row = 0; row <= rows; row++) overlayContext[row ? 'lineTo' : 'moveTo'](grid[row * (columns + 1) + column].horizontal, grid[row * (columns + 1) + column].vertical);
         overlayContext.stroke();
       }
     } else overlayContext.strokeRect(left, top, right - left, bottom - top);
@@ -423,9 +426,10 @@ function selectTool(tool) {
   element('strength-label').hidden = !['brightness', 'liquify'].includes(tool);
   element('tone-range-label').hidden = tool !== 'brightness';
   element('liquify-mode-label').hidden = tool !== 'liquify';
+  element('grid-controls').hidden = tool !== 'grid_warp';
   element('tool-name').textContent = tools.find(([value]) => value === tool)[1];
   overlay.style.cursor = tool === 'hand' ? 'grab' : tool === 'text' ? 'text' : 'crosshair';
-  status(tool === 'clone_stamp' ? 'Alt+点击设置图章采样源' : tool === 'brightness' ? '亮度笔刷 · 涂抹提亮；按住 Ctrl 涂抹压暗' : tool === 'perspective' ? '拖动角点进行四点透视变形 · 释放应用' : tool === 'grid_warp' ? '拖动 3×3 网格控制点变形 · 释放应用' : tool === 'liquify' ? '液化 · 拖动画布推挤像素，可切换收缩/膨胀/旋转/平滑' : `${element('tool-name').textContent} · 拖动画布使用工具`);
+  status(tool === 'clone_stamp' ? 'Alt+点击设置图章采样源' : tool === 'brightness' ? '亮度笔刷 · 涂抹提亮；按住 Ctrl 涂抹压暗' : tool === 'perspective' ? '拖动角点进行四点透视变形 · 释放应用' : tool === 'grid_warp' ? `拖动 ${gridSubdivision}×${gridSubdivision} 网格控制点变形 · 释放应用` : tool === 'liquify' ? '液化 · 拖动画布推挤像素，可切换收缩/膨胀/旋转/平滑' : `${element('tool-name').textContent} · 拖动画布使用工具`);
   drawOverlay();
 }
 
@@ -444,7 +448,7 @@ function rectangleCorners({ left, top, right, bottom }) {
 }
 
 function defaultGridPoints() {
-  return Array.from({ length: 9 }, (_, index) => ({ horizontal: state.width * (index % 3) / 2, vertical: state.height * Math.floor(index / 3) / 2 }));
+  return Array.from({ length: (gridSubdivision + 1) ** 2 }, (_, index) => ({ horizontal: state.width * (index % (gridSubdivision + 1)) / gridSubdivision, vertical: state.height * Math.floor(index / (gridSubdivision + 1)) / gridSubdivision }));
 }
 
 function livePerspectiveCorners(bounds) {
@@ -486,7 +490,7 @@ function gestureCommand() {
   else if (gesture.tool === 'perspective') {
     operation.perspective_corners = livePerspectiveCorners(gesture.bounds || { left: 0, top: 0, right: state.width, bottom: state.height })
       .map(([horizontal, vertical]) => ({ horizontal, vertical }));
-  } else if (gesture.tool === 'grid_warp') operation.grid_points = liveGridPoints();
+  } else if (gesture.tool === 'grid_warp') Object.assign(operation, { grid_points: liveGridPoints(), grid_columns: gesture.gridColumns, grid_rows: gesture.gridRows });
   else if (gesture.tool === 'clone_stamp') Object.assign(operation, cloneOffset);
   else if (gesture.tool === 'heal') Object.assign(operation, { horizontal: Math.round(cloneSource.horizontal - start.horizontal), vertical: Math.round(cloneSource.vertical - start.vertical) });
   else Object.assign(operation, { horizontal: Math.floor(Math.min(start.horizontal, end.horizontal)), vertical: Math.floor(Math.min(start.vertical, end.vertical)), right: Math.ceil(Math.max(start.horizontal, end.horizontal)) + 1, bottom: Math.ceil(Math.max(start.vertical, end.vertical)) + 1 });
@@ -555,7 +559,7 @@ overlay.addEventListener('pointerdown', (event) => {
   }
   overlay.setPointerCapture(event.pointerId);
   start.pressure = event.pointerType === 'pen' ? event.pressure : 1;
-  gesture = { pointer: event.pointerId, tool: currentTool, darken: currentTool === 'brightness' && event.ctrlKey, points: [start], settings: brushSettings(), bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey ? 'subtract' : event.shiftKey ? 'add' : element('combine').value };
+  gesture = { pointer: event.pointerId, tool: currentTool, darken: currentTool === 'brightness' && event.ctrlKey, points: [start], settings: brushSettings(), bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, gridColumns: gridSubdivision, gridRows: gridSubdivision, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey ? 'subtract' : event.shiftKey ? 'add' : element('combine').value };
   queuePreview();
 });
 
@@ -855,6 +859,35 @@ for (const entry of tools) {
   if (entry[0] === 'brightness') continue;
   if (entry[0] === 'move_pixels') toolsElement.append(tonalTools);
   addToolButton(toolsElement, entry);
+  if (entry[0] === 'grid_warp') {
+    const controls = document.createElement('section');
+    controls.id = 'grid-controls';
+    controls.className = 'grid-warp-controls';
+    controls.hidden = true;
+    const heading = document.createElement('h2');
+    heading.textContent = '网格细分';
+    const description = document.createElement('p');
+    description.textContent = '增加控制点，让局部变形更精细';
+    const actions = document.createElement('div');
+    actions.className = 'action-grid';
+    const reduce = document.createElement('button');
+    reduce.textContent = '− 减少';
+    reduce.onclick = () => setGridSubdivision(gridSubdivision - 1);
+    const increase = document.createElement('button');
+    increase.textContent = '+ 细分';
+    increase.onclick = () => setGridSubdivision(gridSubdivision + 1);
+    const value = document.createElement('output');
+    value.id = 'grid-subdivision-value';
+    value.textContent = `${gridSubdivision} × ${gridSubdivision}`;
+    actions.append(reduce, increase);
+    controls.append(heading, description, actions, value);
+    toolsElement.append(controls);
+  }
+}
+function setGridSubdivision(value) {
+  gridSubdivision = Math.max(2, Math.min(8, value));
+  element('grid-subdivision-value').textContent = `${gridSubdivision} × ${gridSubdivision}`;
+  if (currentTool === 'grid_warp') selectTool(currentTool);
 }
 for (const [value, name] of Object.entries(blendNames)) element('layer-blend').add(new Option(name, value));
 for (const [value, name] of Object.entries(effectNames)) element('effect-kind').add(new Option(name, value));

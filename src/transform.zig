@@ -87,7 +87,12 @@ pub const Perspective = struct {
 };
 
 pub const GridWarp = struct {
-    points: [9]Point,
+    /// Row-major control points of an (columns + 1) x (rows + 1) lattice.
+    /// A 3x3 lattice is the classic nine-handle warp; larger lattices give a
+    /// finer mesh where each quad keeps its own projective mapping.
+    points: []const Point,
+    columns: usize,
+    rows: usize,
     filter: Filter = .bilinear,
 };
 
@@ -329,15 +334,24 @@ pub fn perspective(source: *Document, operation: Perspective, selection_only: bo
 }
 
 pub fn gridWarp(source: *Document, operation: GridWarp) !void {
+    if (operation.columns == 0 or operation.rows == 0 or operation.columns > 64 or operation.rows > 64) return error.InvalidTransform;
+    const expected = (operation.columns + 1) * (operation.rows + 1);
+    if (operation.points.len != expected) return error.InvalidTransform;
+    for (operation.points) |point| {
+        if (!std.math.isFinite(point.horizontal) or !std.math.isFinite(point.vertical) or
+            @abs(point.horizontal) > 1000000 or @abs(point.vertical) > 1000000) return error.InvalidTransform;
+    }
     const original_document = source.*;
     _ = try source.editablePixels();
-    var mappings: [4]Mapping = undefined;
-    for (0..2) |row| for (0..2) |column| {
-        const top_left = operation.points[row * 3 + column];
-        const top_right = operation.points[row * 3 + column + 1];
-        const bottom_right = operation.points[(row + 1) * 3 + column + 1];
-        const bottom_left = operation.points[(row + 1) * 3 + column];
-        mappings[row * 2 + column] = try (Perspective{ .corners = .{ top_left, top_right, bottom_right, bottom_left } }).inverse();
+    const stride = operation.columns + 1;
+    const mappings = try original_document.allocator.alloc(Mapping, operation.columns * operation.rows);
+    defer original_document.allocator.free(mappings);
+    for (0..operation.rows) |row| for (0..operation.columns) |column| {
+        const top_left = operation.points[row * stride + column];
+        const top_right = operation.points[row * stride + column + 1];
+        const bottom_right = operation.points[(row + 1) * stride + column + 1];
+        const bottom_left = operation.points[(row + 1) * stride + column];
+        mappings[row * operation.columns + column] = try (Perspective{ .corners = .{ top_left, top_right, bottom_right, bottom_left } }).inverse();
     };
     var working = try original_document.clone();
     errdefer working.deinit();
@@ -350,12 +364,12 @@ pub fn gridWarp(source: *Document, operation: GridWarp) !void {
         const target_y = @as(f64, @floatFromInt(row)) + @as(f64, @floatFromInt(offset.vertical)) + 0.5;
         var value = original_document.layers.items[active].pixels.get(@intCast(column), @intCast(row));
         var found = false;
-        for (0..2) |grid_y| for (0..2) |grid_x| {
-            const mapping = mappings[grid_y * 2 + grid_x];
+        for (0..operation.rows) |grid_y| for (0..operation.columns) |grid_x| {
+            const mapping = mappings[grid_y * operation.columns + grid_x];
             const uv = mapping.at(target_x, target_y) orelse continue;
             if (uv.horizontal < 0 or uv.horizontal > 1 or uv.vertical < 0 or uv.vertical > 1) continue;
-            const source_x = (@as(f64, @floatFromInt(grid_x)) + uv.horizontal) * @as(f64, @floatFromInt(original_document.width)) / 2 - 0.5 - @as(f64, @floatFromInt(offset.horizontal));
-            const source_y = (@as(f64, @floatFromInt(grid_y)) + uv.vertical) * @as(f64, @floatFromInt(original_document.height)) / 2 - 0.5 - @as(f64, @floatFromInt(offset.vertical));
+            const source_x = (@as(f64, @floatFromInt(grid_x)) + uv.horizontal) * @as(f64, @floatFromInt(original_document.width)) / @as(f64, @floatFromInt(operation.columns)) - 0.5 - @as(f64, @floatFromInt(offset.horizontal));
+            const source_y = (@as(f64, @floatFromInt(grid_y)) + uv.vertical) * @as(f64, @floatFromInt(original_document.height)) / @as(f64, @floatFromInt(operation.rows)) - 0.5 - @as(f64, @floatFromInt(offset.vertical));
             value = sample(original_document.layers.items[active].pixels, source_x, source_y, operation.filter, .transparent);
             found = true;
             break;
@@ -469,7 +483,7 @@ test "three by three grid warp keeps an undistorted image unchanged" {
     var canvas = try Document.init(std.testing.allocator, 4, 4);
     defer canvas.deinit();
     for (0..4) |row| for (0..4) |column| try canvas.activePixels().set(@intCast(column), @intCast(row), Color.rgba(@intCast(column * 60), @intCast(row * 60), 0, 255));
-    try gridWarp(&canvas, .{ .points = .{
+    try gridWarp(&canvas, .{ .columns = 2, .rows = 2, .points = &.{
         .{ .horizontal = 0, .vertical = 0 }, .{ .horizontal = 2, .vertical = 0 }, .{ .horizontal = 4, .vertical = 0 },
         .{ .horizontal = 0, .vertical = 2 }, .{ .horizontal = 2, .vertical = 2 }, .{ .horizontal = 4, .vertical = 2 },
         .{ .horizontal = 0, .vertical = 4 }, .{ .horizontal = 2, .vertical = 4 }, .{ .horizontal = 4, .vertical = 4 },
@@ -489,7 +503,7 @@ test "three by three grid warp moves pixels when its center handle moves" {
         .{ .horizontal = 0, .vertical = 8 }, .{ .horizontal = 4, .vertical = 8 }, .{ .horizontal = 8, .vertical = 8 },
     };
     points[4].horizontal = 5;
-    try gridWarp(&canvas, .{ .points = points, .filter = .nearest });
+    try gridWarp(&canvas, .{ .columns = 2, .rows = 2, .points = &points, .filter = .nearest });
     var changed: usize = 0;
     for (0..8) |row| for (0..8) |column| {
         if (!canvas.activePixels().get(@intCast(column), @intCast(row)).eql(before.activePixels().get(@intCast(column), @intCast(row)))) changed += 1;
@@ -515,7 +529,7 @@ test "three by three grid warp preserves unselected pixels and handles layer off
         .{ .horizontal = 2, .vertical = 9 }, .{ .horizontal = 6, .vertical = 9 }, .{ .horizontal = 10, .vertical = 9 },
     };
     points[4].horizontal = 7;
-    try gridWarp(&canvas, .{ .points = points, .filter = .nearest });
+    try gridWarp(&canvas, .{ .columns = 2, .rows = 2, .points = &points, .filter = .nearest });
     var changed_inside: usize = 0;
     for (0..8) |row| for (0..8) |column| {
         const previous = before.activePixels().get(@intCast(column), @intCast(row));
@@ -529,6 +543,67 @@ test "three by three grid warp preserves unselected pixels and handles layer off
         }
     };
     try std.testing.expect(changed_inside > 0);
+}
+
+fn lattice(points: []Point, columns: usize, rows: usize, width: f64, height: f64) !void {
+    if (points.len != (columns + 1) * (rows + 1)) return error.InvalidTransform;
+    for (0..rows + 1) |row| for (0..columns + 1) |column| {
+        points[row * (columns + 1) + column] = .{
+            .horizontal = width * @as(f64, @floatFromInt(column)) / @as(f64, @floatFromInt(columns)),
+            .vertical = height * @as(f64, @floatFromInt(row)) / @as(f64, @floatFromInt(rows)),
+        };
+    };
+}
+
+test "a dense mesh warp is identity when untouched" {
+    var canvas = try Document.init(std.testing.allocator, 12, 9);
+    defer canvas.deinit();
+    for (0..9) |row| for (0..12) |column| try canvas.activePixels().set(@intCast(column), @intCast(row), Color.rgba(@intCast(column * 20), @intCast(row * 25), 7, 255));
+    var before = try canvas.clone();
+    defer before.deinit();
+    var points: [20]Point = undefined;
+    try lattice(&points, 4, 3, 12, 9);
+    try gridWarp(&canvas, .{ .columns = 4, .rows = 3, .points = &points, .filter = .nearest });
+    for (0..9) |row| for (0..12) |column| try std.testing.expect(canvas.activePixels().get(@intCast(column), @intCast(row)).eql(before.activePixels().get(@intCast(column), @intCast(row))));
+}
+
+test "a denser mesh confines an interior handle move to its own quad" {
+    var coarse = try Document.init(std.testing.allocator, 16, 16);
+    defer coarse.deinit();
+    var dense = try Document.init(std.testing.allocator, 16, 16);
+    defer dense.deinit();
+    for (0..16) |row| for (0..16) |column| {
+        const color = Color.rgba(@intCast(column * 16), @intCast(row * 16), 0, 255);
+        try coarse.activePixels().set(@intCast(column), @intCast(row), color);
+        try dense.activePixels().set(@intCast(column), @intCast(row), color);
+    };
+    var coarse_before = try coarse.clone();
+    defer coarse_before.deinit();
+    var dense_before = try dense.clone();
+    defer dense_before.deinit();
+    // Move the interior handle one pixel to the right in both meshes.
+    var coarse_points: [9]Point = undefined;
+    try lattice(&coarse_points, 2, 2, 16, 16);
+    coarse_points[4].horizontal = 9;
+    try gridWarp(&coarse, .{ .columns = 2, .rows = 2, .points = &coarse_points, .filter = .nearest });
+    var dense_points: [81]Point = undefined;
+    try lattice(&dense_points, 8, 8, 16, 16);
+    dense_points[4 * 9 + 4].horizontal = 9;
+    try gridWarp(&dense, .{ .columns = 8, .rows = 8, .points = &dense_points, .filter = .nearest });
+    var coarse_changed: usize = 0;
+    var dense_changed: usize = 0;
+    var dense_far_changed: usize = 0;
+    for (0..16) |row| for (0..16) |column| {
+        const coarse_differs = !coarse.activePixels().get(@intCast(column), @intCast(row)).eql(coarse_before.activePixels().get(@intCast(column), @intCast(row)));
+        if (coarse_differs) coarse_changed += 1;
+        if (!dense.activePixels().get(@intCast(column), @intCast(row)).eql(dense_before.activePixels().get(@intCast(column), @intCast(row)))) {
+            dense_changed += 1;
+            if (column < 4 or column > 12 or row < 4 or row > 12) dense_far_changed += 1;
+        }
+    };
+    try std.testing.expect(dense_changed > 0);
+    try std.testing.expect(dense_changed < coarse_changed);
+    try std.testing.expectEqual(0, dense_far_changed);
 }
 
 test "bicubic stays in range and nearest preserves hard edges" {

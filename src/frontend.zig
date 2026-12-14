@@ -121,7 +121,9 @@ pub const Command = struct {
     tone_range: core.tools.DodgeBurnRange = .midtones,
     liquify_mode: core.tools.LiquifyMode = .push,
     perspective_corners: ?[4]core.tools.Point = null,
-    grid_points: ?[9]core.tools.Point = null,
+    grid_points: ?[]const core.tools.Point = null,
+    grid_columns: usize = 2,
+    grid_rows: usize = 2,
 };
 
 pub const Session = struct {
@@ -384,10 +386,15 @@ pub const Session = struct {
                 .corners = command.perspective_corners orelse return error.InvalidTransform,
                 .filter = command.filter,
             }, command.op == .perspective_selection),
-            .grid_warp => try core.transform.gridWarp(document, .{
-                .points = command.grid_points orelse return error.InvalidTransform,
-                .filter = command.filter,
-            }),
+            .grid_warp => blk: {
+                const points = command.grid_points orelse return error.InvalidTransform;
+                break :blk try core.transform.gridWarp(document, .{
+                    .points = points,
+                    .columns = command.grid_columns,
+                    .rows = command.grid_rows,
+                    .filter = command.filter,
+                });
+            },
             .history_jump => unreachable,
         }
         try edit.commit();
