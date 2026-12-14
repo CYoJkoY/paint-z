@@ -27,6 +27,8 @@ Paint.NET 5.2.1 便携包的 `Effects` 目录为空。两个经典插件均来�
 
 11. `pdn-list` 通过协议 3 的 `list` 操作枚举单个 DLL 的公开经典效果。按共享的 CLR `Effect` 类型筛选并检查无参构造函数，避免靠类名猜测或逐个实例化。`describe` 和 `render` 使用同一筛选条件。这样可在构造失败时继续发现同包其他效果，但列表只证明类型符合条件。`PaintZ.ClassicSample` 使用真实 API 与独立通道处理程序集，`tests/pdn-real.mjs` 分别验证枚举、像素与缺失依赖时的失败行为。
 
+12. 属性值转换保持严格：布尔属性只接受 `0` 或 `1`；整数类型要求整数值；溢出、非法转换、非有限浮点与未定义的枚举成员都在渲染前失败，宿主返回非零退出码且不产生部分输出。`PaintZ.ClassicSample` 的 `TypedPropertyProbe`（`Int32Property` + `BooleanProperty`）在 `tests/pdn-real.mjs` 中覆盖 describe、布尔 `0/1` 的像素差异、整数 `1.5` 与 `1e100` 的拒绝、布尔 `2` 的拒绝，并额外断言 `GaussianBlurPlus` 的 `Amount1: 1e300` 失败。
+
 ## Alternatives considered
 
 - 直接把 `PaintDotNet.*` 替代类型嵌入 Zig 核心：会让 CLR 生命周期和兼容代码污染平台无关核心，浏览器与 Wasm 也无法承载任意 .NET 程序集，因此保留为隔离宿主。
@@ -45,6 +47,7 @@ Paint.NET 5.2.1 便携包的 `Effects` 目录为空。两个经典插件均来�
 
 ## 未完成事项
 
+- PDNv5 `BitmapEffect` 的公开 SDK 调查结论：效果通过受保护的 `Environment` 访问 `IBitmapEffectEnvironment`，但该接口在公开 SDK 参考程序集中没有实现；`IEffectInfo2.CreateInstance` 只接收经典 `IEffectEnvironment`。因此当前无法在公开 API 下证明 `BitmapEffect` 端到端可运行，需要官方文档或可用的运行时环境实现后再适配，不能以“能编译”代替兼容。
 - 基于 describe 元数据实现类型安全的数值/布尔/枚举设置界面，并持久化用户设置；对照 Paint.NET IndirectUI 展示规则而非仅依赖 `Value` 类型。
 - 属性编辑器、IndirectUI 与持久化 UI，以及记录每个插件版本、API 能力与像素差异的版本化兼容矩阵。
 - ROI 只表达选择边界框。Zig 客户端持有逐像素覆盖率，回写时与内置效果共用预乘 Alpha 插值。覆盖率为零时还原原像素（包括选区空洞），满覆盖时直接使用插件结果，避免半透明像素重复叠加。属性 UI（IndirectUI）仍未实现，属性只能通过请求映射设置。

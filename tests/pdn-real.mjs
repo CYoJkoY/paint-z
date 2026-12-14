@@ -74,7 +74,7 @@ function checkCatalog(run) {
   const folder = `${output}/bin/PaintZ.ClassicSample/debug`;
   const sample = `${folder}/PaintZ.ClassicSample.dll`;
   const names = list(sample);
-  assert.deepEqual(names, ['PaintZ.ClassicSample.ConstructorProbe', 'PaintZ.ClassicSample.InvertRed', 'PaintZ.ClassicSample.SwapRedBlue']);
+  assert.deepEqual(names, ['PaintZ.ClassicSample.ConstructorProbe', 'PaintZ.ClassicSample.InvertRed', 'PaintZ.ClassicSample.SwapRedBlue', 'PaintZ.ClassicSample.TypedPropertyProbe']);
   assert.deepEqual(list(`${folder}/PaintZ.SampleChannels.dll`), []);
   const rejected = describe('PaintZ.ClassicSample.Unrelated', sample);
   assert.notEqual(rejected.status, 0);
@@ -101,6 +101,47 @@ function checkSamplePixels(run, sample, names) {
   assert.notEqual(apply(isolated, names[1]).status, 0);
   assert.notEqual(apply(sample, names[0]).status, 0);
   assert.deepEqual(readFileSync(image), expected, 'missing helper or failed constructor preserves the previous export');
+
+  const typedDescription = describe(names[3], sample);
+  assert.equal(typedDescription.status, 0, typedDescription.stderr);
+  assert.deepEqual(JSON.parse(typedDescription.stdout).properties.map(({ name, kind, defaultValue }) => ({ name, kind, defaultValue })).sort((left, right) => left.name.localeCompare(right.name)), [
+    { name: 'Enabled', kind: 'boolean', defaultValue: 'True' },
+    { name: 'Steps', kind: 'number', defaultValue: '2' },
+  ]);
+  const typedRequest = {
+    protocolVersion: 3,
+    typeName: names[3],
+    width: 1,
+    height: 1,
+    roi: { x: 0, y: 0, width: 1, height: 1 },
+    properties: { Steps: 3, Enabled: 0 },
+    pixels: Buffer.from([40, 60, 80, 255]).toString('base64'),
+  };
+  for (const enabled of [0, 1]) {
+    const typedRender = spawnSync(dotnet, [host, paintNetDirectory, sample], {
+      input: JSON.stringify({ ...typedRequest, properties: { Steps: 3, Enabled: enabled } }),
+      encoding: 'utf8',
+      env: { ...process.env, DOTNET_ReadyToRun: '0' },
+    });
+    assert.equal(typedRender.status, 0, typedRender.stderr);
+    assert.deepEqual([...Buffer.from(JSON.parse(typedRender.stdout).pixels, 'base64')], [enabled ? 43 : 40, 60, 80, 255]);
+  }
+  for (const value of [1.5, 1e100]) {
+    const invalid = spawnSync(dotnet, [host, paintNetDirectory, sample], {
+      input: JSON.stringify({ ...typedRequest, properties: { Steps: value } }),
+      encoding: 'utf8',
+      env: { ...process.env, DOTNET_ReadyToRun: '0' },
+    });
+    assert.notEqual(invalid.status, 0, `invalid integer property value ${value} must fail`);
+    assert.equal(invalid.stdout, '', 'invalid integer properties must not return partial output');
+  }
+  const invalidBoolean = spawnSync(dotnet, [host, paintNetDirectory, sample], {
+    input: JSON.stringify({ ...typedRequest, properties: { Enabled: 2 } }),
+    encoding: 'utf8',
+    env: { ...process.env, DOTNET_ReadyToRun: '0' },
+  });
+  assert.notEqual(invalidBoolean.status, 0, 'boolean properties must not accept arbitrary non-zero values');
+  assert.equal(invalidBoolean.stdout, '', 'invalid boolean properties must not return partial output');
   console.log('PASS: classic effect catalog, independent DLL, pixel output, dependency and constructor failures');
 }
 
@@ -214,6 +255,14 @@ if (existsSync(blurPlugin)) {
   assert.ok(row[0] > 0 && row[0] < 255 && row[2] > 0 && row[2] < 255,
     'the property-based plugin must blend red into blue across the row');
   assert.ok(row[0] > row[12], 'red fades away from the red half of the image');
+
+  const invalidNumericProperty = spawnSync(dotnet, [host, paintNetDirectory, blurPlugin], {
+    input: JSON.stringify({ ...blurRequest, properties: { Amount1: 1e300 } }),
+    encoding: 'utf8',
+    env: { ...process.env, DOTNET_ReadyToRun: '0' },
+  });
+  assert.notEqual(invalidNumericProperty.status, 0, 'numeric values that cannot be represented by the plugin property type must fail');
+  assert.equal(invalidNumericProperty.stdout, '', 'invalid numeric values must not return partial output');
 
   const unconfigured = spawnSync(dotnet, [host, paintNetDirectory, blurPlugin], {
     input: JSON.stringify({ ...blurRequest, properties: {} }),
