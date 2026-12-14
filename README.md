@@ -86,6 +86,7 @@ paint-z script <commands.txt> [output.png]
 paint-z demo [output.png]
 paint-z convert <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg|gif> <output.pzdoc|ora|pdn|png|ppm|bmp|tga|jpg|jpeg|gif>
 paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value ...]
+paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
 paint-z effects
 ```
 
@@ -111,6 +112,10 @@ assemblies. The command processes the full active layer before clipping to the
 document selection; named numeric properties are passed to classic
 `PropertyBasedEffect` plugins. IndirectUI settings dialogs, file type plugins,
 GPU plugins and plugin-dependency isolation are not implemented.
+`pdn-describe` queries the same host without opening an image and prints the
+effect's discoverable properties as JSON (name, value kind, default value and
+enum choices). It validates the host response before printing it; it does not
+invent numeric bounds or build IndirectUI controls.
 
 ## Scripting
 

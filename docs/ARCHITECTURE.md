@@ -177,7 +177,11 @@ The real host protocol also supports `action: "describe"`: it creates the
 effect's property collection and returns names, primitive kinds, current
 default values and enum member names. This is metadata discovery only; it does
 not construct IndirectUI controls, expose inferred numeric ranges, persist
-settings or add a CLI/browser property editor. The real-plugin test checks the
+settings or add a browser property editor. The Zig client exposes it as
+`pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>`,
+reusing the same process deadline, exit-code and response-size checks as
+`render`, and validating protocol version, echoed type name and property kinds
+before printing. The real-plugin test checks the
 propertyless `Flip.dll` case and, when available, the property-based
 `GaussianBlurPlus.dll` case.
 The staged boundary and compatibility matrix are tracked in

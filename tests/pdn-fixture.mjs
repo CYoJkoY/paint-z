@@ -8,7 +8,15 @@ if (mode === 'no-input') {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const request = JSON.parse(Buffer.concat(chunks));
-  if (request.protocolVersion !== 3 || !request.roi || typeof request.properties !== 'object') process.exit(2);
+  if (request.protocolVersion !== 3) process.exit(2);
+  if (request.action === 'describe') {
+    const description = { protocolVersion: 1, typeName: request.typeName, properties: [{ name: 'Amount1', kind: 'number', defaultValue: '2', choices: [] }] };
+    if (mode === 'describe-bad-type') process.stdout.write(JSON.stringify({ ...description, typeName: 'Other.Effect' }));
+    else if (mode === 'describe-bad-kind') process.stdout.write(JSON.stringify({ ...description, properties: [{ name: 'Amount1', kind: 'mystery', defaultValue: '2', choices: [] }] }));
+    else process.stdout.write(JSON.stringify(description));
+    process.exit(0);
+  }
+  if (!request.roi || typeof request.properties !== 'object') process.exit(2);
   if (mode === 'closed-output') {
     closeSync(1);
     closeSync(2);

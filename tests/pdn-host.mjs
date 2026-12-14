@@ -42,4 +42,15 @@ assert.deepEqual([...Buffer.from(JSON.parse(quarter.stdout).pixels, 'base64')], 
 const outOfRange = run({ ...request, properties: { Amount: 2 } });
 assert.notEqual(outOfRange.status, 0, 'effect property constraints must reject invalid values');
 assert.equal(outOfRange.stdout, '', 'failed effect requests must not return a partial surface');
+
+const described = run({ protocolVersion: 1, action: 'describe', effectId: 'paintz.sample.invert' });
+assert.equal(described.status, 0, described.stderr);
+const description = JSON.parse(described.stdout);
+assert.equal(description.protocolVersion, 1);
+assert.equal(description.effectId, 'paintz.sample.invert');
+assert.deepEqual(description.properties, [{ name: 'Amount', kind: 'number', defaultValue: '1' }]);
+
+const unknownAction = run({ ...request, action: 'erase' });
+assert.notEqual(unknownAction.status, 0, 'unknown host actions must be rejected');
+assert.equal(unknownAction.stdout, '', 'rejected actions must not return partial output');
 console.log('PASS: separate-process .NET effect protocol, sample plugin, properties, RGBA validation and failure atomicity');

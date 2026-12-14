@@ -21,6 +21,12 @@ try
     var effect = (IPaintZEffect?)Activator.CreateInstance(pluginType)
         ?? throw new InvalidDataException("Could not create plugin effect.");
     if (!string.Equals(effect.Id, request.EffectId, StringComparison.Ordinal)) throw new InvalidDataException("Effect id mismatch.");
+    if (request.Action == "describe")
+    {
+        var properties = effect is IPaintZEffectWithProperties described ? described.DescribeProperties() : [];
+        await JsonSerializer.SerializeAsync(Console.OpenStandardOutput(), new DescribeResponse(1, effect.Id, properties), jsonOptions);
+        return;
+    }
     using var cancellation = new CancellationTokenSource();
     var source = new RgbaSurface(request.Width, request.Height, Convert.FromBase64String(request.Pixels));
     var result = effect.Render(source, new EffectContext(request.Width, request.Height, request.Properties), cancellation.Token);
@@ -37,6 +43,8 @@ static void Validate(Request request)
 {
     if (request.ProtocolVersion != 1) throw new InvalidDataException("Unsupported protocol version.");
     if (string.IsNullOrWhiteSpace(request.EffectId) || request.EffectId.Length > 128) throw new InvalidDataException("Invalid effect id.");
+    if (request.Action is not ("render" or "describe")) throw new InvalidDataException("Unsupported action.");
+    if (request.Action == "describe") return;
     if (request.Width is < 1 or > maximumDimension || request.Height is < 1 or > maximumDimension) throw new InvalidDataException("Invalid image dimensions.");
     var length = checked((long)request.Width * request.Height * 4);
     if (length > maximumBytes || Convert.FromBase64String(request.Pixels).LongLength != length) throw new InvalidDataException("Invalid RGBA buffer length.");
@@ -49,8 +57,9 @@ static void ValidateResult(Request request, RgbaSurface result)
         throw new InvalidDataException("Effect returned an invalid surface.");
 }
 
-sealed record Request(int ProtocolVersion, string EffectId, int Width, int Height, string Pixels, Dictionary<string, double> Properties);
+sealed record Request(int ProtocolVersion, string EffectId, int Width, int Height, string Pixels, Dictionary<string, double> Properties, string Action = "render");
 sealed record Response(int ProtocolVersion, int Width, int Height, string Pixels);
+sealed record DescribeResponse(int ProtocolVersion, string EffectId, IReadOnlyList<EffectProperty> Properties);
 
 sealed class PluginLoadContext(string pluginPath) : AssemblyLoadContext(isCollectible: true)
 {

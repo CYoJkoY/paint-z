@@ -52,6 +52,8 @@ fn validate(options: Options, surface: Surface) !void {
 
 const Roi = struct { x: u32, y: u32, width: u32, height: u32 };
 const JsonResponse = struct { protocolVersion: u32, width: u32, height: u32, pixels: []const u8 };
+const JsonDescription = struct { protocolVersion: u32, typeName: []const u8, properties: []const JsonProperty };
+const JsonProperty = struct { name: []const u8, kind: []const u8, defaultValue: []const u8, choices: []const []const u8 };
 
 pub fn encodeRequest(allocator: Allocator, type_name: []const u8, surface: Surface, rgba: []const u8, roi: Roi, properties: []const PropertyValue) ![]u8 {
     var output: std.Io.Writer.Allocating = .init(allocator);
@@ -114,6 +116,32 @@ fn roiFor(selection: ?*const Selection, surface: Surface) Roi {
     };
 }
 
+/// Returns a validated description of a real Paint.NET effect. The caller owns
+/// the returned JSON bytes and may parse them after this function returns.
+pub fn describe(allocator: Allocator, io: Io, options: Options) ![]u8 {
+    if (options.type_name.len == 0 or options.type_name.len > maximum_type_name) return error.InvalidTypeName;
+    if (options.dotnet.len == 0 or options.host.len == 0 or options.plugin.len == 0 or options.paint_net_directory.len == 0) return error.InvalidHostPath;
+    const request = try std.fmt.allocPrint(allocator, "{{\"protocolVersion\":3,\"typeName\":{f},\"action\":\"describe\"}}", .{std.json.fmt(options.type_name, .{})});
+    defer allocator.free(request);
+    const response = try runHost(allocator, io, options, request, 1024 * 1024);
+    errdefer allocator.free(response);
+    var parsed = std.json.parseFromSlice(JsonDescription, allocator, response, .{ .ignore_unknown_fields = true }) catch return error.InvalidHostResponse;
+    defer parsed.deinit();
+    if (parsed.value.protocolVersion != 1 or !std.mem.eql(u8, parsed.value.typeName, options.type_name)) return error.InvalidHostResponse;
+    for (parsed.value.properties) |property| {
+        if (property.name.len == 0 or !validPropertyKind(property.kind)) return error.InvalidHostResponse;
+        if (!std.mem.eql(u8, property.kind, "enum") and property.choices.len != 0) return error.InvalidHostResponse;
+    }
+    return response;
+}
+
+fn validPropertyKind(kind: []const u8) bool {
+    inline for (.{ "number", "boolean", "enum", "unsupported" }) |candidate| {
+        if (std.mem.eql(u8, kind, candidate)) return true;
+    }
+    return false;
+}
+
 pub fn render(allocator: Allocator, io: Io, options: Options, source: Surface) !Surface {
     try validate(options, source);
     if (options.selection) |selection| {
@@ -135,6 +163,24 @@ pub fn render(allocator: Allocator, io: Io, options: Options, source: Surface) !
     const request_json = try encodeRequest(allocator, options.type_name, source, rgba, roi, options.properties);
     defer allocator.free(request_json);
 
+    const response_limit = @min(maximum_response_bytes, std.base64.standard.Encoder.calcSize(byte_count) + 4096);
+    const stdout = try runHost(allocator, io, options, request_json, response_limit);
+    defer allocator.free(stdout);
+    var rendered = try decodeResponse(allocator, source.width, source.height, stdout);
+    errdefer rendered.deinit();
+    if (options.selection) |selection| {
+        for (0..source.height) |row| for (0..source.width) |column| {
+            const x: i32 = @intCast(column);
+            const y: i32 = @intCast(row);
+            const coverage = selection.coverage(x, y);
+            if (coverage == 0) continue;
+            try rendered.set(x, y, blend.composite(source.get(x, y), rendered.get(x, y), .normal, coverage));
+        };
+    }
+    return rendered;
+}
+
+fn runHost(allocator: Allocator, io: Io, options: Options, request: []const u8, response_limit: usize) ![]u8 {
     const argv = [_][]const u8{ options.dotnet, options.host, options.paint_net_directory, options.plugin };
     var child = try std.process.spawn(io, .{
         .argv = &argv,
@@ -157,7 +203,7 @@ pub fn render(allocator: Allocator, io: Io, options: Options, source: Surface) !
         }
     };
     const deadline = options.timeout.toDeadline(io);
-    try completions.concurrent(.response, exchange, .{ allocator, io, &child, request_json, source.width, source.height, deadline });
+    try completions.concurrent(.response, exchange, .{ allocator, io, &child, request, response_limit, deadline });
     if (options.timeout != .none) try completions.concurrent(.timeout, Io.Timeout.sleep, .{ deadline, io });
     switch (try completions.await()) {
         .timeout => |result| {
@@ -165,20 +211,7 @@ pub fn render(allocator: Allocator, io: Io, options: Options, source: Surface) !
             return error.HostTimedOut;
         },
         .response => |result| {
-            const stdout = try result;
-            defer allocator.free(stdout);
-            var rendered = try decodeResponse(allocator, source.width, source.height, stdout);
-            errdefer rendered.deinit();
-            if (options.selection) |selection| {
-                for (0..source.height) |row| for (0..source.width) |column| {
-                    const x: i32 = @intCast(column);
-                    const y: i32 = @intCast(row);
-                    const coverage = selection.coverage(x, y);
-                    if (coverage == 0) continue;
-                    try rendered.set(x, y, blend.composite(source.get(x, y), rendered.get(x, y), .normal, coverage));
-                };
-            }
-            return rendered;
+            return result;
         },
     }
 }
@@ -188,7 +221,7 @@ fn writeRequest(io: Io, file: Io.File, request: []const u8) !void {
     try file.writeStreamingAll(io, request);
 }
 
-fn exchange(allocator: Allocator, io: Io, child: *std.process.Child, request: []const u8, width: u32, height: u32, deadline: Io.Timeout) ![]u8 {
+fn exchange(allocator: Allocator, io: Io, child: *std.process.Child, request: []const u8, response_limit: usize, deadline: Io.Timeout) ![]u8 {
     // Write the request from a separate task: a host that never reads its input
     // must not block the caller, and the write fails cleanly once the child is
     // killed on timeout.
@@ -202,9 +235,6 @@ fn exchange(allocator: Allocator, io: Io, child: *std.process.Child, request: []
     errdefer _ = writing.cancel(io) catch {};
     errdefer child.kill(io);
     const stdout_reader = streams.reader(0);
-    const pixels = std.math.mul(usize, @as(usize, width), height) catch return error.InvalidDimensions;
-    const raw = std.math.mul(usize, pixels, 4) catch return error.InvalidDimensions;
-    const response_limit = @min(maximum_response_bytes, std.base64.standard.Encoder.calcSize(raw) + 4096);
     while (true) {
         streams.fill(1, deadline) catch |err| switch (err) {
             error.Timeout => return error.HostTimedOut,
@@ -323,6 +353,27 @@ test "selection ROI is the selection bounds and an empty selection skips the hos
     var result = try render(std.testing.allocator, std.testing.io, options, source);
     defer result.deinit();
     try std.testing.expect(result.get(1, 1).eql(source.get(1, 1)));
+}
+
+test "describe returns validated property metadata and rejects mismatched responses" {
+    const options: Options = .{ .dotnet = "node", .host = "tests/pdn-fixture.mjs", .paint_net_directory = "unused", .plugin = "describe", .type_name = "Fixture" };
+    const response = describe(std.testing.allocator, std.testing.io, options) catch |err| switch (err) {
+        error.FileNotFound => return error.SkipZigTest,
+        else => return err,
+    };
+    defer std.testing.allocator.free(response);
+    var parsed = try std.json.parseFromSlice(JsonDescription, std.testing.allocator, response, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("Fixture", parsed.value.typeName);
+    try std.testing.expectEqual(@as(usize, 1), parsed.value.properties.len);
+    try std.testing.expectEqualStrings("Amount1", parsed.value.properties[0].name);
+    try std.testing.expectEqualStrings("number", parsed.value.properties[0].kind);
+    try std.testing.expectEqualStrings("2", parsed.value.properties[0].defaultValue);
+    for ([_][:0]const u8{ "describe-bad-type", "describe-bad-kind" }) |mode| {
+        var invalid = options;
+        invalid.plugin = mode;
+        try std.testing.expectError(error.InvalidHostResponse, describe(std.testing.allocator, std.testing.io, invalid));
+    }
 }
 
 test "process deadline covers blocked input and closed output before exit" {

@@ -2,9 +2,11 @@ using PaintZ.PdnCompat;
 
 namespace PaintZ.SamplePlugin;
 
-public sealed class InvertEffect : IPaintZEffect
+public sealed class InvertEffect : IPaintZEffectWithProperties
 {
     public string Id => "paintz.sample.invert";
+
+    public IReadOnlyList<EffectProperty> DescribeProperties() => [new("Amount", "number", "1")];
 
     public RgbaSurface Render(RgbaSurface source, EffectContext context, CancellationToken cancellationToken)
     {

@@ -14,6 +14,7 @@ const usage =
     \\  paint-z demo [output.png]
     \\  paint-z convert <input.pzdoc|ora|pdn|psd|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|psd|png|ppm|bmp|tga|jpg|jpeg>
     \\  paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value ...]
+    \\  paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
     \\  paint-z effects
     \\
     \\Script commands (one per line, a line starting with '#' is a comment):
@@ -590,6 +591,19 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, command, "effects")) {
             try stdout.writeAll(effect_names ++ "\n");
             break :result {};
+        } else if (std.mem.eql(u8, command, "pdn-describe")) {
+            if (arguments.len != 7) break :result error.InvalidArguments;
+            const description = paintz.pdn.describe(init.gpa, init.io, .{
+                .dotnet = arguments[2],
+                .host = arguments[3],
+                .paint_net_directory = arguments[4],
+                .plugin = arguments[5],
+                .type_name = arguments[6],
+            }) catch |err| break :result err;
+            defer init.gpa.free(description);
+            try stdout.writeAll(description);
+            try stdout.writeAll("\n");
+            break :result {};
         } else if (std.mem.eql(u8, command, "help") or std.mem.eql(u8, command, "--help") or std.mem.eql(u8, command, "-h")) {
             try stdout.writeAll(usage);
             break :result {};
@@ -604,7 +618,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 test "usage text lists every implemented subcommand" {
-    inline for (.{ "info", "export", "script", "demo", "pdn-effect" }) |command| {
+    inline for (.{ "info", "export", "script", "demo", "pdn-effect", "pdn-describe" }) |command| {
         try std.testing.expect(std.mem.indexOf(u8, usage, command) != null);
     }
 }
