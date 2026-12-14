@@ -20,71 +20,80 @@ try
 
     AssemblyLoadContext.Default.Resolving += (_, name) =>
     {
+        if (name.Name is null) return null;
         var candidate = Path.Combine(paintNetDirectory, $"{name.Name}.dll");
         return File.Exists(candidate) ? AssemblyLoadContext.Default.LoadFromAssemblyPath(candidate) : null;
     };
-
     var coreAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Core");
     LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Effects");
     LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Effects.Legacy");
     var effectsCoreAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Effects.Core");
     var primitiveAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Primitives");
-    var pluginAssembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(pluginPath);
-    var effectType = pluginAssembly.GetType(request.TypeName, throwOnError: true)!;
-    var effect = Activator.CreateInstance(effectType)!;
-    ConfigureEffectServices(effect, effectType, paintNetDirectory);
-    if (request.Action == "describe")
+    var pluginLoadContext = new PluginLoadContext(pluginPath, paintNetDirectory);
+    try
     {
-        var descriptors = DescribeProperties(effect, effectType);
-        await JsonSerializer.SerializeAsync(Console.OpenStandardOutput(), new DescribeResponse(1, request.TypeName, descriptors), jsonOptions);
+        var pluginAssembly = pluginLoadContext.LoadFromAssemblyPath(pluginPath);
+        var effectType = pluginAssembly.GetType(request.TypeName, throwOnError: true)!;
+        var effect = Activator.CreateInstance(effectType)!;
+        using var effectLifetime = effect as IDisposable;
+        ConfigureEffectServices(effect, effectType, paintNetDirectory);
+        if (request.Action == "describe")
+        {
+            var descriptors = DescribeProperties(effect, effectType);
+            await JsonSerializer.SerializeAsync(Console.OpenStandardOutput(), new DescribeResponse(1, request.TypeName, descriptors), jsonOptions);
+            return 0;
+        }
+        if (request.Action != "render") throw new InvalidDataException("Unsupported operation.");
+        var surfaceType = coreAssembly.GetType("PaintDotNet.Surface", throwOnError: true)!;
+        var colorType = coreAssembly.GetType("PaintDotNet.ColorBgra", throwOnError: true)!;
+        var renderArgsType = coreAssembly.GetType("PaintDotNet.RenderArgs", throwOnError: true)!;
+        var sourceSurface = Activator.CreateInstance(surfaceType, request.Width, request.Height)!;
+        var destinationSurface = Activator.CreateInstance(surfaceType, request.Width, request.Height)!;
+        var sourcePixels = Convert.FromBase64String(request.Pixels);
+        var colorIndexer = surfaceType.GetProperties().Single(property => property.Name == "Item" && property.GetIndexParameters().Length == 2 && property.GetIndexParameters().All(parameter => parameter.ParameterType == typeof(int)));
+        for (var y = 0; y < request.Height; y++)
+        for (var x = 0; x < request.Width; x++)
+        {
+            var offset = (y * request.Width + x) * 4;
+            var color = Activator.CreateInstance(colorType)!;
+            colorType.GetField("Bgra")!.SetValue(color, PackBgra(sourcePixels, offset));
+            colorIndexer.SetValue(sourceSurface, color, [x, y]);
+        }
+
+        using var sourceArgs = (IDisposable)Activator.CreateInstance(renderArgsType, sourceSurface)!;
+        using var destinationArgs = (IDisposable)Activator.CreateInstance(renderArgsType, destinationSurface)!;
+        var environmentType = effectsCoreAssembly.GetType("PaintDotNet.Effects.EffectEnvironmentParameters", throwOnError: true)!;
+        var environment = environmentType.GetProperty("DefaultParameters", BindingFlags.Static | BindingFlags.Public)!.GetValue(null)!;
+        var selectionInfo = CreateSelectionInfo(effectsCoreAssembly, coreAssembly, primitiveAssembly, request.Roi);
+        environmentType.GetField("selectionInfo", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(environment, selectionInfo);
+        var environmentProperty = effectType.BaseType!.GetProperty("EnvironmentParameters", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
+        (environmentProperty.SetMethod ?? environmentProperty.GetSetMethod(nonPublic: true))!.Invoke(effect, [environment]);
+
+        var token = CreateConfigToken(effect, effectType, effectsCoreAssembly, request.Properties);
+        effectType.GetMethod("SetRenderInfo", BindingFlags.Instance | BindingFlags.Public)!.Invoke(effect, [token, destinationArgs, sourceArgs]);
+
+        var render = effectType.GetMethods(BindingFlags.Instance | BindingFlags.Public).Single(method => method.Name == "Render" && method.GetParameters().Length == 6);
+        var rois = new[] { new Rectangle(request.Roi.X, request.Roi.Y, request.Roi.Width, request.Roi.Height) };
+        render.Invoke(effect, [token, destinationArgs, sourceArgs, rois, 0, rois.Length]);
+        if (renderArgsType.GetProperty("Surface")?.GetValue(destinationArgs) is null)
+            throw new InvalidDataException("The effect did not produce a destination surface.");
+
+        var output = new byte[sourcePixels.Length];
+        for (var y = 0; y < request.Height; y++)
+        for (var x = 0; x < request.Width; x++)
+        {
+            var offset = (y * request.Width + x) * 4;
+            var color = colorIndexer.GetValue(destinationSurface, [x, y])!;
+            UnpackBgra((uint)colorType.GetField("Bgra")!.GetValue(color)!, output, offset);
+        }
+
+        await JsonSerializer.SerializeAsync(Console.OpenStandardOutput(), new Response(1, request.Width, request.Height, Convert.ToBase64String(output)), jsonOptions);
         return 0;
     }
-    if (request.Action != "render") throw new InvalidDataException("Unsupported operation.");
-    var surfaceType = coreAssembly.GetType("PaintDotNet.Surface", throwOnError: true)!;
-    var colorType = coreAssembly.GetType("PaintDotNet.ColorBgra", throwOnError: true)!;
-    var renderArgsType = coreAssembly.GetType("PaintDotNet.RenderArgs", throwOnError: true)!;
-    var sourceSurface = Activator.CreateInstance(surfaceType, request.Width, request.Height)!;
-    var destinationSurface = Activator.CreateInstance(surfaceType, request.Width, request.Height)!;
-    var sourcePixels = Convert.FromBase64String(request.Pixels);
-    var colorIndexer = surfaceType.GetProperties().Single(property => property.Name == "Item" && property.GetIndexParameters().Length == 2 && property.GetIndexParameters().All(parameter => parameter.ParameterType == typeof(int)));
-    for (var y = 0; y < request.Height; y++)
-    for (var x = 0; x < request.Width; x++)
+    finally
     {
-        var offset = (y * request.Width + x) * 4;
-        var color = Activator.CreateInstance(colorType)!;
-        colorType.GetField("Bgra")!.SetValue(color, PackBgra(sourcePixels, offset));
-        colorIndexer.SetValue(sourceSurface, color, [x, y]);
+        pluginLoadContext.Unload();
     }
-
-    using var sourceArgs = (IDisposable)Activator.CreateInstance(renderArgsType, sourceSurface)!;
-    using var destinationArgs = (IDisposable)Activator.CreateInstance(renderArgsType, destinationSurface)!;
-    var environmentType = effectsCoreAssembly.GetType("PaintDotNet.Effects.EffectEnvironmentParameters", throwOnError: true)!;
-    var environment = environmentType.GetProperty("DefaultParameters", BindingFlags.Static | BindingFlags.Public)!.GetValue(null)!;
-    var selectionInfo = CreateSelectionInfo(effectsCoreAssembly, coreAssembly, primitiveAssembly, request.Roi);
-    environmentType.GetField("selectionInfo", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(environment, selectionInfo);
-    var environmentProperty = effectType.BaseType!.GetProperty("EnvironmentParameters", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
-    (environmentProperty.SetMethod ?? environmentProperty.GetSetMethod(nonPublic: true))!.Invoke(effect, [environment]);
-
-    var token = CreateConfigToken(effect, effectType, effectsCoreAssembly, request.Properties);
-    effectType.GetMethod("SetRenderInfo", BindingFlags.Instance | BindingFlags.Public)!.Invoke(effect, [token, destinationArgs, sourceArgs]);
-
-    var render = effectType.GetMethods(BindingFlags.Instance | BindingFlags.Public).Single(method => method.Name == "Render" && method.GetParameters().Length == 6);
-    var rois = new[] { new Rectangle(request.Roi.X, request.Roi.Y, request.Roi.Width, request.Roi.Height) };
-    render.Invoke(effect, [token, destinationArgs, sourceArgs, rois, 0, rois.Length]);
-    if (renderArgsType.GetProperty("Surface")?.GetValue(destinationArgs) is null)
-        throw new InvalidDataException("The effect did not produce a destination surface.");
-
-    var output = new byte[sourcePixels.Length];
-    for (var y = 0; y < request.Height; y++)
-    for (var x = 0; x < request.Width; x++)
-    {
-        var offset = (y * request.Width + x) * 4;
-        var color = colorIndexer.GetValue(destinationSurface, [x, y])!;
-        UnpackBgra((uint)colorType.GetField("Bgra")!.GetValue(color)!, output, offset);
-    }
-
-    await JsonSerializer.SerializeAsync(Console.OpenStandardOutput(), new Response(1, request.Width, request.Height, Convert.ToBase64String(output)), jsonOptions);
-    return 0;
 }
 catch (Exception error)
 {

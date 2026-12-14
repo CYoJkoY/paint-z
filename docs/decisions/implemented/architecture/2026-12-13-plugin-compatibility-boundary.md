@@ -23,6 +23,7 @@ Paint.NET 5.2.1 便携包的 `Effects` 目录为空。两个经典插件均来�
 7. 已达成：隔离宿主可加载真实 Paint.NET 经典 Effect DLL 并通过像素兼容测试（`tests/pdn-real.mjs`，Paint.NET 5.2.1 `Flip.dll`，3×2 RGBA 逐字节断言，含越界 ROI 拒绝）；Zig CLI 能管理宿主进程，覆盖活动图层像素往返、硬超时、异常回滚与进程退出；兼容层不在 Zig 核心中引入 `PaintDotNet.*` 类型。`src/pdn.zig` 的进程夹具测试断言协议版本、ROI 字段、不透明与半透明选择的结果裁切，以及空选区不调用宿主。
 8. 协议版本 3 携带效果属性：请求的 `properties` 是以 Paint.NET 属性名为键的有限浮点数映射。宿主对 `PropertyBasedEffect` 调用其公开 `CreatePropertyCollection`，用 `PropertyCollection.TryGetProperty` 按名查找，以最具体的可写 `Property.Value` 赋值（按声明的值类型转换为布尔、整数、浮点或枚举），再构造 `PropertyBasedEffectConfigToken` 并先调用 `SetRenderInfo(token, destination, source)`，最后把同一 token 传给六参数 `Render`。未知属性名或非有限值在渲染前失败，不返回部分结果。属性型插件需要的运行时服务由宿主注入；在 `.NET 11` 下 `GaussianBlurPlus.dll` 已通过真实像素测试，属性值经自定义宿主协议另有端到端测试。
 9. 真实宿主增加协议级 `action: "describe"`：实例化效果并创建属性集合，通过 `PropertyNames` 与 `TryGetProperty` 返回属性名、`Value` 的类型类别、默认值及枚举成员。它只提供基础反射信息，不从属性类猜测数值范围，不声称可构造 IndirectUI。测试在真实 Paint.NET 安装存在时验证 `Flip.dll` 返回空属性列表，并验证 `GaussianBlurPlus.dll` 暴露数值属性。Zig 客户端以 `pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>` 复用 `render` 的进程截止时间、退出码与响应大小限制，并在打印前校验协议版本、回显类型名与属性类别；自定义 .NET 8 宿主通过 `IPaintZEffectWithProperties` 为样本插件提供同样的发现路径。属性编辑 UI 与设置持久化仍未实现。
+10. 真实经典宿主为每个插件建立可回收 `AssemblyLoadContext`，通过 `AssemblyDependencyResolver` 在插件目录解析托管与原生依赖；`PaintDotNet.*` 与 `paintdotnet` 始终复用默认上下文中由 Paint.NET 安装目录加载的程序集，以免插件与宿主持有不同的 API 类型身份。非 Paint.NET 依赖不再进入默认上下文。CLI 将文档选择蒙版按活动图层累计偏移采样到局部坐标，再交给插件 ROI 和选区混合流程，使偏移图层上选择的位置与渲染像素一致。两者不改变协议版本；此 ALC 是依赖与类型身份边界，不是安全沙箱，每次调用仍以独立进程运行。
 
 ## Alternatives considered
 
@@ -32,7 +33,7 @@ Paint.NET 5.2.1 便携包的 `Effects` 目录为空。两个经典插件均来�
 
 ## Consequences
 
-分离宿主隔离 CLR 生命周期和兼容代码；Zig CLI 当前可以调用经典 Effect 并在失败时丢弃事务。代价是跨进程复制完整图像、需要管理独立运行时，并且不能覆盖依赖 Windows 专属设施的插件。describe 元数据为后续设置 UI 提供输入，但当前不构造控件、不暴露未验证范围，也不持久化设置。JSON/base64 协议有内存复制开销，也没有进程权限收缩或区域更新机制；该进程边界不是安全沙箱。当前 CLI 把选择边界框作为 ROI 交给宿主，并在宿主返回后按文档选择（含羽化覆盖率）合成插件输出；宿主仍渲染整层画布。协议版本 3 可按属性名为经典 `PropertyBasedEffect` 赋有限浮点值并运行 `SetRenderInfo`；枚举值设置、属性编辑器、IndirectUI 和 `EffectConfigDialog` 仍未实现。将 CLR 直接嵌入 Wasm 不可行，因此浏览器要么使用不同的受限 ABI，要么明确标记不支持原生 PDN DLL。
+分离宿主隔离 CLR 生命周期和兼容代码；Zig CLI 当前可以调用经典 Effect 并在失败时丢弃事务。插件专用 ALC 避免依赖进入默认上下文，但不隔离文件、网络、进程或原生代码权限。代价是跨进程复制完整图像、需要管理独立运行时，并且不能覆盖依赖 Windows 专属设施的插件。describe 元数据为后续设置 UI 提供输入，但当前不构造控件、不暴露未验证范围，也不持久化设置。JSON/base64 协议有内存复制开销，也没有进程权限收缩或区域更新机制；该进程边界不是安全沙箱。当前 CLI 把选择边界框作为 ROI 交给宿主，并在宿主返回后按文档选择（含羽化覆盖率）合成插件输出；宿主仍渲染整层画布。协议版本 3 可按属性名为经典 `PropertyBasedEffect` 赋有限浮点值并运行 `SetRenderInfo`；枚举值设置、属性编辑器、IndirectUI 和 `EffectConfigDialog` 仍未实现。将 CLR 直接嵌入 Wasm 不可行，因此浏览器要么使用不同的受限 ABI，要么明确标记不支持原生 PDN DLL。
 
 ## Risks
 

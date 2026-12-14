@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
 const paintNetDirectory = process.env.PAINTNET_DIR;
@@ -17,6 +17,13 @@ const build = spawnSync(dotnet, ['build', 'pdn-host/PaintZ.RealPdnHost/PaintZ.Re
 assert.equal(build.status, 0, `${build.stdout}\n${build.stderr}`);
 
 const host = `${output}/bin/PaintZ.RealPdnHost/debug/PaintZ.RealPdnHost.dll`;
+const pluginDirectory = `${output}/real-plugin`;
+mkdirSync(pluginDirectory, { recursive: true });
+const pluginCopy = `${pluginDirectory}/Flip.dll`;
+copyFileSync(plugin, pluginCopy);
+for (const name of readdirSync(paintNetDirectory).filter((entry) => entry.endsWith('.dll'))) {
+  copyFileSync(`${paintNetDirectory}/${name}`, `${pluginDirectory}/${name}`);
+}
 const source = [
   10, 20, 30, 255, 40, 50, 60, 128, 70, 80, 90, 64,
   100, 110, 120, 255, 130, 140, 150, 128, 160, 170, 180, 64,
@@ -30,7 +37,7 @@ const request = {
   properties: {},
   pixels: Buffer.from(source).toString('base64'),
 };
-const result = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
+const result = spawnSync(dotnet, [host, paintNetDirectory, pluginCopy], {
   input: JSON.stringify(request),
   encoding: 'utf8',
   env: { ...process.env, DOTNET_ReadyToRun: '0' },
@@ -51,11 +58,52 @@ const describe = (typeName, pluginPath) => spawnSync(dotnet, [host, paintNetDire
   env: { ...process.env, DOTNET_ReadyToRun: '0' },
 });
 
-const flipDescription = describe('Flip.FlipHEffect', plugin);
+const flipDescription = describe('Flip.FlipHEffect', pluginCopy);
 assert.equal(flipDescription.status, 0, flipDescription.stderr);
 assert.deepEqual(JSON.parse(flipDescription.stdout).properties, []);
 
-const malformed = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
+if (process.env.PAINTZ_CLI || process.env.PAINTZ_REQUIRE_PDN_SAMPLES === '1') {
+  const cli = process.env.PAINTZ_CLI;
+  assert.ok(cli && existsSync(cli), 'CI must build the Zig CLI for real plugin integration');
+  const run = (...args) => spawnSync(cli, args, {
+    env: { ...process.env, DOTNET_ReadyToRun: '0' }, encoding: 'utf8', timeout: 60000,
+  });
+  const script = `${output}/offset.txt`;
+  const project = `${output}/offset.pzdoc`;
+  const image = `${output}/offset.ppm`;
+  const prepare = (locked) => {
+    writeFileSync(script, [
+      'new 6 2',
+      'json {"op":"add_group"}',
+      `json {"op":"layer","offset_x":2,"locked":${locked}}`,
+      'add-layer Child',
+      'fill #00ff00',
+      'rect #ff0000 1 0 2 2 filled',
+      'rect #ffff00 3 0 4 2 filled',
+      'rect #0000ff 4 0 5 2 filled',
+      'json {"op":"layer","parent":2,"offset_x":-1}',
+      'select-rect 2 0 6 2',
+      'select-rect 3 0 4 2 subtract',
+    ].join('\n'));
+    const created = run('script', script, project);
+    assert.equal(created.status, 0, created.stderr);
+  };
+  const flip = () => run('pdn-effect', project, image, dotnet, host, paintNetDirectory, pluginCopy, request.typeName);
+  prepare(false);
+  const flipped = flip();
+  assert.equal(flipped.status, 0, flipped.stderr);
+  const expectedRow = Buffer.from('ffffff00ff000000ff00ff0000ff00ff0000', 'hex');
+  const expected = Buffer.concat([Buffer.from('P6\n6 2\n255\n'), expectedRow, expectedRow]);
+  assert.deepEqual(readFileSync(image), expected, 'Flip uses layer-local bounds and preserves the hole in the mask');
+  prepare(true);
+  const locked = flip();
+  assert.notEqual(locked.status, 0);
+  assert.match(locked.stderr, /LayerLocked/);
+  assert.deepEqual(readFileSync(image), expected, 'a rejected edit must preserve the previous export');
+  console.log('PASS: Zig CLI, nested offsets, non-rectangular selection, real Flip.dll and locked group rollback');
+}
+
+const malformed = spawnSync(dotnet, [host, paintNetDirectory, pluginCopy], {
   input: JSON.stringify({ ...request, pixels: Buffer.from([1, 2]).toString('base64') }),
   encoding: 'utf8',
   env: { ...process.env, DOTNET_ReadyToRun: '0' },
@@ -63,7 +111,7 @@ const malformed = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
 assert.notEqual(malformed.status, 0, 'invalid images must fail before plugin execution');
 assert.equal(malformed.stdout, '', 'failed plugin calls must not return partial output');
 
-const badRoi = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
+const badRoi = spawnSync(dotnet, [host, paintNetDirectory, pluginCopy], {
   input: JSON.stringify({ ...request, roi: { x: 2, y: 0, width: 2, height: 2 } }),
   encoding: 'utf8',
   env: { ...process.env, DOTNET_ReadyToRun: '0' },
@@ -71,7 +119,7 @@ const badRoi = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
 assert.notEqual(badRoi.status, 0, 'regions outside the surface must be rejected');
 assert.equal(badRoi.stdout, '', 'rejected regions must not return partial output');
 
-const unknownProperty = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
+const unknownProperty = spawnSync(dotnet, [host, paintNetDirectory, pluginCopy], {
   input: JSON.stringify({ ...request, properties: { Radius: 1 } }),
   encoding: 'utf8',
   env: { ...process.env, DOTNET_ReadyToRun: '0' },

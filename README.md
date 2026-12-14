@@ -78,7 +78,7 @@ Real discovery is asserted for the sample GaussianBlurPlus plugin in
   the `Paint.NET.Plugin.SDK` `BitmapEffect` (CPU) as the replacement for the
   classic `Effect` base class and adds `GpuEffect` (Direct2D) APIs, none of
   which this host implements; property UI (IndirectUI),
-  `EffectConfigDialog`, FileType and GPU effects, plug-in dependencies,
+  `EffectConfigDialog`, FileType and GPU effects,
 per-pixel selection coverage and region-limited rendering, and non-Windows
 platforms remain unsupported. The process
 boundary manages lifecycle and timeouts but is not a security sandbox. See
@@ -119,7 +119,7 @@ matching .NET 11 SDK/runtime and a built `PaintZ.RealPdnHost.dll`; build it with
 assemblies. The command processes the full active layer before clipping to the
 document selection; named numeric properties are passed to classic
 `PropertyBasedEffect` plugins. IndirectUI settings dialogs, file type plugins,
-GPU plugins and plugin-dependency isolation are not implemented.
+GPU plugins, IndirectUI settings dialogs and FileType plugins are not implemented. Managed plugin dependencies are resolved from the plugin directory in a collectible load context; PaintDotNet API assemblies stay shared with the default context. Offset layers map the selection into layer coordinates before the effect runs.
 `pdn-describe` queries the same host without opening an image and prints the
 effect's discoverable properties as JSON (name, value kind, default value and
 enum choices). It validates the host response before printing it; it does not
