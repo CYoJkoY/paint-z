@@ -3,6 +3,11 @@
 /zig-cache/
 /zig-out/
 
+# Node packages installed by CI or local test runs
+/node_modules/
+/package.json
+/package-lock.json
+
 # Compiled artifacts
 *.o
 *.obj
