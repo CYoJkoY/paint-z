@@ -20,7 +20,7 @@ try
 
     AssemblyLoadContext.Default.Resolving += (_, name) =>
     {
-        if (name.Name is null || !PluginLoadContext.IsPaintNetAssemblyName(name.Name)) return null;
+        if (name.Name is null) return null;
         var candidate = Path.Combine(paintNetDirectory, $"{name.Name}.dll");
         return File.Exists(candidate) ? AssemblyLoadContext.Default.LoadFromAssemblyPath(candidate) : null;
     };
@@ -35,6 +35,7 @@ try
         var pluginAssembly = pluginLoadContext.LoadFromAssemblyPath(pluginPath);
         var effectType = pluginAssembly.GetType(request.TypeName, throwOnError: true)!;
         var effect = Activator.CreateInstance(effectType)!;
+        using var effectLifetime = effect as IDisposable;
         ConfigureEffectServices(effect, effectType, paintNetDirectory);
         if (request.Action == "describe")
         {
