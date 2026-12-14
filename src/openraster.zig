@@ -36,12 +36,52 @@ pub fn isPath(path: []const u8) bool {
 }
 
 pub fn encode(allocator: Allocator, document: Document) ![]u8 {
-    for (document.layers.items) |layer| if (layer.group or layer.parent != null or layer.offset_x != 0 or layer.offset_y != 0) return error.UnsupportedOraStructure;
     if (document.profile != .srgb or document.icc != null) return error.UnsupportedOraProfile;
     return encodeInternal(allocator, document) catch |err| switch (err) {
         error.WriteFailed => error.OutOfMemory,
         else => err,
     };
+}
+
+fn writeLayer(writer: *std.Io.Writer, document: Document, index: usize, active: bool) !void {
+    const layer = document.layers.items[index];
+    const mode = try modeName(layer.mode);
+    if (layer.group) {
+        try writer.writeAll("<stack name=\"");
+        try xml.escape(writer, layer.name);
+        try writer.print("\" opacity=\"{d:.8}\" visibility=\"{s}\" composite-op=\"{s}\" x=\"{d}\" y=\"{d}\" selected=\"{s}\">\n", .{
+            @as(f64, @floatFromInt(layer.opacity)) / 255,
+            if (layer.visible) "visible" else "hidden",
+            mode,
+            layer.offset_x,
+            layer.offset_y,
+            if (active) "true" else "false",
+        });
+        try writeChildren(writer, document, layer.id);
+        try writer.writeAll("</stack>\n");
+    } else {
+        var path_buffer: [64]u8 = undefined;
+        const path = try std.fmt.bufPrint(&path_buffer, "data/layer{d}.png", .{index});
+        try writer.writeAll("<layer name=\"");
+        try xml.escape(writer, layer.name);
+        try writer.print("\" src=\"{s}\" x=\"{d}\" y=\"{d}\" opacity=\"{d:.8}\" visibility=\"{s}\" composite-op=\"{s}\" selected=\"{s}\"/>\n", .{
+            path,
+            layer.offset_x,
+            layer.offset_y,
+            @as(f64, @floatFromInt(layer.opacity)) / 255,
+            if (layer.visible) "visible" else "hidden",
+            mode,
+            if (active) "true" else "false",
+        });
+    }
+}
+
+fn writeChildren(writer: *std.Io.Writer, document: Document, parent: ?u32) anyerror!void {
+    var remaining = document.layers.items.len;
+    while (remaining > 0) {
+        remaining -= 1;
+        if (document.layers.items[remaining].parent == parent) try writeLayer(writer, document, remaining, remaining == document.active);
+    }
 }
 
 fn encodeInternal(allocator: Allocator, document: Document) ![]u8 {
@@ -53,24 +93,17 @@ fn encodeInternal(allocator: Allocator, document: Document) ![]u8 {
     var stack: std.Io.Writer.Allocating = .init(allocator);
     defer stack.deinit();
     try stack.writer.print("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<image version=\"0.0.3\" w=\"{d}\" h=\"{d}\"><stack>\n", .{ document.width, document.height });
-    var remaining = document.layers.items.len;
-    while (remaining > 0) {
-        remaining -= 1;
-        const layer = document.layers.items[remaining];
-        const mode = try modeName(layer.mode);
+    try writeChildren(&stack.writer, document, null);
+    try stack.writer.writeAll("</stack></image>\n");
+    try archive.add("stack.xml", stack.written());
+    for (document.layers.items, 0..) |layer, index| {
+        if (layer.group) continue;
         var path_buffer: [64]u8 = undefined;
-        const path = try std.fmt.bufPrint(&path_buffer, "data/layer{d}.png", .{remaining});
-        try stack.writer.writeAll("<layer name=\"");
-        try xml.escape(&stack.writer, layer.name);
-        try stack.writer.print("\" src=\"{s}\" x=\"0\" y=\"0\" opacity=\"{d:.8}\" visibility=\"{s}\" composite-op=\"{s}\" selected=\"{s}\"/>\n", .{
-            path, @as(f64, @floatFromInt(layer.opacity)) / 255, if (layer.visible) "visible" else "hidden", mode, if (remaining == document.active) "true" else "false",
-        });
+        const path = try std.fmt.bufPrint(&path_buffer, "data/layer{d}.png", .{index});
         const png = try codec.encodePng(allocator, layer.pixels);
         defer allocator.free(png);
         try archive.add(path, png);
     }
-    try stack.writer.writeAll("</stack></image>\n");
-    try archive.add("stack.xml", stack.written());
     var composite = try document.composite();
     defer composite.deinit();
     const merged = try codec.encodePng(allocator, composite);
@@ -136,66 +169,149 @@ fn decodeInternal(allocator: Allocator, bytes: []const u8) !Document {
     const version = image.get("version") orelse return error.InvalidOraStack;
     const parsed_version = std.SemanticVersion.parse(version) catch return error.InvalidOraXml;
     if (parsed_version.major != 0 or parsed_version.minor != 0 or parsed_version.patch > 6) return error.UnsupportedOraVersion;
+    var document: Document = .{ .allocator = allocator, .width = width, .height = height };
+    errdefer document.deinit();
+    var selected: ?usize = null;
+    var pixel_count: u64 = 0;
+    // OpenRaster stores the topmost layer first; paint-z stores bottom-up, so
+    // the whole tree is read into a temporary list and reversed afterwards.
+    // Names and PNG payloads live in an arena so a failed parse frees them all.
+    var pending_arena: std.heap.ArenaAllocator = .init(allocator);
+    defer pending_arena.deinit();
+    var pending: std.ArrayList(Pending) = .empty;
+    defer pending.deinit(pending_arena.allocator());
     const root = try require(&parser, "stack", false);
     if (root.empty) return error.InvalidOraStack;
     if (try opacity(root.get("opacity") orelse "1") != 255 or
         !std.mem.eql(u8, root.get("visibility") orelse "visible", "visible") or
         try parseMode(root.get("composite-op") orelse "svg:src-over") != .normal or
         try number(i32, root.get("x") orelse "0") != 0 or try number(i32, root.get("y") orelse "0") != 0) return error.UnsupportedOraStructure;
-    var document: Document = .{ .allocator = allocator, .width = width, .height = height };
-    errdefer document.deinit();
-    var selected: ?usize = null;
-    var pixel_count: u64 = 0;
+    try readStack(&parser, &archive, pending_arena.allocator(), width, height, &pending, null, &pixel_count, 0);
+    _ = try require(&parser, "image", true);
+    if (try parser.next() != null or pending.items.len == 0) return error.InvalidOraStack;
+    try documentFromPending(&document, allocator, &pending, &selected);
+    return document;
+}
+
+const Pending = struct {
+    name: []u8,
+    png: ?[]u8,
+    group: bool,
+    parent: ?usize,
+    opacity: u8,
+    mode: Mode,
+    visible: bool,
+    offset_x: i32,
+    offset_y: i32,
+    selected: bool,
+};
+
+fn readAttributes(tag: xml.Tag, pending: *Pending) !void {
+    pending.opacity = try opacity(tag.get("opacity") orelse "1");
+    pending.mode = try parseMode(tag.get("composite-op") orelse "svg:src-over");
+    const visibility = tag.get("visibility") orelse "visible";
+    if (!std.mem.eql(u8, visibility, "visible") and !std.mem.eql(u8, visibility, "hidden")) return error.InvalidOraXml;
+    pending.visible = std.mem.eql(u8, visibility, "visible");
+    pending.offset_x = try number(i32, tag.get("x") orelse "0");
+    pending.offset_y = try number(i32, tag.get("y") orelse "0");
+    if (tag.get("selected")) |value| {
+        if (std.mem.eql(u8, value, "true")) {
+            pending.selected = true;
+        } else if (!std.mem.eql(u8, value, "false")) return error.InvalidOraXml;
+    }
+}
+
+fn readStack(parser: *xml.Parser, archive: *zip.Archive, allocator: Allocator, width: u32, height: u32, pending: *std.ArrayList(Pending), parent: ?usize, pixel_count: *u64, depth: usize) !void {
+    if (depth > 32 or pending.items.len >= 256) return error.TooManyLayers;
     while (true) {
         const tag = try parser.next() orelse return error.InvalidOraXml;
-        if (tag.is("stack", true)) break;
-        if (!tag.is("layer", false)) return error.UnsupportedOraStructure;
-        const path = tag.get("src") orelse return error.InvalidOraStack;
-        if (!zip.validPath(path)) return error.InvalidOraPath;
-        if (!std.mem.endsWith(u8, path, ".png")) return error.UnsupportedOraLayer;
-        const entry = archive.find(path) orelse return error.MissingOraLayer;
-        const png = try entry.extract(allocator);
-        defer allocator.free(png);
-        if (png.len < 24 or !std.mem.startsWith(u8, png, "\x89PNG\r\n\x1a\n")) return error.InvalidPng;
-        const source_width = std.mem.readInt(u32, png[16..20], .big);
-        const source_height = std.mem.readInt(u32, png[20..24], .big);
-        try @import("surface.zig").validateDimensions(source_width, source_height);
-        pixel_count += @as(u64, @max(source_width, width)) * @max(source_height, height);
-        if (pixel_count > @import("surface.zig").max_pixels) return error.OraTooLarge;
-        const horizontal = try number(i32, tag.get("x") orelse "0");
-        const vertical = try number(i32, tag.get("y") orelse "0");
-        const name = tag.get("name") orelse "Layer";
-        try document.addLayer(if (name.len == 0) "Layer" else name);
-        const layer = &document.layers.items[document.active];
-        layer.opacity = try opacity(tag.get("opacity") orelse "1");
-        layer.mode = try parseMode(tag.get("composite-op") orelse "svg:src-over");
-        const visibility = tag.get("visibility") orelse "visible";
-        if (!std.mem.eql(u8, visibility, "visible") and !std.mem.eql(u8, visibility, "hidden")) return error.InvalidOraXml;
-        layer.visible = std.mem.eql(u8, visibility, "visible");
-        if (tag.get("selected")) |value| {
-            if (std.mem.eql(u8, value, "true")) {
-                if (selected != null) return error.InvalidOraStack;
-                selected = document.active;
-            } else if (!std.mem.eql(u8, value, "false")) return error.InvalidOraXml;
+        if (tag.is("stack", true)) return;
+        if (!tag.is("stack", false) and !tag.is("layer", false)) return error.UnsupportedOraStructure;
+        const name = tag.get("name") orelse if (tag.is("stack", false)) "Group" else "Layer";
+        if (name.len > 4096) return error.InvalidOraStack;
+        var entry: Pending = .{
+            .name = try allocator.dupe(u8, if (name.len == 0) "Layer" else name),
+            .png = null,
+            .group = tag.is("stack", false),
+            .parent = parent,
+            .opacity = 255,
+            .mode = .normal,
+            .visible = true,
+            .offset_x = 0,
+            .offset_y = 0,
+            .selected = false,
+        };
+        try readAttributes(tag, &entry);
+        if (!entry.group) {
+            const path = tag.get("src") orelse return error.InvalidOraStack;
+            if (!zip.validPath(path)) return error.InvalidOraPath;
+            if (!std.mem.endsWith(u8, path, ".png")) return error.UnsupportedOraLayer;
+            const source = archive.find(path) orelse return error.MissingOraLayer;
+            const png = try source.extract(allocator);
+            if (png.len < 24 or !std.mem.startsWith(u8, png, "\x89PNG\r\n\x1a\n")) return error.InvalidPng;
+            const source_width = std.mem.readInt(u32, png[16..20], .big);
+            const source_height = std.mem.readInt(u32, png[20..24], .big);
+            try @import("surface.zig").validateDimensions(source_width, source_height);
+            pixel_count.* += @as(u64, @max(source_width, width)) * @max(source_height, height);
+            if (pixel_count.* > @import("surface.zig").max_pixels) return error.OraTooLarge;
+            entry.png = png;
         }
-        var source = try codec.decodePng(allocator, png);
-        defer source.deinit();
-        const left = @max(0, -@as(i64, horizontal));
-        const top = @max(0, -@as(i64, vertical));
-        const right = @min(@as(i64, source.width), @as(i64, width) - horizontal);
-        const bottom = @min(@as(i64, source.height), @as(i64, height) - vertical);
-        if (right > left and bottom > top) {
-            for (@intCast(top)..@intCast(bottom)) |row| for (@intCast(left)..@intCast(right)) |column| {
-                try layer.pixels.set(@intCast(@as(i64, @intCast(column)) + horizontal), @intCast(@as(i64, @intCast(row)) + vertical), source.get(@intCast(column), @intCast(row)));
-            };
-        }
-        if (!tag.empty) _ = try require(&parser, "layer", true);
+        try pending.append(allocator, entry);
+        if (entry.group) {
+            if (!tag.empty) try readStack(parser, archive, allocator, width, height, pending, pending.items.len - 1, pixel_count, depth + 1);
+        } else if (!tag.empty) _ = try require(parser, "layer", true);
     }
-    _ = try require(&parser, "image", true);
-    if (try parser.next() != null or document.layers.items.len == 0) return error.InvalidOraStack;
-    std.mem.reverse(@import("document.zig").Layer, document.layers.items);
-    document.active = if (selected) |index| document.layers.items.len - 1 - index else document.layers.items.len - 1;
-    return document;
+}
+
+fn documentFromPending(document: *Document, allocator: Allocator, pending: *std.ArrayList(Pending), selected: *?usize) !void {
+    if (pending.items.len > 256) return error.TooManyLayers;
+    {
+        var groups: usize = 0;
+        for (pending.items) |item| if (item.group) {
+            groups += 1;
+        };
+        if (groups == pending.items.len) return error.InvalidOraStack;
+    }
+    // Map the temporary top-down indexes to reversed, bottom-up indexes.
+    const count = pending.items.len;
+    var ids = try allocator.alloc(u32, count);
+    defer allocator.free(ids);
+    @memset(ids, 0);
+    for (0..count) |index| {
+        const item = &pending.items[count - 1 - index];
+        try document.addLayer(item.name);
+        const layer = &document.layers.items[document.active];
+        ids[index] = layer.id;
+        layer.group = item.group;
+        if (!item.group) {
+            var source = try codec.decodePng(allocator, item.png.?);
+            defer source.deinit();
+            const left = @max(0, -@as(i64, item.offset_x));
+            const top = @max(0, -@as(i64, item.offset_y));
+            const right = @min(@as(i64, source.width), @as(i64, document.width) - item.offset_x);
+            const bottom = @min(@as(i64, source.height), @as(i64, document.height) - item.offset_y);
+            if (right > left and bottom > top) {
+                for (@intCast(top)..@intCast(bottom)) |row| for (@intCast(left)..@intCast(right)) |column| {
+                    // Pixels stay layer-local; the layer offset is applied once at composite time.
+                    try layer.pixels.set(@intCast(column), @intCast(row), source.get(@intCast(column), @intCast(row)));
+                };
+            }
+        }
+        layer.offset_x = item.offset_x;
+        layer.offset_y = item.offset_y;
+        layer.opacity = item.opacity;
+        layer.mode = item.mode;
+        layer.visible = item.visible;
+        if (item.selected) {
+            if (selected.* != null) return error.InvalidOraStack;
+            selected.* = document.active;
+        }
+    }
+    for (0..count) |index| {
+        const item = pending.items[count - 1 - index];
+        if (item.parent) |parent| document.layers.items[index].parent = ids[count - 1 - parent];
+    }
+    document.active = selected.* orelse (count - 1);
 }
 
 fn roundTrip(allocator: Allocator) !void {
@@ -275,15 +391,21 @@ test "OpenRaster offsets clip signed extremes, XML entities and paired layers" {
     try std.testing.expectEqualStrings("XY & 中文", document.layers.items[1].name);
     try std.testing.expectEqual(128, document.layers.items[1].opacity);
     try std.testing.expect(!document.layers.items[1].visible);
-    try std.testing.expect(document.layers.items[1].pixels.get(0, 0).eql(.white));
+    // Offsets are preserved on the layer and applied once at composite time.
+    try std.testing.expectEqual(-1, document.layers.items[1].offset_x);
+    try std.testing.expectEqual(-1, document.layers.items[1].offset_y);
+    try std.testing.expect(document.layers.items[1].pixels.get(0, 0).eql(.transparent));
+    try std.testing.expect(document.layers.items[1].pixels.get(1, 1).eql(.white));
     try std.testing.expectEqual(0, document.layers.items[0].pixels.allocatedTiles());
-    try std.testing.expect(document.layers.items[1].pixels.get(1, 1).eql(.transparent));
+    var composite = try document.composite();
+    defer composite.deinit();
+    try std.testing.expect(composite.get(0, 0).eql(.transparent));
 }
 
 test "OpenRaster rejects damaged archives, invalid XML and unsupported structure without leaks" {
     const allocator = std.testing.allocator;
     const cases = .{
-        .{ "<image version='0.0.3' w='2' h='2'><stack><stack/></stack></image>", error.UnsupportedOraStructure },
+        .{ "<image version='0.0.3' w='2' h='2'><stack><stack/></stack></image>", error.InvalidOraStack },
         .{ "<image version='0.0.3' w='2' h='2'><stack><layer src='../evil.png'/></stack></image>", error.InvalidOraPath },
         .{ "<!DOCTYPE image [<!ENTITY x SYSTEM 'file:///secret'>]><image/>", error.InvalidOraXml },
         .{ "<image w='2' w='3' h='2' version='0.0.3'><stack/></image>", error.InvalidOraXml },
@@ -295,6 +417,9 @@ test "OpenRaster rejects damaged archives, invalid XML and unsupported structure
         .{ "<image version='0.0.3' w='2' h='2'><stack><layer src='data/p.png'/></stack></image><image/>", error.InvalidOraStack },
         .{ "<image version='0.0.3' w='2' h='2'><stack></stack></image>", error.InvalidOraStack },
         .{ "<image version='0.0.3' w='99999999' h='2'><stack></stack></image>", error.InvalidDimensions },
+        .{ "<image version='0.0.3' w='2' h='2'><stack opacity='0.5'><layer src='data/p.png'/></stack></image>", error.UnsupportedOraStructure },
+        .{ "<image version='0.0.3' w='2' h='2'><stack x='3'><layer src='data/p.png'/></stack></image>", error.UnsupportedOraStructure },
+        .{ "<image version='0.0.3' w='2' h='2'><stack><layer src='data/p.png' selected='true'/><layer src='data/p.png' selected='true'/></stack></image>", error.InvalidOraStack },
     };
     inline for (cases) |case| {
         const bytes = try fixture(allocator, case[0], mimetype, "data/p.png");
@@ -328,4 +453,71 @@ test "OpenRaster covers portable modes and rejects unsupported export modes" {
             try std.testing.expectEqual(mode, decoded.layers.items[0].mode);
         } else |_| try std.testing.expectError(error.UnsupportedOraBlendMode, encode(std.testing.allocator, document));
     }
+}
+
+test "OpenRaster round trips nested groups, offsets and group blend state" {
+    const allocator = std.testing.allocator;
+    var document = try Document.init(allocator, 4, 3);
+    defer document.deinit();
+    try document.activePixels().fill(.white);
+    try document.addLayer("Inner");
+    document.layers.items[document.active].offset_x = 1;
+    document.layers.items[document.active].offset_y = -1;
+    try document.activePixels().set(0, 1, .{ .red = 200, .green = 20, .blue = 50, .alpha = 255 });
+    try document.addLayer("Top");
+    document.layers.items[document.active].mode = .multiply;
+    document.layers.items[document.active].opacity = 100;
+    document.layers.items[document.active].visible = false;
+    try document.addLayer("Nested");
+    const nested_id = document.layers.items[document.active].id;
+    document.layers.items[document.active].group = true;
+    document.layers.items[document.active].opacity = 200;
+    try document.setParent(2, nested_id);
+    try document.addLayer("Group");
+    const source_group_id = document.layers.items[document.active].id;
+    document.layers.items[document.active].group = true;
+    document.layers.items[document.active].offset_x = 2;
+    document.layers.items[document.active].mode = .screen;
+    try document.setParent(1, source_group_id);
+    try document.setParent(3, source_group_id);
+    document.active = 1;
+    const bytes = try encode(allocator, document);
+    defer allocator.free(bytes);
+    var decoded = try decode(allocator, bytes);
+    defer decoded.deinit();
+    try std.testing.expectEqual(5, decoded.layers.items.len);
+    const group_index = for (decoded.layers.items, 0..) |layer, index| {
+        if (layer.group and std.mem.eql(u8, layer.name, "Group")) break index;
+    } else return error.TestUnexpectedResult;
+    try std.testing.expect(decoded.layers.items[group_index].group);
+    try std.testing.expectEqual(2, decoded.layers.items[group_index].offset_x);
+    try std.testing.expectEqual(Mode.screen, decoded.layers.items[group_index].mode);
+    const group_id = decoded.layers.items[group_index].id;
+    const nested_index = for (decoded.layers.items, 0..) |layer, index| {
+        if (layer.group and std.mem.eql(u8, layer.name, "Nested")) break index;
+    } else return error.TestUnexpectedResult;
+    try std.testing.expectEqual(200, decoded.layers.items[nested_index].opacity);
+    try std.testing.expectEqual(group_id, decoded.layers.items[nested_index].parent.?);
+    const decoded_nested_id = decoded.layers.items[nested_index].id;
+    for (decoded.layers.items) |layer| {
+        if (std.mem.eql(u8, layer.name, "Background") or std.mem.eql(u8, layer.name, "Group") or std.mem.eql(u8, layer.name, "Nested")) continue;
+        const expected_parent = if (std.mem.eql(u8, layer.name, "Top")) decoded_nested_id else group_id;
+        try std.testing.expectEqual(expected_parent, layer.parent orelse return error.TestUnexpectedResult);
+    }
+    try std.testing.expectEqualStrings("Top", decoded.layers.items[2].name);
+    try std.testing.expect(!decoded.layers.items[2].visible);
+    try std.testing.expectEqual(100, decoded.layers.items[2].opacity);
+    try std.testing.expectEqual(Mode.multiply, decoded.layers.items[2].mode);
+    const inner = for (decoded.layers.items, 0..) |layer, index| {
+        if (std.mem.eql(u8, layer.name, "Inner")) break index;
+    } else return error.TestUnexpectedResult;
+    try std.testing.expectEqual(1, decoded.layers.items[inner].offset_x);
+    try std.testing.expectEqual(-1, decoded.layers.items[inner].offset_y);
+    var expected = try document.composite();
+    defer expected.deinit();
+    var actual = try decoded.composite();
+    defer actual.deinit();
+    for (0..3) |row| for (0..4) |column| {
+        try std.testing.expect(expected.get(@intCast(column), @intCast(row)).eql(actual.get(@intCast(column), @intCast(row))));
+    };
 }

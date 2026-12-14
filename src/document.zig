@@ -224,8 +224,8 @@ pub const Document = struct {
         var parent = self.layers.items[index].parent;
         while (parent) |id| {
             const layer = self.layers.items[self.layerIndex(id).?];
-            result.horizontal += layer.offset_x;
-            result.vertical += layer.offset_y;
+            result.horizontal +|= layer.offset_x;
+            result.vertical +|= layer.offset_y;
             parent = layer.parent;
         }
         return result;
@@ -264,7 +264,7 @@ pub const Document = struct {
         for (0..self.height) |row| for (0..self.width) |column| {
             const horizontal: i32 = @intCast(column);
             const vertical: i32 = @intCast(row);
-            try sampled.set(horizontal, vertical, composite_pixels.get(horizontal + layer_offset.horizontal, vertical + layer_offset.vertical));
+            try sampled.set(horizontal, vertical, composite_pixels.get(horizontal +| layer_offset.horizontal, vertical +| layer_offset.vertical));
         };
         return sampled;
     }
@@ -276,14 +276,14 @@ pub const Document = struct {
         for (self.layers.items) |layer| {
             if (layer.parent != parent) continue;
             if (!layer.visible or layer.opacity == 0) continue;
-            const horizontal_offset = offset_x + layer.offset_x;
-            const vertical_offset = offset_y + layer.offset_y;
+            const horizontal_offset = offset_x +| layer.offset_x;
+            const vertical_offset = offset_y +| layer.offset_y;
             var children: ?Surface = if (layer.group) try self.compositeChildren(layer.id, horizontal_offset, vertical_offset, depth + 1) else null;
             defer if (children) |*pixels| pixels.deinit();
             for (0..self.height) |row| for (0..self.width) |column| {
                 const horizontal: i32 = @intCast(column);
                 const vertical: i32 = @intCast(row);
-                const pixel = if (children) |pixels| pixels.get(horizontal, vertical) else layer.pixels.get(horizontal - horizontal_offset, vertical - vertical_offset);
+                const pixel = if (children) |pixels| pixels.get(horizontal, vertical) else layer.pixels.get(horizontal -| horizontal_offset, vertical -| vertical_offset);
                 try result.set(horizontal, vertical, blend.composite(result.get(horizontal, vertical), pixel, layer.mode, layer.opacity));
             };
         }

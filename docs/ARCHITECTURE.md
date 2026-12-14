@@ -299,11 +299,12 @@ central-directory cross-checks, CRC32) and a stored-entry writer;
 subset needed for `stack.xml` without accepting DTDs. Export reverses the
 layer list (OpenRaster stacks are top-first) and writes `mimetype` first,
 per-layer PNGs, a merged image and a thumbnail. Import maps signed layer
-offsets onto the canvas with clipping, accepts only flat stacks, and builds a
-new document before replacing anything, so corrupt input is atomic. Export
-rejects groups, non-zero offsets and non-sRGB profiles with
-`UnsupportedOraStructure`/`UnsupportedOraProfile` rather than flattening them
-silently.
+offsets onto layers (pixel data outside the canvas is clipped at composite
+time), reads nested `<stack>` groups with their hierarchy, offsets, opacity
+and blend modes, and builds a new document before replacing anything, so
+corrupt input is atomic. Export writes the same nested structure. Export
+rejects non-sRGB profiles with `UnsupportedOraProfile` rather than changing
+color silently.
 `src/formats.zig` sniffs `PZDOC`, `PDN3`, `PK` and image signatures so the CLI, the
 JSON front end and the browser share one dispatch.
 

@@ -231,16 +231,19 @@ Files are capped at 256 MiB and documents at 256 layers / 64 million pixels.
 MyPaint and others). Export writes the required `mimetype` entry first and
 uncompressed, a `stack.xml`, one PNG per layer under `data/`, plus
 `mergedimage.png` and `Thumbnails/thumbnail.png`. Layer names, visibility,
-opacity and the OpenRaster-compatible blend modes are preserved. Text layers
+opacity, signed layer offsets, nested layer groups (as nested `<stack>`
+elements with their own opacity, blend mode and offset) and the
+OpenRaster-compatible blend modes are preserved. Text layers
 are written as their rendered pixels, so they reopen as ordinary layers;
 selections and lock flags are not part of OpenRaster. A layer using a blend
 mode OpenRaster cannot express (`additive`, `reflect`, ...) makes the export
 fail with `UnsupportedOraBlendMode` instead of silently changing the image.
 
 Import accepts stored and deflated entries, with or without data descriptors,
-flat layer stacks with signed in-canvas offsets (offsets outside the canvas
-are clipped). Nested groups, non-PNG layers and unknown composite modes are
-rejected with an error, and a failed import leaves the open document
+nested group stacks with signed offsets (pixel data outside the canvas is
+clipped), and restores group hierarchy, offsets, opacity and blend modes.
+Non-PNG layers and unknown composite modes are rejected with an error, and a
+failed import leaves the open document
 unchanged. Entry names must be relative UTF-8 paths, the declared sizes are
 capped, and every entry is CRC-checked before use.
 

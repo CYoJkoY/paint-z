@@ -31,10 +31,36 @@ def read_png(data):
             compressed += payload
         offset += length + 12
     raw = zlib.decompress(compressed)
-    stride = width * 4 + 1
-    assert len(raw) == stride * height
-    assert all(raw[row * stride] == 0 for row in range(height))
-    return width, height, b''.join(raw[row * stride + 1:(row + 1) * stride] for row in range(height))
+    stride = width * 4
+    assert len(raw) == (stride + 1) * height
+    rows = []
+    previous = bytearray(stride)
+    for row in range(height):
+        start = row * (stride + 1)
+        kind = raw[start]
+        data = bytearray(raw[start + 1:start + 1 + stride])
+        for index in range(stride):
+            left = data[index - 4] if index >= 4 else 0
+            up = previous[index]
+            corner = previous[index - 4] if index >= 4 else 0
+            if kind == 0:
+                continue
+            if kind == 1:
+                data[index] = (data[index] + left) & 0xff
+            elif kind == 2:
+                data[index] = (data[index] + up) & 0xff
+            elif kind == 3:
+                data[index] = (data[index] + (left + up) // 2) & 0xff
+            elif kind == 4:
+                estimate = left + up - corner
+                distances = (abs(estimate - left), abs(estimate - up), abs(estimate - corner))
+                predictor = (left, up, corner)[distances.index(min(distances))]
+                data[index] = (data[index] + predictor) & 0xff
+            else:
+                raise AssertionError(f'unknown PNG filter {kind}')
+        rows.append(bytes(data))
+        previous = data
+    return width, height, b''.join(rows)
 
 
 class StreamingBuffer(io.BytesIO):
