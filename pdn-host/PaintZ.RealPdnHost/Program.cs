@@ -18,6 +18,15 @@ try
     if (!File.Exists(Path.Combine(paintNetDirectory, "PaintDotNet.Core.dll"))) throw new FileNotFoundException("Paint.NET API assemblies were not found.");
     if (!File.Exists(pluginPath)) throw new FileNotFoundException("Plugin assembly was not found.", pluginPath);
 
+    // Paint.NET API assemblies may depend on each other (for example
+    // PaintDotNet.ComponentModel), so the default context resolves only those names
+    // from the Paint.NET directory. Plugin helper assemblies stay in the plugin context.
+    AssemblyLoadContext.Default.Resolving += (_, name) =>
+    {
+        if (name.Name is null || !IsPaintNetAssemblyName(name.Name)) return null;
+        var candidate = Path.Combine(paintNetDirectory, $"{name.Name}.dll");
+        return File.Exists(candidate) ? AssemblyLoadContext.Default.LoadFromAssemblyPath(candidate) : null;
+    };
     var coreAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Core");
     LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Effects");
     LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Effects.Legacy");

@@ -14,8 +14,7 @@ sealed class PluginLoadContext(string pluginPath, string paintNetDirectory) : As
     protected override Assembly? Load(AssemblyName assemblyName)
     {
         if (assemblyName.Name is null) return null;
-        if (assemblyName.Name.StartsWith("PaintDotNet.", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(assemblyName.Name, "paintdotnet", StringComparison.OrdinalIgnoreCase))
+        if (IsPaintNetAssemblyName(assemblyName.Name))
         {
             var shared = Default.Assemblies.FirstOrDefault(candidate =>
                 string.Equals(candidate.GetName().Name, assemblyName.Name, StringComparison.OrdinalIgnoreCase));
@@ -35,3 +34,7 @@ sealed class PluginLoadContext(string pluginPath, string paintNetDirectory) : As
         return path is null ? nint.Zero : LoadUnmanagedDllFromPath(path);
     }
 }
+
+static bool IsPaintNetAssemblyName(string name) =>
+    name.StartsWith("PaintDotNet", StringComparison.OrdinalIgnoreCase) ||
+    string.Equals(name, "paintdotnet", StringComparison.OrdinalIgnoreCase);
