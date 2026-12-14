@@ -105,3 +105,5 @@ jobs:
         env:
           PAINTZ_PLAYWRIGHT: ${{ github.workspace }}/node_modules/playwright
         run: node tests/browser.mjs
+      - name: Wasm canvas benchmarks
+        run: node tests/benchmark.mjs

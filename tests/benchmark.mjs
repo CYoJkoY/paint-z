@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
+import assert from 'node:assert/strict';
 
 const { instance } = await WebAssembly.instantiate(await readFile('zig-out/web/paint-z.wasm'), {});
 const wasm = instance.exports;
@@ -32,11 +33,51 @@ function measure(name, run, iterations = 15) {
   values.sort((left, right) => left - right);
   const median = values[Math.floor(values.length / 2)];
   const p95 = values[Math.min(values.length - 1, Math.ceil(values.length * 0.95) - 1)];
-  console.log(`${name}: median=${median.toFixed(2)}ms p95=${p95.toFixed(2)}ms n=${iterations}`);
+  console.log(`${name}: median=${median.toFixed(4)}ms p95=${p95.toFixed(4)}ms n=${iterations}`);
+}
+
+function layeredDocument(side) {
+  command({ op: 'new', width: side, height: side });
+  const colors = ['#3677c8', '#ff9944', '#556622', '#22aa88'];
+  for (const [index, color] of colors.entries()) {
+    if (index) command({ op: 'add_layer', name: `Patch ${index}` });
+    const start = index * (side / colors.length);
+    command({ op: 'rectangle', horizontal: start, vertical: start, right: start + 256, bottom: start + 256, filled: true, color });
+  }
+  check(wasm.pz_render());
+  const pixels = result();
+  assert.equal(pixels.length, side * side * 4);
+  assert.deepEqual([...pixels.slice(0, 4)], [54, 119, 200, 255]);
+  const lastPatch = (side * 3 / 4 + 1) * (side + 1) * 4;
+  assert.deepEqual([...pixels.slice(lastPatch, lastPatch + 4)], [34, 170, 136, 255]);
+  return pixels;
+}
+
+function measureEditing() {
+  const side = 2048;
+  const pixels = layeredDocument(side);
+  measure('sparse render 2048x2048 4 layers', () => check(wasm.pz_render()), 20);
+  const dab = { op: 'stroke', diameter: 8, points: [{ horizontal: 80, vertical: 80 }], color: '#ffffff' };
+  measure('stroke + undo 2048x2048', () => {
+    command(dab);
+    command({ op: 'undo' });
+  }, 30);
+  check(wasm.pz_select(1, 0, 0));
+  command({ op: 'new', width: 64, height: 64 });
+  measure('1000 tab round trips without redraw', () => {
+    for (let index = 0; index < 1000; index++) {
+      check(wasm.pz_select(0, 0, 0));
+      check(wasm.pz_select(1, 0, 0));
+    }
+  }, 30);
+  check(wasm.pz_select(0, 0, 0));
+  check(wasm.pz_render());
+  assert.deepEqual(result(), pixels, 'undo and tab switches must preserve the entire composite');
 }
 
 command({ op: 'new', width: 512, height: 512 });
 command({ op: 'rectangle', horizontal: 32, vertical: 32, right: 480, bottom: 480, filled: true, color: '#3677c8' });
 measure('composite 512x512', () => check(wasm.pz_render()));
 measure('project encode 512x512', () => check(wasm.pz_encode(0)), 10);
+measureEditing();
 wasm.pz_dispose();
