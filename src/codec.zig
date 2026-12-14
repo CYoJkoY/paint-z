@@ -388,7 +388,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
     if (std.mem.startsWith(u8, bytes, signature)) return decodePng(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, "P6") or std.mem.startsWith(u8, bytes, "P3")) return decodePpm(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, "BM")) return decodeBmp(allocator, bytes);
-    if (bytes.len >= 2 and bytes[0] == 0xff and bytes[1] == 0xd8) return error.UnsupportedJpeg;
+    if (bytes.len >= 2 and bytes[0] == 0xff and bytes[1] == 0xd8) return jpeg.decode(allocator, bytes);
     return decodeTga(allocator, bytes);
 }
 
@@ -462,14 +462,23 @@ test "BMP, TGA and binary/ASCII PPM round trips" {
     try std.testing.expectEqual(7, binary_back.width);
 }
 
-test "JPEG encodes through the codec while decoding reports the unsupported baseline" {
+test "JPEG round trips through the codec and reports unsupported variants" {
     var image = try Surface.init(std.testing.allocator, 9, 6);
     defer image.deinit();
-    try image.set(1, 1, Color.rgba(200, 30, 40, 255));
+    for (0..image.height) |row| for (0..image.width) |column| {
+        try image.set(@intCast(column), @intCast(row), Color.rgba(@intCast(column * 28), @intCast(row * 42), @intCast(column * 4 + row * 6), 255));
+    };
     const bytes = try encode(std.testing.allocator, image, .jpeg);
     defer std.testing.allocator.free(bytes);
     try std.testing.expect(std.mem.startsWith(u8, bytes, &.{ 0xff, 0xd8 }));
-    try std.testing.expectError(error.UnsupportedJpeg, decode(std.testing.allocator, bytes));
+    var decoded = try decode(std.testing.allocator, bytes);
+    defer decoded.deinit();
+    try std.testing.expectEqual(9, decoded.width);
+    try std.testing.expectEqual(6, decoded.height);
+    const middle = decoded.get(4, 3);
+    try std.testing.expectEqual(255, middle.alpha);
+    try std.testing.expect(@abs(@as(i32, middle.red) - image.get(4, 3).red) <= 24);
+    try std.testing.expectError(error.TruncatedJpeg, decode(std.testing.allocator, bytes[0 .. bytes.len - 40]));
     try std.testing.expectEqual(Format.jpeg, Format.fromPath("painting.JPG").?);
     try std.testing.expectEqual(Format.jpeg, Format.fromPath("painting.jpeg").?);
 }

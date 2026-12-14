@@ -47,6 +47,9 @@ test "document format dispatch preserves layers and rejects unknown outputs" {
     const jpeg = try encode(std.testing.allocator, document, "test.jpg");
     defer std.testing.allocator.free(jpeg);
     try std.testing.expect(std.mem.startsWith(u8, jpeg, &.{ 0xff, 0xd8 }));
-    try std.testing.expectError(error.UnsupportedJpeg, decode(std.testing.allocator, jpeg));
+    var decoded_jpeg = try decode(std.testing.allocator, jpeg);
+    defer decoded_jpeg.deinit();
+    try std.testing.expectEqual(2, decoded_jpeg.width);
+    try std.testing.expectEqual(3, decoded_jpeg.height);
     try std.testing.expectError(error.UnsupportedOutput, encode(std.testing.allocator, document, "test.unknown"));
 }

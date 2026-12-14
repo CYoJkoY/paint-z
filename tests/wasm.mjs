@@ -142,9 +142,9 @@ check(wasm.pz_encode(6));
 const jpeg = result();
 assert.deepEqual([...jpeg.slice(0, 2)], [0xff, 0xd8]);
 assert.deepEqual([...jpeg.slice(-2)], [0xff, 0xd9]);
-input(jpeg, (pointer, length) => assert.equal(wasm.pz_open(pointer, length), 0));
-assert.match(new TextDecoder().decode(result()), /UnsupportedJpeg/);
+input(jpeg, (pointer, length) => check(wasm.pz_open(pointer, length)));
 assert.equal(state().width, 32);
+assert.equal(state().height, 24);
 input(new TextEncoder().encode('8BPS'), (pointer, length) => assert.equal(wasm.pz_open(pointer, length), 0));
 assert.equal(state().width, 32);
 check(wasm.pz_history_thumbnail(state().history_id));
@@ -153,4 +153,4 @@ input(new TextEncoder().encode('{"op":"unknown"}'), (pointer, length) => assert.
 assert.equal(state().width, 32);
 wasm.pz_dispose();
 assert.equal(wasm.pz_length(), 0);
-console.log('PASS: WebAssembly ABI, OpenRaster layers/rendering/rasterized text, atomic import errors, preview, histogram, levels, clipboard, project, four round-trip codecs, JPEG export and disposal');
+console.log('PASS: WebAssembly ABI, OpenRaster layers/rendering/rasterized text, atomic import errors, preview, histogram, levels, clipboard, project, four round-trip codecs, JPEG round trip and disposal');

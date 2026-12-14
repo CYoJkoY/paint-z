@@ -66,19 +66,19 @@ for the verified scope and remaining compatibility gaps.
 ## CLI
 
 ```
-paint-z info <file.pzdoc|pdn|ora|psd|png|ppm|bmp|tga>
-paint-z export <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|png|ppm|bmp|tga>
+paint-z info <file.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg>
+paint-z export <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg> <output.pzdoc|ora|pdn|png|ppm|bmp|tga|jpg|jpeg>
 paint-z script <commands.txt> [output.png]
 paint-z demo [output.png]
-paint-z convert <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|png|ppm|bmp|tga>
+paint-z convert <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg> <output.pzdoc|ora|pdn|png|ppm|bmp|tga|jpg|jpeg>
 paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value ...]
 paint-z effects
 ```
 
 `info` prints document size, layer stack and blend settings. `export` flattens
-the document for single-image outputs (PNG RGBA, PPM opaque over white, BMP or
-TGA) and keeps the layer stack for `.pzdoc`, OpenRaster `.ora` and Paint.NET
-`.pdn` outputs.
+the document for single-image outputs (PNG RGBA, PPM opaque over white, BMP,
+TGA or JPEG) and keeps the layer stack for `.pzdoc`, OpenRaster `.ora` and
+Paint.NET `.pdn` outputs.
 `convert` decodes any supported input into a layered document first.
 `pdn-effect` applies a Paint.NET classic `Effect` to the active layer and saves
 the result. It commits the change as one editor history transaction, clips the
@@ -283,9 +283,10 @@ python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
 - The native text renderer uses a built-in bitmap font limited to printable
   ASCII; the browser UI renders any browser font (including Chinese) and stores
   the rendered pixels alongside the editable text.
-- JPEG export is native in the Zig core (baseline 4:4:4, quality 92, transparency
-  composited over white, `.jpg`/`.jpeg` through the CLI and Wasm ABI); JPEG
-  decoding, WebP, GIF and AVIF remain browser-side.
+- JPEG import and export are native in the Zig core: export is baseline 4:4:4,
+  quality 92, transparency composited over white; import decodes baseline
+  Huffman streams (any sampling factors) and rejects progressive scans, restart
+  intervals and 12-bit precision. WebP, GIF and AVIF remain browser-side.
 - The browser editor and the CLI share the same core, but the UI is intentionally
   a single document with no plugin system.
 

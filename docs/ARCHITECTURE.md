@@ -244,7 +244,13 @@ zlib-wrapped deflate via `std.compress.flate`) and decoder (all five filters, 8/
 grayscale, gray+alpha, RGB, RGBA, palette at 1/2/4/8 bits, `tRNS` transparency,
 strict CRC, trailing-data and truncation checks), plus BMP (24/32-bit,
 `BI_BITFIELDS` alpha masks), TGA (true-colour, RLE, both origins) and PPM P6
-codecs. `src/project.zig` defines the native `PZDOC001`-`PZDOC005` formats with
+codecs. `src/jpeg.zig` encodes baseline 4:4:4 JPEG and decodes baseline Huffman
+streams: DQT/DHT/SOF0-2/SOS parsing, canonical Huffman tables, inverse DCT and
+nearest-neighbour chroma upsampling to opaque RGB. It rejects progressive scans,
+restart intervals, 12-bit precision and multi-scan files with explicit errors.
+The decode test compares against a Pillow-decoded fixture with a per-channel
+tolerance, so encoder and decoder cannot share the same mistake unnoticed.
+`src/project.zig` defines the native `PZDOC001`-`PZDOC005` formats with
 a CRC32 trailer and length validation on decode; `PZDOC004` adds layer ids,
 group parents, offsets, the colour profile and an optional ICC blob, while
 `PZDOC005` persists editable text style.

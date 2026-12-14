@@ -316,3 +316,410 @@ test "JPEG samples composite transparency over white" {
     try std.testing.expectEqual(12, whiteChannel(12, 255));
     try std.testing.expectApproxEqAbs(@as(f64, 133.0235), whiteChannel(12, 128), 0.0001);
 }
+
+test "baseline JPEG decode matches an independent decoder" {
+    const fixture = std.base64.standard.Decoder;
+    const encoded =
+        "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAAIABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDhtA+Fn3f9G/8AHa9C0D4Wfd/0b/x2iirxObYr+Y8jgbibMfd98//Z";
+    const expected = [_][]const u8{
+        "000259 07045d 150661 240764 360368 47046b 57046e 660570 770574 850574 960678 a7067a ba037f c80482 d80586 e0078a",
+        "091b67 111d69 201f6f 2e1f72 401c74 521d77 631e7b 711d7b 821e80 901e80 a11e84 b11e88 c41c8b d31c8e e31d94 eb2096",
+        "0a386c 123a6e 213c73 303c76 433a79 533a7c 643b81 723a81 833b85 913b86 a23b8a b33c8c c5398f d43a92 e43b98 ec3d9c",
+        "08566d 105871 1e5a76 2e5979 40587c 50587f 615982 715784 805986 8e5889 9f598b b1588e c35791 d25895 e1599b ea5b9d",
+        "057871 0d7a74 1d7b7a 2c7c7d 3e7b80 4f7a83 607b86 6e7a88 7e7c8a 8d7a8d 9e7b8f af7b92 c07a94 d07a97 df7b9d e77da1",
+        "049574 0c9778 1c987c 2b9980 3b9684 4e9786 5f978a 6d978b 7e988f 8c978f 9d9894 ad9895 c09698 cf969c de98a2 e69aa4",
+        "08b07c 10b280 20b484 2fb487 40b38c 51b38d 63b292 71b292 82b396 90b297 a1b39b b2b49e c4b1a0 d3b2a3 e2b3a9 eab5ad",
+        "14c889 1cca8d 2ccb91 3bcc95 4cca9a 5cca9b 6fca9f 7dcaa0 8ecaa4 9dcba6 adcba9 beccab d0c9af dfc9b2 eecbb7 f6cdbb",
+    };
+    var bytes: [encoded.len]u8 = undefined;
+    const size = try fixture.calcSizeForSlice(encoded);
+    try fixture.decode(bytes[0..size], encoded);
+    var decoded = try decode(std.testing.allocator, bytes[0..size]);
+    defer decoded.deinit();
+    try std.testing.expectEqual(16, decoded.width);
+    try std.testing.expectEqual(8, decoded.height);
+    for (expected, 0..) |row, y| {
+        var tokens = std.mem.tokenizeScalar(u8, row, ' ');
+        var x: usize = 0;
+        while (tokens.next()) |token| : (x += 1) {
+            const reference: u32 = try std.fmt.parseInt(u32, token, 16);
+            const pixel = decoded.get(@intCast(x), @intCast(y));
+            try std.testing.expectEqual(255, pixel.alpha);
+            try std.testing.expect(@abs(@as(i32, pixel.red) - @as(i32, @intCast((reference >> 16) & 0xff))) <= 20);
+            try std.testing.expect(@abs(@as(i32, pixel.green) - @as(i32, @intCast((reference >> 8) & 0xff))) <= 20);
+            try std.testing.expect(@abs(@as(i32, pixel.blue) - @as(i32, @intCast(reference & 0xff))) <= 20);
+        }
+        try std.testing.expectEqual(@as(usize, 16), x);
+    }
+}
+
+test "JPEG decode rejects progressive scans and restart intervals" {
+    const fixture = std.base64.standard.Decoder;
+    const progressive =
+        "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wgARCAAIABADASIAAhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAAAAUG/8QAFQEBAQAAAAAAAAAAAAAAAAAAAQT/2gAMAwEAAhADEAAAAYWhGP8A/8QAFhAAAwAAAAAAAAAAAAAAAAAAAAMF/9oACAEBAAEFAkSxEs//xAAXEQADAQAAAAAAAAAAAAAAAAAABSEE/9oACAEDAQE/AUbPRKf/xAAXEQEAAwAAAAAAAAAAAAAAAAADAARR/9oACAECAQE/AUtrs//EABUQAQEAAAAAAAAAAAAAAAAAAAAy/9oACAEBAAY/ApS//8QAFhAAAwAAAAAAAAAAAAAAAAAAADHB/9oACAEBAAE/IVwLg//aAAwDAQACAAMAAAAQ/wD/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EFf/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EEf/xAAUEAEAAAAAAAAAAAAAAAAAAAAQ/9oACAEBAAE/EDWv/9k=";
+    const restart =
+        "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAAIABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/90ABAAB/9oADAMBAAIRAxEAPwDhtA+Fn3f9G/8AHa9C0D4Wfd/0b/x2iirxObYr+Y8jgbibMfd98//Z";
+    const cases = [_]struct { source: []const u8, expected: anyerror }{
+        .{ .source = progressive, .expected = error.UnsupportedProgressiveJpeg },
+        .{ .source = restart, .expected = error.UnsupportedJpegRestart },
+    };
+    for (cases) |case| {
+        const size = try fixture.calcSizeForSlice(case.source);
+        var bytes: [restart.len]u8 = undefined;
+        try fixture.decode(bytes[0..size], case.source);
+        try std.testing.expectError(case.expected, decode(std.testing.allocator, bytes[0..size]));
+    }
+}
+
+const DecodingTable = struct {
+    minimum: [17]i32,
+    maximum: [17]i32,
+    offset: [17]u16,
+    values: [256]u8,
+    count: u16,
+
+    fn init(counts: [16]u8, symbols: []const u8) !DecodingTable {
+        var table: DecodingTable = .{ .minimum = @splat(0), .maximum = @splat(-1), .offset = @splat(0), .values = @splat(0), .count = @intCast(symbols.len) };
+        if (symbols.len > table.values.len) return error.InvalidJpeg;
+        @memcpy(table.values[0..symbols.len], symbols);
+        var code: i32 = 0;
+        var index: u16 = 0;
+        for (counts, 0..) |count, position| {
+            const length = position + 1;
+            table.offset[length] = index;
+            table.minimum[length] = code;
+            index += count;
+            code += count;
+            table.maximum[length] = code - 1;
+            code <<= 1;
+        }
+        return table;
+    }
+};
+
+const BitReader = struct {
+    input: []const u8,
+    position: usize = 0,
+    buffer: u32 = 0,
+    count: u6 = 0,
+
+    fn fill(self: *BitReader) void {
+        while (self.count <= 24) {
+            var byte: u8 = 0;
+            if (self.position < self.input.len) {
+                byte = self.input[self.position];
+                self.position += 1;
+                if (byte == 0xff and self.position < self.input.len) {
+                    if (self.input[self.position] == 0) {
+                        self.position += 1;
+                    } else {
+                        self.position -= 1;
+                        byte = 0;
+                    }
+                }
+            }
+            self.buffer = (self.buffer << 8) | byte;
+            self.count += 8;
+        }
+    }
+
+    fn read(self: *BitReader, length: u5) u32 {
+        if (length == 0) return 0;
+        if (self.count < length) self.fill();
+        self.count -= length;
+        const value = self.buffer >> @intCast(self.count) & ((@as(u32, 1) << length) - 1);
+        return value;
+    }
+
+    fn bit(self: *BitReader) u32 {
+        if (self.count == 0) self.fill();
+        self.count -= 1;
+        return self.buffer >> @intCast(self.count) & 1;
+    }
+
+    fn symbol(self: *BitReader, table: DecodingTable) !u8 {
+        var code: i32 = 0;
+        for (1..17) |length| {
+            code = (code << 1) | @as(i32, @intCast(self.bit()));
+            if (code <= table.maximum[length]) {
+                const index = @as(i32, table.offset[length]) + code - table.minimum[length];
+                if (index < 0 or index >= table.count) return error.InvalidJpegData;
+                return table.values[@intCast(index)];
+            }
+        }
+        return error.InvalidJpegData;
+    }
+
+    fn receive(self: *BitReader, length: u5) i32 {
+        if (length == 0) return 0;
+        const value: i32 = @intCast(self.read(length));
+        if (value < (@as(i32, 1) << (length - 1))) return value - (@as(i32, 1) << length) + 1;
+        return value;
+    }
+
+    fn restart(self: *BitReader) void {
+        self.buffer = 0;
+        self.count = 0;
+        if (self.position + 1 < self.input.len and self.input[self.position] == 0xff and self.input[self.position + 1] >= 0xd0 and self.input[self.position + 1] <= 0xd7) self.position += 2;
+    }
+};
+
+const Component = struct {
+    id: u8,
+    horizontal: u8,
+    vertical: u8,
+    quantization: u8,
+    dc_table: u8 = 0,
+    ac_table: u8 = 0,
+    predictor: i32 = 0,
+    blocks_wide: usize = 0,
+    blocks_high: usize = 0,
+    plane: []u8 = &.{},
+
+    fn samples(self: Component) []u8 {
+        return self.plane[0 .. self.blocks_wide * 8 * self.blocks_high * 8];
+    }
+};
+
+const Allocation = struct { width: usize, height: usize, max_horizontal: u8, max_vertical: u8 };
+
+fn inverseDct(coefficients: [64]i32) [64]f32 {
+    var result: [64]f32 = @splat(0);
+    var block: [64]f32 = undefined;
+    for (coefficients, 0..) |value, index| block[index] = @floatFromInt(value);
+    for (0..8) |row| for (0..8) |column| {
+        var sum: f32 = 0;
+        for (0..8) |frequency_y| for (0..8) |frequency_x| {
+            const scale_x: f32 = if (frequency_x == 0) @as(f32, 1) / @sqrt(2.0) else 1;
+            const scale_y: f32 = if (frequency_y == 0) @as(f32, 1) / @sqrt(2.0) else 1;
+            sum += scale_x * scale_y * block[frequency_y * 8 + frequency_x] * @cos((2 * @as(f32, @floatFromInt(column)) + 1) * @as(f32, @floatFromInt(frequency_x)) * std.math.pi / 16) * @cos((2 * @as(f32, @floatFromInt(row)) + 1) * @as(f32, @floatFromInt(frequency_y)) * std.math.pi / 16);
+        };
+        result[row * 8 + column] = sum / 4 + 128;
+    };
+    return result;
+}
+
+fn decodeBlock(reader: *BitReader, quantization: [64]u16, previous: *i32, dc: DecodingTable, ac: DecodingTable) ![64]i32 {
+    var coefficients: [64]i32 = @splat(0);
+    const dc_size = try reader.symbol(dc);
+    if (dc_size > 11) return error.InvalidJpegData;
+    previous.* += reader.receive(@intCast(dc_size));
+    coefficients[0] = previous.* * @as(i32, quantization[0]);
+    var index: usize = 1;
+    while (index < 64) {
+        const entry = try reader.symbol(ac);
+        const size: u5 = @intCast(entry & 0x0f);
+        const run: usize = entry >> 4;
+        if (size == 0) {
+            if (run == 15) {
+                index += 16;
+                continue;
+            }
+            break;
+        }
+        index += run;
+        if (index >= 64) return error.InvalidJpegData;
+        coefficients[zigzag[index]] = reader.receive(size) * @as(i32, quantization[zigzag[index]]);
+        index += 1;
+    }
+    return coefficients;
+}
+
+pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
+    if (bytes.len < 4 or bytes[0] != 0xff or bytes[1] != 0xd8) return error.InvalidJpeg;
+    var quantization: [4][64]u16 = @splat(@splat(0));
+    var quantization_set: [4]bool = @splat(false);
+    var dc_tables: [4]?DecodingTable = @splat(null);
+    var ac_tables: [4]?DecodingTable = @splat(null);
+    var components: [4]Component = undefined;
+    var component_count: u8 = 0;
+    var width: usize = 0;
+    var height: usize = 0;
+    var max_horizontal: u8 = 1;
+    var max_vertical: u8 = 1;
+    var progressive = false;
+    var saw_frame = false;
+    var position: usize = 2;
+    while (position + 1 < bytes.len) {
+        if (bytes[position] != 0xff) return error.InvalidJpeg;
+        var code = bytes[position + 1];
+        position += 2;
+        while (code == 0xff and position < bytes.len) {
+            code = bytes[position];
+            position += 1;
+        }
+        if (code == 0xd9) break;
+        if (code == 0x01 or (code >= 0xd0 and code <= 0xd7)) continue;
+        if (position + 2 > bytes.len) return error.TruncatedJpeg;
+        const length = std.mem.readInt(u16, bytes[position..][0..2], .big);
+        if (length < 2 or position + length > bytes.len) return error.TruncatedJpeg;
+        const payload = bytes[position + 2 .. position + length];
+        position += length;
+        switch (code) {
+            0xdb => {
+                var cursor: usize = 0;
+                while (cursor < payload.len) {
+                    const descriptor = payload[cursor];
+                    const id = descriptor & 0x0f;
+                    const precision = descriptor >> 4;
+                    cursor += 1;
+                    if (id > 3 or precision > 1) return error.InvalidJpeg;
+                    for (0..64) |index| {
+                        if (precision == 0) {
+                            if (cursor >= payload.len) return error.TruncatedJpeg;
+                            quantization[id][zigzag[index]] = payload[cursor];
+                            cursor += 1;
+                        } else {
+                            if (cursor + 2 > payload.len) return error.TruncatedJpeg;
+                            quantization[id][zigzag[index]] = std.mem.readInt(u16, payload[cursor..][0..2], .big);
+                            cursor += 2;
+                        }
+                    }
+                    quantization_set[id] = true;
+                }
+            },
+            0xc4 => {
+                var cursor: usize = 0;
+                while (cursor < payload.len) {
+                    const class = payload[cursor] >> 4;
+                    const id = payload[cursor] & 0x0f;
+                    cursor += 1;
+                    if (id > 3 or class > 1 or cursor + 16 > payload.len) return error.InvalidJpeg;
+                    var counts: [16]u8 = undefined;
+                    @memcpy(&counts, payload[cursor .. cursor + 16]);
+                    cursor += 16;
+                    var total: usize = 0;
+                    for (counts) |count| total += count;
+                    if (cursor + total > payload.len) return error.TruncatedJpeg;
+                    const table = try DecodingTable.init(counts, payload[cursor .. cursor + total]);
+                    if (class == 0) dc_tables[id] = table else ac_tables[id] = table;
+                    cursor += total;
+                }
+            },
+            0xc0, 0xc1, 0xc2 => {
+                if (saw_frame) return error.InvalidJpeg;
+                progressive = code == 0xc2;
+                var cursor: usize = 0;
+                if (payload.len < 6) return error.TruncatedJpeg;
+                if (payload[cursor] != 8) return error.UnsupportedJpegPrecision;
+                height = std.mem.readInt(u16, payload[cursor + 1 ..][0..2], .big);
+                width = std.mem.readInt(u16, payload[cursor + 3 ..][0..2], .big);
+                component_count = payload[cursor + 5];
+                cursor += 6;
+                if (component_count == 0 or component_count > 4 or width == 0 or height == 0) return error.InvalidJpeg;
+                if (cursor + @as(usize, component_count) * 3 > payload.len) return error.TruncatedJpeg;
+                for (0..component_count) |index| {
+                    const id = payload[cursor];
+                    const sampling = payload[cursor + 1];
+                    const quantization_id = payload[cursor + 2];
+                    cursor += 3;
+                    const horizontal = sampling >> 4;
+                    const vertical = sampling & 0x0f;
+                    if (horizontal == 0 or vertical == 0 or horizontal > 4 or vertical > 4 or quantization_id > 3) return error.InvalidJpeg;
+                    components[index] = .{ .id = id, .horizontal = horizontal, .vertical = vertical, .quantization = quantization_id };
+                    max_horizontal = @max(max_horizontal, horizontal);
+                    max_vertical = @max(max_vertical, vertical);
+                }
+                saw_frame = true;
+            },
+            0xdd => {
+                if (payload.len >= 2) {
+                    const interval = std.mem.readInt(u16, payload[0..2], .big);
+                    if (interval != 0) return error.UnsupportedJpegRestart;
+                }
+            },
+            0xda => {
+                if (!saw_frame) return error.InvalidJpeg;
+                if (progressive) return error.UnsupportedProgressiveJpeg;
+                var cursor: usize = 0;
+                if (payload.len < 1) return error.TruncatedJpeg;
+                const count = payload[cursor];
+                cursor += 1;
+                if (count != component_count or cursor + @as(usize, count) * 2 + 3 > payload.len) return error.InvalidJpeg;
+                for (0..count) |_| {
+                    const id = payload[cursor];
+                    const table_ids = payload[cursor + 1];
+                    cursor += 2;
+                    const component = for (components[0..component_count]) |*candidate| {
+                        if (candidate.id == id) break candidate;
+                    } else return error.InvalidJpeg;
+                    component.dc_table = table_ids >> 4;
+                    component.ac_table = table_ids & 0x0f;
+                    if (component.dc_table > 3 or component.ac_table > 3) return error.InvalidJpeg;
+                }
+                if (payload[cursor] != 0 or payload[cursor + 1] != 63 or payload[cursor + 2] != 0) return error.UnsupportedJpegScan;
+                const allocation: Allocation = .{ .width = width, .height = height, .max_horizontal = max_horizontal, .max_vertical = max_vertical };
+                const mcu_width: usize = max_horizontal;
+                const mcu_height: usize = max_vertical;
+                const mcus_wide = (width + 8 * mcu_width - 1) / (8 * mcu_width);
+                const mcus_high = (height + 8 * mcu_height - 1) / (8 * mcu_height);
+                for (components[0..component_count]) |*component| {
+                    if (!quantization_set[component.quantization]) return error.InvalidJpeg;
+                    if (dc_tables[component.dc_table] == null or ac_tables[component.ac_table] == null) return error.InvalidJpeg;
+                    component.blocks_wide = (width * component.horizontal + 8 * max_horizontal - 1) / (8 * max_horizontal);
+                    component.blocks_high = (height * component.vertical + 8 * max_vertical - 1) / (8 * max_vertical);
+                    // MCUs cover a whole grid cell even past the image edge, so a
+                    // component needs a full block for every MCU position it serves.
+                    component.blocks_wide = @max(component.blocks_wide, mcus_wide * component.horizontal);
+                    component.blocks_high = @max(component.blocks_high, mcus_high * component.vertical);
+                    component.plane = try allocator.alloc(u8, component.blocks_wide * 8 * component.blocks_high * 8);
+                    component.predictor = 0;
+                }
+                defer for (components[0..component_count]) |component| allocator.free(component.plane);
+                var reader = BitReader{ .input = bytes[position..] };
+                for (0..mcus_high) |mcu_y| for (0..mcus_wide) |mcu_x| {
+                    for (components[0..component_count]) |*component| {
+                        const dc = dc_tables[component.dc_table].?;
+                        const ac = ac_tables[component.ac_table].?;
+                        const stride = component.blocks_wide * 8;
+                        for (0..component.vertical) |block_y| for (0..component.horizontal) |block_x| {
+                            const coefficients = decodeBlock(&reader, quantization[component.quantization], &component.predictor, dc, ac) catch return error.InvalidJpegData;
+                            const samples = inverseDct(coefficients);
+                            const origin_x = (mcu_x * component.horizontal + block_x) * 8;
+                            const origin_y = (mcu_y * component.vertical + block_y) * 8;
+                            for (0..8) |row| for (0..8) |column| {
+                                component.plane[(origin_y + row) * stride + origin_x + column] = @intFromFloat(@round(std.math.clamp(samples[row * 8 + column], 0, 255)));
+                            };
+                        };
+                    }
+                };
+                if (reader.position + 1 >= reader.input.len or reader.input[reader.position] != 0xff or reader.input[reader.position + 1] != 0xd9) return error.TruncatedJpeg;
+                var surface = try Surface.init(allocator, @intCast(width), @intCast(height));
+                errdefer surface.deinit();
+                for (0..height) |row| for (0..width) |column| {
+                    const luma = sampleComponent(components[0], allocation, column, row);
+                    var color: [3]f32 = undefined;
+                    if (component_count == 1) {
+                        color = .{ luma, luma, luma };
+                    } else {
+                        const blue_difference = sampleComponent(components[1], allocation, column, row) - 128;
+                        const red_difference = sampleComponent(components[2], allocation, column, row) - 128;
+                        color = .{ luma + 1.402 * red_difference, luma - 0.344136 * blue_difference - 0.714136 * red_difference, luma + 1.772 * blue_difference };
+                    }
+                    try surface.set(@intCast(column), @intCast(row), .{
+                        .red = @intFromFloat(@round(std.math.clamp(color[0], 0, 255))),
+                        .green = @intFromFloat(@round(std.math.clamp(color[1], 0, 255))),
+                        .blue = @intFromFloat(@round(std.math.clamp(color[2], 0, 255))),
+                        .alpha = 255,
+                    });
+                };
+                return surface;
+            },
+            else => {},
+        }
+    }
+    return error.InvalidJpeg;
+}
+
+/// Nearest-neighbour sample from a component plane. Each plane holds its own
+/// subsampled resolution, so a full-resolution position maps to the plane
+/// coordinate that covers it; the decoder relies on the standard box
+/// replication ChromaUpsampling uses rather than inventing interpolation.
+fn sampleComponent(component: Component, allocation: Allocation, horizontal: usize, vertical: usize) f32 {
+    const samples = component.samples();
+    const stride = component.blocks_wide * 8;
+    const rows = component.blocks_high * 8;
+    const column = @min(horizontal * component.horizontal / allocation.max_horizontal, stride - 1);
+    const row = @min(vertical * component.vertical / allocation.max_vertical, rows - 1);
+    return @floatFromInt(samples[row * stride + column]);
+}
