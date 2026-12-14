@@ -10,7 +10,7 @@ Supersedes the toolbox layout in [变亮与变暗作为独立工具](2026-12-14-
 
 ## Decision
 
-左栏「明暗」区只保留一个工具（O 或 U 均可选中）。左键、手写笔和触摸继续绘制高光，右键绘制暗部；不再有模式下拉。手势在按下时记录方向（`gesture.operation`），与指针键位一致，松开前不会因按键变化而翻转。核心仍是 `dodgeBurn`，HSL 明度模型、色度重算、选区、笔压和撤销行为不变；CLI/Wasm 仍以 `dodge`、`burn` 两个命令暴露方向。
+左栏「明暗」区只保留一个工具（O 或 U 均可选中）。左键、手写笔和触摸继续绘制高光，右键绘制暗部；Alt+左键与手写笔橡皮端（`event.button === 5`）同样绘制暗部，使没有右键的触屏和手写笔设备也能双向操作；不再有模式下拉。手势在按下时记录方向（`gesture.operation`），与指针键位一致，松开前不会因按键变化而翻转。明暗工具下 Alt 只表示反向，不再兼作选区「减去」。核心仍是 `dodgeBurn`，HSL 明度模型、色度重算、选区、笔压和撤销行为不变；CLI/Wasm 仍以 `dodge`、`burn` 两个命令暴露方向。
 
 PixiEditor 的 `IBrightnessToolHandler` 暴露 `Darken` 与 `UsedWith`，其内置 Brightness 笔刷按 `IsRightButtonPressed` 分支，确认这是「单工具、按键分向」。`web/app.js` 在同一手势上映射 `event.button === 2` 为 `burn`，并在明暗工具下屏蔽画布右键菜单。
 
@@ -26,4 +26,4 @@ O 与 U 都选中同一个「明暗」工具；右键在明暗工具下不再弹
 
 ## Verification
 
-`tests/browser.mjs` 覆盖单一左栏工具、左键提亮、右键压暗、饱和色高光、目标色调设置、O/U 快捷键与重载后工具恢复；`src/tools.zig` 的明暗测试继续覆盖 HSL 模型与色调分档。完整的 `zig fmt --check`、`zig build`、`zig build test`、`zig build web`、`node tests/wasm.mjs` 与 Playwright 结果记录在本次交付说明中。
+`tests/browser.mjs` 覆盖单一左栏工具、左键提亮、右键压暗、Alt+左键压暗、饱和色高光、目标色调设置、O/U 快捷键与重载后工具恢复；`src/tools.zig` 的明暗测试继续覆盖 HSL 模型与色调分档。完整的 `zig fmt --check`、`zig build`、`zig build test`、`zig build web`、`node tests/wasm.mjs` 与 Playwright 结果记录在本次交付说明中。

@@ -147,6 +147,16 @@ try {
   const afterBurn = await page.evaluate(() => document.getElementById('canvas').getContext('2d').getImageData(120, 90, 1, 1).data[0]);
   assert.ok(afterBurn < beforeBurn, 'The right mouse button darkens pixels');
   await command({ op: 'undo' });
+  const beforeAltBurn = await page.evaluate(() => document.getElementById('canvas').getContext('2d').getImageData(120, 90, 1, 1).data[0]);
+  await page.mouse.move(dodgeBounds.x + 120, dodgeBounds.y + 90);
+  await page.keyboard.down('Alt');
+  await page.mouse.down();
+  await page.mouse.move(dodgeBounds.x + 124, dodgeBounds.y + 92, { steps: 2 });
+  await page.mouse.up();
+  await page.keyboard.up('Alt');
+  const afterAltBurn = await page.evaluate(() => document.getElementById('canvas').getContext('2d').getImageData(120, 90, 1, 1).data[0]);
+  assert.ok(afterAltBurn < beforeAltBurn, 'Alt+left darkens pixels for devices without a right button');
+  await command({ op: 'undo' });
   await command({ op: 'rectangle', horizontal: 118, vertical: 88, right: 123, bottom: 94, filled: true, color: '#ff0000' });
   await page.locator('.tonal-tools [data-tool="dodge"]').click();
   const beforeSaturatedDodge = await page.evaluate(() => [...document.getElementById('canvas').getContext('2d').getImageData(120, 90, 1, 1).data]);

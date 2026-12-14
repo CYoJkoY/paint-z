@@ -210,7 +210,8 @@ result before committing it.
   colour along the stroke); both act only inside the painted coverage mask.
 - `dodgeBurn` powers the single left-toolbox 明暗 tool (O or U). The left mouse
   button (and pen/touch) paints `dodge`, the right mouse button paints `burn`,
-  following PixiEditor's Brightness brush. Brush size, hardness,
+  and Alt+left or the pen eraser end also paints `burn` so devices without a
+  right button can darken, following PixiEditor's Brightness brush. Brush size, hardness,
   opacity and per-sample pen pressure control coverage; adjustable strength
   defaults to all tones and can use a smooth HSL-lightness mask for shadows,
   midtones, or highlights. A lightness-based chroma rescale preserves HSL hue

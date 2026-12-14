@@ -166,7 +166,8 @@ selection, text, clone stamp (active layer or visible composite sampling),
 healing brush, and smudge. The left toolbox's **明暗** section has one tool,
 modelled on PixiEditor's Brightness brush: the left mouse button (or pen/touch)
 brightens existing pixels and the right mouse button darkens them as you drag;
-O and U both select it. It retains HSL hue and saturation and preserves alpha,
+Alt+left (or the pen eraser end) also darkens, so touch and pen-only devices can
+reach both directions; O and U both select it. It retains HSL hue and saturation and preserves alpha,
 defaults to all tones (with optional shadow/midtone/highlight targeting), and
 uses adjustable strength, brush opacity and per-sample pen pressure. Hovering
 shows the current brush diameter. The adjacent `液化` brush can push, pinch,

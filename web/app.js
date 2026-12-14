@@ -450,7 +450,7 @@ function selectTool(tool) {
   element('grid-controls').hidden = tool !== 'grid_warp';
   element('tool-name').textContent = tools.find(([value]) => value === tool)[1];
   overlay.style.cursor = tool === 'hand' ? 'grab' : tool === 'text' ? 'text' : 'crosshair';
-  status(tool === 'clone_stamp' ? 'Alt+点击设置图章采样源' : tool === 'dodge' ? '明暗 · 左键绘制高光，右键绘制暗部' : tool === 'perspective' ? '拖动角点进行四点透视变形 · 释放应用' : tool === 'grid_warp' ? `拖动 ${gridSubdivision}×${gridSubdivision} 网格控制点变形 · 释放应用` : tool === 'liquify' ? '液化 · 拖动画布推挤像素，可切换收缩/膨胀/旋转/平滑' : `${element('tool-name').textContent} · 拖动画布使用工具`);
+  status(tool === 'clone_stamp' ? 'Alt+点击设置图章采样源' : tool === 'dodge' ? '明暗 · 左键绘制高光，右键绘制暗部（触屏或手写笔可 Alt+左键压暗）' : tool === 'perspective' ? '拖动角点进行四点透视变形 · 释放应用' : tool === 'grid_warp' ? `拖动 ${gridSubdivision}×${gridSubdivision} 网格控制点变形 · 释放应用` : tool === 'liquify' ? '液化 · 拖动画布推挤像素，可切换收缩/膨胀/旋转/平滑' : `${element('tool-name').textContent} · 拖动画布使用工具`);
   drawOverlay();
   savePreferences();
 }
@@ -531,9 +531,10 @@ function queuePreview() {
 }
 
 overlay.addEventListener('pointerdown', (event) => {
-  const tonalDirection = currentTool === 'dodge' && (event.button === 0 || event.button === 2);
+  const tonalDirection = currentTool === 'dodge' && (event.button === 0 || event.button === 2 || event.button === 5);
   if (!wasm || (event.button !== 0 && !tonalDirection) || gesture) return;
   if (tonalDirection) event.preventDefault();
+  const tonalBurn = tonalDirection && (event.button === 2 || event.button === 5 || (event.button === 0 && event.altKey));
   const start = point(event);
   if (['move_pixels', 'move_selection'].includes(currentTool) && state.bounds) {
     const reach = 6 / zoom;
@@ -583,7 +584,7 @@ overlay.addEventListener('pointerdown', (event) => {
   }
   overlay.setPointerCapture(event.pointerId);
   start.pressure = event.pointerType === 'pen' ? event.pressure : 1;
-  gesture = { pointer: event.pointerId, tool: currentTool, operation: tonalDirection && event.button === 2 ? 'burn' : currentTool, points: [start], settings: brushSettings(), bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, gridColumns: gridSubdivision, gridRows: gridSubdivision, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey ? 'subtract' : event.shiftKey ? 'add' : element('combine').value };
+  gesture = { pointer: event.pointerId, tool: currentTool, operation: tonalBurn ? 'burn' : currentTool, points: [start], settings: brushSettings(), bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, gridColumns: gridSubdivision, gridRows: gridSubdivision, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey && !tonalDirection ? 'subtract' : event.shiftKey ? 'add' : element('combine').value };
   queuePreview();
 });
 
