@@ -60,7 +60,10 @@ next launch (undo history is not included).
   It requires `PAINTNET_DIR` (a Paint.NET 5.x install), a .NET 11 SDK
   (`PAINTZ_DOTNET` or `dotnet` on `PATH`) and is skipped otherwise; it runs the
   host with `DOTNET_ReadyToRun=0` because Paint.NET's ReadyToRun assemblies are
-  not compatible with every JIT.
+  not compatible with every JIT. CI downloads the pinned Paint.NET 5.2.1
+  portable x64 archive (SHA-256 verified) and runs both host test suites, so
+  the classic-Effect evidence is reproducible remotely instead of depending on
+  a developer machine.
 
 The Zig CLI can invoke the real classic effect host with `pdn-effect`, passing
 named effect properties as trailing `name=value` arguments. The host also has
@@ -69,7 +72,10 @@ kind, default value and enum choices from a real `PropertyBasedEffect`; it does
 not invent numeric bounds or claim to reproduce Paint.NET's IndirectUI dialog.
 Real discovery is asserted for the sample GaussianBlurPlus plugin in
 `tests/pdn-real.mjs` when Paint.NET 5.x and .NET 11 are installed. This is
-  not full Paint.NET plugin compatibility: property UI (IndirectUI),
+  not full Paint.NET plugin compatibility: Paint.NET's official v5 SDK presents
+  the `Paint.NET.Plugin.SDK` `BitmapEffect` (CPU) as the replacement for the
+  classic `Effect` base class and adds `GpuEffect` (Direct2D) APIs, none of
+  which this host implements; property UI (IndirectUI),
   `EffectConfigDialog`, FileType and GPU effects, plug-in dependencies,
 per-pixel selection coverage and region-limited rendering, and non-Windows
 platforms remain unsupported. The process
@@ -294,7 +300,7 @@ node tests/wasm.mjs      # WebAssembly ABI and codecs, no browser needed
 node tests/browser.mjs   # full UI flow via Playwright
 node tests/pdn-host.mjs  # paint-z's own IPaintZEffect ABI in a .NET sidecar
 PAINTNET_DIR=<Paint.NET dir> PAINTZ_DOTNET=<.NET 11 SDK/dotnet> node tests/pdn-real.mjs
-                         # real Paint.NET classic Effect pixel compatibility
+                         # real Paint.NET classic Effect pixel compatibility (CI runs it)
 node tests/benchmark.mjs # composite / project-encode timings (after zig build web)
 python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
                          # independent Python ZIP/XML/PNG interoperability check

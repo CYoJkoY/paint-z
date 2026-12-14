@@ -1,6 +1,6 @@
 # paint-z 与成熟绘图编辑器的能力对比
 
-分析日期：2026-12-14。基线记录：`4d517d3`。后续补齐 PSD 与 OpenRaster 图层组互操作、单入口明暗笔刷和无损 WebP。上游对照固定到下列提交，避免把可变 README 当长期证据。
+分析日期：2026-12-14。版本：`0.3.0`。上游对照固定到下列提交，避免把可变 README 当长期证据；Paint.NET v5 API 另引用官方 SDK 示例。
 
 ## 结论
 
@@ -11,10 +11,11 @@ ICC 基础、逐采样笔压与修复/涂抹、图层组与偏移、后台可取
 本轮还补上图章采样活动图层或合成图像的选项、独立 .NET 效果宿主原型，以及
 可拖动四角的透视变形。透视操作使用逆单应映射，同步变换像素和选区蒙版；
 四边形必须有限、凸且非退化。另有 .NET 8 自定义 `IPaintZEffect` 宿主，以及
-已用真实 Paint.NET 5.2.1 `Flip.dll` 逐字节验证、并用属性型 `GaussianBlurPlus.dll`
-验证属性像素结果的 .NET 11 经典 Effect 宿主；后者证明经典与属性型经典 Effect
-的像素兼容，协议可传递命名数值属性，但属性 UI、FileType、GPU API 等仍未覆盖。
-剩余缺口包括完整 Paint.NET API/FileType/GPU
+.NET 11 真实 Paint.NET 5.2.1 经典 `Effect` 宿主；GitHub Actions 固定下载并校验
+官方便携版，运行 `Flip.dll` 逐字节测试和属性型 `GaussianBlurPlus.dll` 像素测试。
+该证据仅覆盖经典 API。Paint.NET 官方 v5 SDK 将 `BitmapEffect` 作为经典 `Effect`
+的替代，并提供需要 Direct2D 的 GPU API；paint-z 还未实现这两个新 API 面、设置窗、
+FileType 或依赖隔离。剩余缺口包括完整 Paint.NET API/FileType/GPU
 插件兼容、原生 GUI、原生中文/系统字体渲染与大图性能验证。
 
 ## 依据与边界
@@ -27,6 +28,12 @@ ICC 基础、逐采样笔压与修复/涂抹、图层组与偏移、后台可取
 - [paint.c README（提交 `d35776d9da210e5e55baf9b9a9c7800d99f10acc`）](https://github.com/vancevoj/paint.c/blob/d35776d9da210e5e55baf9b9a9c7800d99f10acc/README.md)：
   声明 Paint.NET 5.1 工作流、笔压、分支撤销、原生 C 插件及 PNG/JPEG/BMP/GIF/TGA/TIFF/WebP/DDS/ORA/PDN。
   README 明确写明它不加载 Paint.NET .NET 插件，只加载自身 C API 插件。
+- [Paint.NET PDNv5 Effect Samples](https://github.com/paintdotnet/PdnV5EffectSamples)：官方示例将
+  `BitmapEffect` 定义为经典 `Effect` 的替代 API，支持虚拟化输入/输出、多图层与合成文档访问、
+  多像素格式；`GpuEffect` 系列走 Direct2D。项目直接引用 `Paint.NET.Plugin.SDK`，因此不能
+  由 paint-z 当前的经典反射宿主替代。
+- [Paint.NET API 文档](https://paintdotnet.github.io/apidocs/)：当前 API 类型和成员的官方参考；
+  各插件 API 的具体兼容性仍须通过真实程序集验证。
 - [paintdotjs README（提交 `5193554bacf8233446664b335a4c4d32c47efd17`）](https://github.com/LabyStudio/paintdotjs/blob/5193554bacf8233446664b335a4c4d32c47efd17/README.md)：
   描述 Web/Electron、触控、字体与快捷键设置、JavaScript 插件 API、离线工作流及
   PDN/PSD/多种格式；也明确列出原生 Paint.NET DLL 插件不能加载及性能限制。
@@ -45,7 +52,7 @@ Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不�
 
 ## 能力矩阵（本轮改进后）
 
-| 领域 | paint-z 0.2.0 实际能力 | 对照及差距 | 优先级 |
+| 领域 | paint-z 0.3.0 实际能力 | 对照及差距 | 优先级 |
 | --- | --- | --- | --- |
 | 文档/图层 | 稀疏 COW tile；名称、可见性、锁、透明度、20 混合模式；复制/重排/合并；图层组（嵌套≤32 层、继承锁）与有符号图层偏移；图层面板显示等比缩略图 | 已有组、偏移、图层缩略图与浏览器文档标签（每个文档序列化快照保存在内存）；merge-down 对下层混合有约束 | P1 |
 | 选区 | 矩形/椭圆/套索/魔棒、五种组合、反选/扩展/羽化；移动选区与移动像素分离；仿射手柄、独立四角透视与可细分网格变形工具 | 网格为 2×2 至 8×8，双线性正向映射并以牛顿迭代求逆；共享控制点让格线位置连续，切线仍不保证连续；细分设置随浏览器偏好恢复，透视角点不保存 | P1 |
@@ -56,7 +63,7 @@ Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不�
 | 文字 | 浏览器支持可编辑的字体族选择、粗体/斜体、对齐与样式持久化；原文和渲染像素同时保存；CLI 内置 ASCII 位图字体 | 原生渲染仍不支持系统字体及中文，浏览器字体依赖本机安装 | P1 |
 | 文件 | Zig PNG/BMP/TGA/PPM/JPEG/GIF 和无损 WebP 导入/导出；CRC 工程 PZDOC001–005；OpenRaster `.ora` 图层导入/导出；Paint.NET `.pdn` 图层导入/导出，导出使用 gzip 分块；PSD v1 分层 RGB 8-bit 导入/导出，支持嵌套组、raw/PackBits、`luni` 名称、偏移、不透明度和可映射混合模式 | WebP 已验证 Pillow/libwebp 双向像素互操作和 Chromium 读取，原生有损/动画 WebP、AVIF、TIFF、DDS 仍缺；GIF 导出为单帧。PSD 通过 psd-tools 1.28.0 独立读取，尚缺图层蒙版、剪切、混合范围、PSB/16-bit/CMYK 和主流 GUI 验证。JPEG 已支持 8-bit Huffman 基线、渐进扫描、DRI 重启标记、Adobe CMYK 与 YCCK，尚缺 12-bit。PDN 导出覆盖 Paint.NET 4 的 14 种混合模式，尚缺图层组。`.ora` 保留嵌套组、偏移与透明度，文字转为像素 | P1 |
 | 性能 | 稀疏存储及 COW 快照；后台可取消预览；`tests/benchmark.mjs` 记录 composite/编码基线 | composite/多数算法仍扫描全画布；无局部重绘、GPU 或已证实大图性能 | P1 |
-| 插件 | .NET 8 自定义 `IPaintZEffect` 宿主（样本插件可实现属性描述接口）；.NET 11 真实 Paint.NET 5.2.1 经典 `Flip.dll` 逐字节通过测试，属性型 `GaussianBlurPlus.dll` 也在注入运行时服务后通过属性像素测试；真实宿主增加 describe 协议，可发现属性名、类型、默认值及枚举项，Zig CLI `pdn-describe` 经同一超时与响应校验打印该 JSON；Zig CLI `pdn-effect` 可对活动图层运行外部宿主，提供全程截止时间、响应校验与失败事务回滚，把选择边界框作为 ROI 传给宿主，按名传递效果属性（宿主经 `PropertyCollection` 与 `SetRenderInfo` 应用），并在宿主返回后按文档选择（硬边与羽化覆盖率）把插件输出合成回原图；空选区不启动宿主 | 属性发现只输出 JSON，尚无属性编辑 UI 或设置持久化，不暴露未验证的范围；插件仍渲染整层画布，ROI 只是边界框（不含逐像素覆盖率），未覆盖 `EffectConfigDialog`、FileType、GPU API、插件依赖、非 Windows；进程边界不是安全沙箱；paint.c C API 与 paintdotjs JS API 也未实现 | P0 |
+| 插件 | .NET 8 自定义 `IPaintZEffect` 宿主与反相样本；.NET 11 真实经典 `Effect` 宿主支持属性发现、命名数值属性、ROI 边界框及 CLI 事务回滚。CI 固定 Paint.NET 5.2.1 便携版并逐字节断言真实 `Flip.dll`，且在存在时验证属性型 `GaussianBlurPlus.dll` | 与 paint.rs 的兼容范围仍有显著差距：未实现 PDNv5 `BitmapEffect`/`GpuEffect`、IndirectUI/WinForms 配置窗、FileType、依赖解析、插件设置持久化及硬隔离。paint.c 和 paintdotjs 分别拥有自身 C/JS API，不能等同于 PDN DLL 兼容。CI 真实样本只证明经典像素路径，不代表完整 SDK 兼容 | P0 |
 | 交互/交付 | 暗色 Web 多文档标签、标尺/网格/缩放、CLI；偏好跨刷新保留；IndexedDB 自动保存全部打开文档的 PZDOC 快照并在启动时恢复活动标签 | 无原生 GUI、安装包、离线运行；浏览器本地存储仍受配额与用户清理影响，撤销历史不进入恢复快照；paintdotjs 是有价值的 Web 工作流参照 | P2 |
 
 ## 本轮选择及架构理由
@@ -85,10 +92,12 @@ Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不�
 
 不选择先增加几十个效果：那不能修复编辑基础的断层。
 **Paint.NET 插件兼容仍是当前最高优先级架构缺口之一。** paint.rs 的证据表明，
-兼容不是把 DLL 交给 CLR 反射即可：需要实现 PaintDotNet 程序集身份/API 面、经典
-Effect 与属性系统、设置窗桥接、FileType、GPU API、区域渲染/取消，以及 Windows 与
-其他平台的运行时部署。本轮已用真实 Paint.NET API 程序集和 `Flip.dll` 证明经典
-Effect 的像素路径可运行并已接入 CLI，但这只覆盖一个无属性 UI 的效果；其余 API 面仍未实现。
+兼容不是把 DLL 交给 CLR 反射即可：当前宿主按经典 `Effect` 族调用六参数 `Render`，
+通过 `PropertyCollection` 应用属性并发现基础元数据。官方 SDK 示例将 `BitmapEffect`
+列为经典 `Effect` 的替代品，另有依赖 Direct2D 的 GPU 效果；它们需要独立适配器和
+真实运行时契约，旧反射路径不能假定可用。CI 固定运行 Paint.NET 5.2.1 便携版的经典
+样本，提供可重复证据，但不声称支持新 SDK、配置 UI、FileType、第三方依赖隔离或跨平台。
+保留隔离宿主边界，并按 API 族增量实现与验证；PaintDotNet 类型不进入 Zig/Wasm 核心。
 paint.c 明确选择自身 C API，paintdotjs 选择 JS API；二者都不能作为 PDN DLL 兼容的替代证明。
 不选择一次移植内容感知填充或 SAM：运行时/模型/质量验证成本远高于本轮基础能力收益。
 
@@ -98,9 +107,10 @@ paint.c 明确选择自身 C API，paintdotjs 选择 JS API；二者都不能作
 锁/文字层、空选区和非有限/退化参数、重叠移动、撤销重做、分配失败回滚；
 历史跳转及分支丢弃；Wasm 预览隔离和真实浏览器操作。
 
-当前仍不能宣称与 paint.rs、paint.c 或 paintdotjs 等价。推荐次序：
-Paint.NET 插件宿主原型与兼容矩阵 → 原生字体渲染 →
-稠密/可细分网格变形 → 局部重绘/GPU、大图性能和桌面包装。
+当前仍不能宣称与 paint.rs、paint.c 或 paintdotjs 等价。透视、网格变形、液化、PSD/PDN
+互操作、文字样式、多文档、笔刷预设、历史/图层缩略图、跨层图章采样、JPEG/WebP 已进入
+代码与版本化决策记录。后续优先实现 PDNv5 CPU `BitmapEffect` 适配和设置 UI，再评估
+GPU/FileType 桥接；编辑器侧持续补原生字体渲染、局部重绘、大图性能基准与桌面包装。
 内容感知及高级变形须另设画质样本、算法基准、取消行为和性能门槛。
 
 OpenRaster 互操作已补齐（见

@@ -155,7 +155,10 @@ which is the rollback path.
   non-zero without partial output, and then runs `GaussianBlurPlus.dll` with a
   radius property and checks the red/blue blend. It needs `PAINTNET_DIR`, a
   .NET 11 SDK (`PAINTZ_DOTNET` or `dotnet`), and sets `DOTNET_ReadyToRun=0`;
-  without them it is skipped.
+  without them it is skipped. CI installs .NET 11 and the pinned, hash-checked
+  Paint.NET 5.2.1 portable archive and runs it, so the evidence is reproducible.
+  This covers only the classic `Effect` API; the Paint.NET 5 SDK's
+  `BitmapEffect`/`GpuEffect` APIs have no adapter here yet.
 
 The CLI `pdn-effect [name=value ...]` command dispatches one classic effect
 against the active layer through the isolated host. It commits one history

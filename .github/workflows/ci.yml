@@ -12,6 +12,7 @@ permissions:
 env:
   ZIG_VERSION: 0.17.1
   NODE_VERSION: 24
+  PAINTNET_VERSION: 5.2.1
 
 jobs:
   verify:
@@ -25,6 +26,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - name: Install pinned portable Paint.NET
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP "paint.net.$env:PAINTNET_VERSION.portable.x64.zip"
+          $install = Join-Path $env:RUNNER_TEMP "paint.net-$env:PAINTNET_VERSION"
+          Invoke-WebRequest "https://github.com/paintdotnet/release/releases/download/v$env:PAINTNET_VERSION/paint.net.$env:PAINTNET_VERSION.portable.x64.zip" -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '1796CA08747513530982F6F6A8BCA05327F399268253557604ABBE56F80ABB40') { throw 'Paint.NET archive hash mismatch' }
+          Expand-Archive $archive $install
+          "PAINTNET_DIR=$install" >> $env:GITHUB_ENV
       - name: Install Playwright
         run: |
           npm init -y
@@ -36,6 +49,12 @@ jobs:
         run: zig build
       - name: Unit tests
         run: zig build test
+      - name: Custom effect host tests
+        run: node tests/pdn-host.mjs
+      - name: Real Paint.NET plugin tests
+        env:
+          PAINTZ_DOTNET: dotnet
+        run: node tests/pdn-real.mjs
       - name: Build the browser editor
         run: zig build web
       - name: Wasm tests
