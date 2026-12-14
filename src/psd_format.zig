@@ -900,7 +900,8 @@ test "PSD rejects truncated files and unsupported channel formats" {
     try std.testing.expectError(error.InvalidPsdData, decode(std.testing.allocator, "8BPS"));
     const bytes = try makeTestPsd(std.testing.allocator, 8);
     defer std.testing.allocator.free(bytes);
-    try std.testing.expectError(error.InvalidPsdData, decode(std.testing.allocator, bytes[0 .. bytes.len - 15]));
+    const layer_mask_end = 38 + std.mem.readInt(u32, bytes[34..38], .big);
+    try std.testing.expectError(error.InvalidPsdData, decode(std.testing.allocator, bytes[0 .. layer_mask_end - 1]));
     const unsupported = try std.testing.allocator.dupe(u8, bytes);
     defer std.testing.allocator.free(unsupported);
     unsupported[25] = 1;
