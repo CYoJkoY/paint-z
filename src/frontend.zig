@@ -127,6 +127,11 @@ pub const Command = struct {
     grid_rows: usize = 2,
 };
 
+fn importOrigin(source_size: u32, target_size: u32, offset: i32) i32 {
+    if (offset >= 0 or source_size <= target_size) return 0;
+    return @intCast(@min(@abs(offset), source_size - target_size));
+}
+
 pub const Session = struct {
     editor: core.Editor,
     clipboard: ?core.Surface = null,
@@ -167,35 +172,33 @@ pub const Session = struct {
         const imported_ids = try allocator.alloc(u32, source.layers.items.len);
         defer allocator.free(imported_ids);
 
-        for (source.layers.items, 0..) |source_layer, index| {
+        for (source.layers.items, 0..) |*source_layer, index| {
             try document.addLayer(source_layer.name);
             const destination_index = document.active;
             imported_ids[index] = document.layers.items[destination_index].id;
-            var destination = &document.layers.items[destination_index];
-            destination.pixels.clearTiles();
-            for (source_layer.pixels.tiles, 0..) |tile, tile_index| {
-                if (tile == null) continue;
-                const tile_column = tile_index % source_layer.pixels.columns;
-                const tile_row = tile_index / source_layer.pixels.columns;
-                const left = tile_column * core.surface.tile_side;
-                const top = tile_row * core.surface.tile_side;
-                const tile_width = @min(core.surface.tile_side, @as(usize, source_layer.pixels.width) - left);
-                const tile_height = @min(core.surface.tile_side, @as(usize, source_layer.pixels.height) - top);
-                for (0..tile_height) |row| for (0..tile_width) |column| {
-                    const horizontal = left + column;
-                    const vertical = top + row;
-                    if (horizontal >= document.width or vertical >= document.height) continue;
-                    try destination.pixels.set(@intCast(horizontal), @intCast(vertical), source_layer.pixels.get(@intCast(horizontal), @intCast(vertical)));
-                };
+            const destination = &document.layers.items[destination_index];
+            const offset = source.offset(index);
+            const left = if (source_layer.group) 0 else importOrigin(source.width, document.width, offset.horizontal);
+            const top = if (source_layer.group) 0 else importOrigin(source.height, document.height, offset.vertical);
+            if (source.width == document.width and source.height == document.height) {
+                std.mem.swap(core.Surface, &source_layer.pixels, &destination.pixels);
+            } else {
+                try destination.pixels.copyWindow(source_layer.pixels, @intCast(left), @intCast(top));
             }
             destination.visible = source_layer.visible;
             destination.opacity = source_layer.opacity;
             destination.mode = source_layer.mode;
             destination.locked = source_layer.locked;
             destination.group = source_layer.group;
-            destination.offset_x = source_layer.offset_x;
-            destination.offset_y = source_layer.offset_y;
-            if (source_layer.text) |text| destination.text = try text.clone(allocator);
+            destination.offset_x = try std.math.add(i32, source_layer.offset_x, left);
+            destination.offset_y = try std.math.add(i32, source_layer.offset_y, top);
+            if (@abs(destination.offset_x) > 1000000 or @abs(destination.offset_y) > 1000000) return error.InvalidCoordinate;
+            if (source_layer.text) |text| {
+                var adjusted = text;
+                adjusted.horizontal -= left;
+                adjusted.vertical -= top;
+                destination.text = try adjusted.clone(allocator);
+            }
         }
 
         for (source.layers.items, 0..) |source_layer, index| {
@@ -744,6 +747,43 @@ test "layer import shares the document decoders for project exchange formats" {
         try std.testing.expectEqual(@as(u8, 0), session.editor.document.layers.items[2].pixels.get(2, 1).alpha);
         try std.testing.expectEqual(@as(usize, 1), session.editor.undoCount());
     }
+}
+
+test "layer import preserves pixels and text brought into view by negative offsets" {
+    var source = try core.Document.init(std.testing.allocator, 40, 6);
+    defer source.deinit();
+    source.layers.items[0].group = true;
+    source.layers.items[0].offset_x = -16;
+    try source.addLayer("Visible pixel");
+    try source.setParent(source.active, source.layers.items[0].id);
+    source.layers.items[source.active].offset_x = -16;
+    try source.activePixels().set(32, 2, .{ .red = 230, .green = 70, .blue = 40, .alpha = 255 });
+    try source.addLayer("Editable text");
+    try source.setParent(source.active, source.layers.items[0].id);
+    source.layers.items[source.active].offset_x = -16;
+    var text = try core.Text.initStyled(std.testing.allocator, "Visible", 32, 1, 7, .white, .{ .font_family = .monospace, .bold = true });
+    defer text.deinit(std.testing.allocator);
+    try source.setText(text, null);
+    const bytes = try core.project.encode(std.testing.allocator, source);
+    defer std.testing.allocator.free(bytes);
+
+    var session = try Session.init(std.testing.allocator, 8, 6);
+    defer session.deinit();
+    try session.importLayers(bytes);
+
+    const document = &session.editor.document;
+    try std.testing.expectEqual(@as(i32, -16), document.layers.items[1].offset_x);
+    try std.testing.expectEqual(@as(u8, 230), document.layers.items[2].pixels.get(0, 2).red);
+    try std.testing.expectEqual(@as(u8, 0), document.layers.items[2].pixels.get(8, 2).alpha);
+    try std.testing.expectEqual(@as(i32, 16), document.layers.items[2].offset_x);
+    try std.testing.expectEqual(@as(i32, 16), document.layers.items[3].offset_x);
+    try std.testing.expectEqual(@as(i32, 0), document.layers.items[3].text.?.horizontal);
+    try std.testing.expectEqual(@as(i32, 1), document.layers.items[3].text.?.vertical);
+    try std.testing.expectEqual(core.FontFamily.monospace, document.layers.items[3].text.?.font_family);
+    try std.testing.expect(document.layers.items[3].text.?.bold);
+    try std.testing.expectEqual(@as(usize, 1), session.editor.undoCount());
+    try std.testing.expect(try session.editor.undo());
+    try std.testing.expectEqual(@as(usize, 1), session.editor.document.layers.items.len);
 }
 
 test "move overlapping pixels uses snapshot and selection follows crop" {

@@ -113,8 +113,9 @@ Paint.NET `.pdn` outputs.
 supported raster file to an existing project and saves the result. The browser's
 Import button and Shift-drop use the same transactional core for layered formats;
 they retain layer order, groups, names, visibility, opacity, blend mode and
-offsets, copy pixel data within the target-sized layer surfaces, and keep the
-target selection/profile. Composition clips the result to the target canvas.
+offsets, preserve pixels that become visible through negative layer offsets,
+and keep the target selection/profile. Composition clips the result to the
+target canvas.
 One import is one undo step, and a decode or capacity failure leaves the document
 unchanged. Raster-only formats import as a single layer.
 `pdn-effect` applies a Paint.NET classic `Effect` to the active layer and saves

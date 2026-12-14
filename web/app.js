@@ -906,11 +906,12 @@ async function openFile(file) {
       if (/\.(pzdoc|pdn|psd|ora)$/i.test(file.name)) {
         const bytes = new Uint8Array(await file.arrayBuffer());
         if (target !== documents[activeDocument]) throw new Error(documentMessages.changed);
+        const previousCount = state.layers.length;
         withInput(bytes, (pointer, length) => check(wasm.pz_import_layers(pointer, length)));
         markEdited();
         refresh();
         scheduleSessionSave();
-        status(`已从 ${file.name} 导入图层`);
+        status(`已从 ${file.name} 导入 ${state.layers.length - previousCount} 个图层，可一次撤销`);
         return;
       }
       const { image, pixels } = await browserImage(file);

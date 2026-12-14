@@ -408,9 +408,12 @@ outside the Paint.NET 4 set are rejected rather than flattened.
   (editor plus clipboard), which keeps the browser and tests on the same code
   paths as the CLI. `Session.importLayers(bytes)` decodes through the shared
   format registry, appends copied layer metadata and sparse pixel tiles bounded
-  by the target-sized layer surfaces
-  inside one editor transaction, remaps group IDs, and commits only after every
-  layer succeeds. The target canvas, selection and profile remain authoritative.
+  by target-sized layer surfaces inside one editor transaction. If a negative
+  accumulated layer/group offset would clip pixels that should appear on the
+  target canvas, it shifts the copied source window and compensates the local
+  layer offset and editable text anchor. It remaps group IDs and commits only
+  after every layer succeeds. The target canvas, selection and profile remain
+  authoritative.
 - `src/web.zig` exports a small C ABI (`pz_alloc`, `pz_apply`, `pz_open`,
   `pz_import_layers`,
   `pz_open_preview_snapshot`, `pz_preview`, `pz_state`, `pz_render`, `pz_mask`,
