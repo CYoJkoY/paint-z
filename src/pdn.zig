@@ -35,7 +35,12 @@ pub const Options = struct {
     properties: []const PropertyValue = &.{},
 };
 
-pub const PropertyValue = struct { name: []const u8, value: f64 };
+/// A classic effect property value. Paint.NET properties are typed, so a
+/// number, a quoted member name or a boolean is forwarded without guessing.
+pub const PropertyValue = struct {
+    name: []const u8,
+    value: std.json.Value,
+};
 
 fn validate(options: Options, surface: Surface) !void {
     if (surface.width == 0 or surface.height == 0 or surface.width > maximum_dimension or surface.height > maximum_dimension) return error.InvalidDimensions;
@@ -46,8 +51,19 @@ fn validate(options: Options, surface: Surface) !void {
     if (options.dotnet.len == 0 or options.host.len == 0 or options.plugin.len == 0 or options.paint_net_directory.len == 0) return error.InvalidHostPath;
     if (options.properties.len > 128) return error.InvalidProperties;
     for (options.properties) |property| {
-        if (property.name.len == 0 or property.name.len > 128 or !std.math.isFinite(property.value)) return error.InvalidProperties;
+        if (property.name.len == 0 or property.name.len > 128 or !validPropertyValue(property.value)) return error.InvalidProperties;
     }
+}
+
+fn validPropertyValue(value: std.json.Value) bool {
+    return switch (value) {
+        .float => |number| std.math.isFinite(number),
+        .integer => true,
+        .number_string => |text| if (std.fmt.parseFloat(f64, text)) |number| std.math.isFinite(number) else |_| false,
+        .string => |text| text.len != 0,
+        .bool => true,
+        else => false,
+    };
 }
 
 const Roi = struct { x: u32, y: u32, width: u32, height: u32 };
@@ -70,7 +86,8 @@ pub fn encodeRequest(allocator: Allocator, type_name: []const u8, surface: Surfa
     });
     for (properties, 0..) |property, index| {
         if (index != 0) try output.writer.writeAll(",");
-        try output.writer.print("{f}:{d}", .{ std.json.fmt(property.name, .{}), property.value });
+        try output.writer.print("{f}:", .{std.json.fmt(property.name, .{})});
+        try std.json.stringify(property.value, .{}, &output.writer);
     }
     try output.writer.writeAll("},\"pixels\":\"");
     try std.base64.standard.Encoder.encodeWriter(&output.writer, rgba);
@@ -293,7 +310,7 @@ test "request encoding quotes type names and round-trips pixels" {
     try surface.set(0, 0, .{ .red = 1, .green = 2, .blue = 3, .alpha = 4 });
     try surface.set(1, 0, .{ .red = 5, .green = 6, .blue = 7, .alpha = 8 });
     const rgba = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
-    const json = try encodeRequest(std.testing.allocator, "Sample.Effect\"x", surface, &rgba, .{ .x = 0, .y = 0, .width = 2, .height = 1 }, &.{.{ .name = "Amount", .value = 0.25 }});
+    const json = try encodeRequest(std.testing.allocator, "Sample.Effect\"x", surface, &rgba, .{ .x = 0, .y = 0, .width = 2, .height = 1 }, &.{.{ .name = "Amount", .value = .{ .float = 0.25 } }});
     defer std.testing.allocator.free(json);
     var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, json, .{});
     defer parsed.deinit();
@@ -311,6 +328,42 @@ test "request encoding quotes type names and round-trips pixels" {
     defer decoded.deinit();
     try std.testing.expect(decoded.get(0, 0).eql(.{ .red = 5, .green = 6, .blue = 7, .alpha = 8 }));
     try std.testing.expect(decoded.get(1, 0).eql(.{ .red = 1, .green = 2, .blue = 3, .alpha = 4 }));
+}
+
+test "typed properties forward booleans, enum member names and integers" {
+    var surface = try Surface.init(std.testing.allocator, 1, 1);
+    defer surface.deinit();
+    const rgba = [_]u8{ 1, 2, 3, 4 };
+    const properties = [_]PropertyValue{
+        .{ .name = "Enabled", .value = .{ .bool = true } },
+        .{ .name = "Mode", .value = .{ .string = "Screen" } },
+        .{ .name = "Steps", .value = .{ .integer = 3 } },
+    };
+    const json = try encodeRequest(std.testing.allocator, "Sample.Effect", surface, &rgba, .{ .x = 0, .y = 0, .width = 1, .height = 1 }, &properties);
+    defer std.testing.allocator.free(json);
+    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, json, .{});
+    defer parsed.deinit();
+    const encoded = parsed.value.object.get("properties").?.object;
+    try std.testing.expectEqual(true, encoded.get("Enabled").?.bool);
+    try std.testing.expectEqualStrings("Screen", encoded.get("Mode").?.string);
+    try std.testing.expectEqual(@as(i64, 3), encoded.get("Steps").?.integer);
+}
+
+test "invalid property values are rejected before a host starts" {
+    var surface = try Surface.init(std.testing.allocator, 1, 1);
+    defer surface.deinit();
+    const options: Options = .{ .dotnet = "missing-dotnet", .host = "missing-host", .paint_net_directory = "unused", .plugin = "unused", .type_name = "Fixture" };
+    const invalid_values = [_]std.json.Value{
+        .null,
+        .{ .string = "" },
+        .{ .float = std.math.nan(f64) },
+        .{ .array = &.{} },
+    };
+    for (invalid_values) |value| {
+        var invalid = options;
+        invalid.properties = &.{.{ .name = "Amount", .value = value }};
+        try std.testing.expectError(error.InvalidProperties, render(std.testing.allocator, std.testing.io, invalid, surface));
+    }
 }
 
 test "host responses with wrong version, size or pixel length are rejected" {

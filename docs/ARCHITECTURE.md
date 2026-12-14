@@ -192,6 +192,11 @@ failures do not export a partial result. The process client enforces a
 whole-call deadline and response size limit. The document selection's bounding
 box is sent as the region of interest, and named effect properties are applied
 through the host's `PropertyBasedEffect` property collection before rendering.
+Property values are typed JSON: numbers stay numeric, `true`/`false` become
+booleans, and other words are enum member names. The host converts by the
+declared property type (including enum members) and rejects invalid members,
+kinds, non-integers and out-of-range values before rendering; a failure returns
+no partial pixels.
 For an offset active layer the selection mask is first sampled at the layer's
 accumulated offset, matching how other layer-local tools consume document
 coordinates.

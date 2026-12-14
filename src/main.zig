@@ -13,7 +13,7 @@ const usage =
     \\  paint-z script <commands.txt> [output.png]
     \\  paint-z demo [output.png]
     \\  paint-z convert <input> <output>
-    \\  paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value ...]
+    \\  paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=number|true|false|Member ...]
     \\  paint-z pdn-list <dotnet> <host.dll> <paint.net-dir> <plugin.dll>
     \\  paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
     \\  paint-z effects
@@ -643,7 +643,16 @@ pub fn main(init: std.process.Init) !void {
             defer init.gpa.free(properties);
             for (property_arguments, properties) |text, *property| {
                 const separator = std.mem.indexOfScalar(u8, text, '=') orelse break :result error.InvalidArguments;
-                property.* = .{ .name = text[0..separator], .value = parseFloat(text[separator + 1 ..]) catch break :result error.InvalidArguments };
+                const value_text = text[separator + 1 ..];
+                const value: std.json.Value = if (std.mem.eql(u8, value_text, "true"))
+                    .{ .bool = true }
+                else if (std.mem.eql(u8, value_text, "false"))
+                    .{ .bool = false }
+                else if (parseFloat(value_text)) |number|
+                    .{ .float = number }
+                else |_|
+                    .{ .string = value_text };
+                property.* = .{ .name = text[0..separator], .value = value };
             }
             applyPdnEffect(init.io, &editor, .{
                 .dotnet = arguments[4],

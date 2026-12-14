@@ -131,8 +131,15 @@ matching .NET 11 SDK/runtime and a built `PaintZ.RealPdnHost.dll`; build it with
 `dotnet build pdn-host/PaintZ.RealPdnHost/PaintZ.RealPdnHost.csproj`. Set
 `DOTNET_ReadyToRun=0` in the CLI process environment for Paint.NET's ReadyToRun
 assemblies. The command processes the full active layer before clipping to the
-document selection; named numeric properties are passed to classic
-`PropertyBasedEffect` plugins. IndirectUI settings dialogs, FileType, BitmapEffect
+document selection; named properties are passed to classic
+`PropertyBasedEffect` plugins. Property arguments are typed: plain numbers set
+numeric values, `true`/`false` set boolean values, and any other word is sent as
+an enum member name, so `Tint=Blue` and `Tint=2` select the same member when the
+order matches. The host converts by the property's declared type and rejects
+unknown members, wrong JSON kinds, non-integers for integer properties and
+out-of-range values before rendering, without returning partial output. The
+paint-z custom `IPaintZEffect` host keeps its numeric property protocol.
+IndirectUI settings dialogs, FileType, BitmapEffect
 and GPU plugins are not implemented. Managed plugin dependencies are resolved
 from the plugin directory in a collectible load context. PaintDotNet API assemblies
 stay shared with the default context. Offset layers map the selection into layer coordinates.

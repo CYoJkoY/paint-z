@@ -107,6 +107,7 @@ function checkSamplePixels(run, sample, names) {
   assert.deepEqual(JSON.parse(typedDescription.stdout).properties.map(({ name, kind, defaultValue }) => ({ name, kind, defaultValue })).sort((left, right) => left.name.localeCompare(right.name)), [
     { name: 'Enabled', kind: 'boolean', defaultValue: 'True' },
     { name: 'Steps', kind: 'number', defaultValue: '2' },
+    { name: 'Tint', kind: 'enum', defaultValue: 'Red' },
   ]);
   const typedRequest = {
     protocolVersion: 3,
@@ -125,6 +126,25 @@ function checkSamplePixels(run, sample, names) {
     });
     assert.equal(typedRender.status, 0, typedRender.stderr);
     assert.deepEqual([...Buffer.from(JSON.parse(typedRender.stdout).pixels, 'base64')], [enabled ? 43 : 40, 60, 80, 255]);
+  }
+  const tintRequest = { ...typedRequest, properties: { Steps: 3, Enabled: true, Tint: 'Blue' } };
+  for (const tint of ['Blue', 2]) {
+    const tinted = spawnSync(dotnet, [host, paintNetDirectory, sample], {
+      input: JSON.stringify({ ...tintRequest, properties: { ...tintRequest.properties, Tint: tint } }),
+      encoding: 'utf8',
+      env: { ...process.env, DOTNET_ReadyToRun: '0' },
+    });
+    assert.equal(tinted.status, 0, tinted.stderr);
+    assert.deepEqual([...Buffer.from(JSON.parse(tinted.stdout).pixels, 'base64')], [43, 60, 83, 255], 'enum member names and values select the same tint');
+  }
+  for (const [name, tint] of [['Tint', 'Purple'], ['Tint', 3], ['Tint', 0.5], ['Tint', true], ['Steps', 'three'], ['Enabled', 'yes']]) {
+    const rejected = spawnSync(dotnet, [host, paintNetDirectory, sample], {
+      input: JSON.stringify({ ...typedRequest, properties: { [name]: tint } }),
+      encoding: 'utf8',
+      env: { ...process.env, DOTNET_ReadyToRun: '0' },
+    });
+    assert.notEqual(rejected.status, 0, `invalid ${name}=${tint} must fail`);
+    assert.equal(rejected.stdout, '', 'invalid typed properties must not return partial output');
   }
   for (const value of [1.5, 1e100]) {
     const invalid = spawnSync(dotnet, [host, paintNetDirectory, sample], {

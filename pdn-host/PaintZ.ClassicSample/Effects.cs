@@ -56,22 +56,30 @@ public sealed class TypedPropertyProbe : PropertyBasedEffect
     [
         new Int32Property("Steps", 2, 0, 10),
         new BooleanProperty("Enabled", true),
+        new EnumProperty("Tint", EffectTint.Red),
     ]);
 
     protected override void OnRender(Rectangle[] regions, int startIndex, int length)
     {
         var steps = Token.GetProperty<Int32Property>("Steps").Value;
         var enabled = Token.GetProperty<BooleanProperty>("Enabled").Value;
+        var tint = Token.GetProperty<EnumProperty>("Tint").Value;
         foreach (var region in regions.AsSpan(startIndex, length))
         for (var row = region.Top; row < region.Bottom; row++)
         for (var column = region.Left; column < region.Right; column++)
         {
             var pixel = SrcArgs.Surface[column, row];
             DstArgs.Surface[column, row] = enabled
-                ? ColorBgra.FromBgra(pixel.B, pixel.G, (byte)Math.Min(255, pixel.R + steps), pixel.A)
+                ? ColorBgra.FromBgra(
+                    (byte)Math.Min(255, pixel.B + ((int)tint == (int)EffectTint.Blue ? steps : 0)),
+                    pixel.G,
+                    (byte)Math.Min(255, pixel.R + steps),
+                    pixel.A)
                 : pixel;
         }
     }
 }
+
+public enum EffectTint { Red, Green, Blue }
 
 public sealed class Unrelated { }
