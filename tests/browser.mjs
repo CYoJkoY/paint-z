@@ -124,6 +124,8 @@ try {
   await command({ op: 'layer', index: 2, visible: true, locked: false });
   await command({ op: 'delete_layer', index: 2 });
   await command({ op: 'delete_layer', index: 1 });
+  await command({ op: 'new', width: 321, height: 240 });
+  await command({ op: 'new', width: 320, height: 240 });
   await page.locator('.tonal-tools [data-tool="dodge"]').click();
   assert.equal(await page.locator('.tonal-tools [data-tool="dodge"]').isVisible(), true, 'The tonal tool is a dedicated left-side tool');
   assert.equal(await page.locator('.tonal-tools [data-tool="burn"]').count(), 0, 'Brighten and darken share one tonal tool, like PixiEditor');
@@ -135,7 +137,8 @@ try {
   assert.match(await page.locator('#tone-range-label').textContent(), /目标色调/);
   assert.equal(await page.locator('#tone-range').inputValue(), 'all', 'Tonal brushes apply across all lightness values by default');
   await page.locator('#diameter').fill('24');
-  await page.mouse.move(bounds.x + 60, bounds.y + 60);
+  const tonalBounds = await page.locator('#overlay').boundingBox();
+  await page.mouse.move(tonalBounds.x + 60 * tonalBounds.width / 320, tonalBounds.y + 60 * tonalBounds.height / 240);
   const outline = await page.evaluate(() => {
     const pixels = document.getElementById('overlay').getContext('2d').getImageData(0, 0, 160, 160).data;
     let left = 160, right = -1;
@@ -205,9 +208,10 @@ try {
   await command({ op: 'undo' });
   await page.locator('[data-tool="stroke"]').click();
   await page.keyboard.press('s');
-  await page.mouse.move(bounds.x + 20, bounds.y + 20);
+  const currentBounds = await page.locator('#overlay').boundingBox();
+  await page.mouse.move(currentBounds.x + 20, currentBounds.y + 20);
   await page.mouse.down();
-  await page.mouse.move(bounds.x + 140, bounds.y + 100, { steps: 4 });
+  await page.mouse.move(currentBounds.x + 140, currentBounds.y + 100, { steps: 4 });
   await page.mouse.up();
   assert.equal((await state()).selection, true);
   await page.keyboard.press('Control+x');
