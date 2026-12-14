@@ -287,9 +287,11 @@ modes/depths, masks, clipping, blending ranges and unsupported blend keys
 rather than silently changing the render. Layer channel data is stored in
 layer-local coordinates and the layer rectangle becomes the document offset.
 The same file also writes PSD v1: raw
-R/G/B/A channels per layer, `luni` names, opacity, visibility, offsets and the
-blend modes that have a Photoshop key, plus a flattened composite; groups and
-blend modes without a key are rejected explicitly.
+R/G/B/A channels per raster layer, `luni` names, opacity, visibility, offsets
+and the blend modes that have a Photoshop key, plus a flattened composite.
+Nested groups are emitted as pass-through folder records and type-1 section
+dividers. Unreachable parent structures and blend modes without a key are
+rejected explicitly. External PSD-reader verification remains outstanding.
 
 The same file exports Paint.NET 4 documents. It writes the `PDN3` header with
 the versioned XML metadata, a minimal NRBF stream (`SerializedStreamHeader`,

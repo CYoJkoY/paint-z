@@ -404,25 +404,81 @@ fn appendLayerInfo(bytes: *std.ArrayList(u8), allocator: Allocator, layer: @impo
     for (unicode_name) |unit| try appendInteger(bytes, allocator, u16, unit);
 }
 
+const ExportRecord = struct { layer_index: ?usize, section_type: ?u32 = null };
+
+fn appendExportRecords(records: *std.ArrayList(ExportRecord), allocator: Allocator, document: Document, parent: ?u32, depth: usize) anyerror!void {
+    if (depth > 32) return error.UnsupportedPsdGroup;
+    var index = document.layers.items.len;
+    while (index > 0) {
+        index -= 1;
+        const layer = document.layers.items[index];
+        if (layer.parent != parent) continue;
+        try records.append(allocator, .{ .layer_index = index });
+        if (layer.group) {
+            try appendExportRecords(records, allocator, document, layer.id, depth + 1);
+            try records.append(allocator, .{ .layer_index = null, .section_type = 1 });
+        }
+    }
+}
+
+fn appendGroupInfo(bytes: *std.ArrayList(u8), allocator: Allocator, layer: @import("document.zig").Layer) !void {
+    try appendInteger(bytes, allocator, i32, 0);
+    try appendInteger(bytes, allocator, i32, 0);
+    try appendInteger(bytes, allocator, i32, 0);
+    try appendInteger(bytes, allocator, i32, 0);
+    try appendInteger(bytes, allocator, u16, 0);
+    try bytes.appendSlice(allocator, "8BIMpass");
+    try appendInteger(bytes, allocator, u8, layer.opacity);
+    try appendInteger(bytes, allocator, u8, 0);
+    try appendInteger(bytes, allocator, u8, if (layer.visible) 0 else 2);
+    try appendInteger(bytes, allocator, u8, 0);
+    const unicode_name = try utf8ToUtf16(allocator, layer.name);
+    defer allocator.free(unicode_name);
+    const legacy_name = layer.name[0..@min(layer.name.len, 255)];
+    const padded_name = (1 + legacy_name.len + 3) & ~@as(usize, 3);
+    const extra_length = 4 + 4 + padded_name + 12 + 16 + 12 + 4 + unicode_name.len * 2;
+    try appendInteger(bytes, allocator, u32, @intCast(extra_length));
+    try appendInteger(bytes, allocator, u32, 0);
+    try appendInteger(bytes, allocator, u32, 0);
+    try bytes.append(allocator, @intCast(legacy_name.len));
+    try bytes.appendSlice(allocator, legacy_name);
+    for (0..padded_name - 1 - legacy_name.len) |_| try bytes.append(allocator, 0);
+    try bytes.appendSlice(allocator, "8BIMlsct");
+    try appendInteger(bytes, allocator, u32, 16);
+    try appendInteger(bytes, allocator, u32, 3);
+    try bytes.appendSlice(allocator, "8BIMpass");
+    try appendInteger(bytes, allocator, u32, 0);
+    try bytes.appendSlice(allocator, "8BIMluni");
+    try appendInteger(bytes, allocator, u32, @intCast(4 + unicode_name.len * 2));
+    try appendInteger(bytes, allocator, u32, @intCast(unicode_name.len));
+    for (unicode_name) |unit| try appendInteger(bytes, allocator, u16, unit);
+}
+
 pub fn encode(allocator: Allocator, document: Document) ![]u8 {
     if (document.width == 0 or document.height == 0 or document.layers.items.len == 0 or document.layers.items.len > 256) return error.InvalidPsdLayers;
-    for (document.layers.items) |layer| {
-        if (layer.group) return error.UnsupportedPsdGroup;
-        if (layer.parent != null) return error.UnsupportedPsdGroup;
-    }
+    var records: std.ArrayList(ExportRecord) = .empty;
+    defer records.deinit(allocator);
+    try appendExportRecords(&records, allocator, document, null, 0);
+    if (records.items.len > 32767) return error.InvalidPsdLayers;
+    var expected_records = document.layers.items.len;
+    for (document.layers.items) |layer| if (layer.group) {
+        expected_records += 1;
+    };
+    if (records.items.len != expected_records) return error.UnsupportedPsdGroup;
     var layer_info: std.ArrayList(u8) = .empty;
     defer layer_info.deinit(allocator);
-    try appendInteger(&layer_info, allocator, i16, @intCast(document.layers.items.len));
-    var order = document.layers.items.len;
-    while (order > 0) {
-        order -= 1;
-        try appendLayerInfo(&layer_info, allocator, document.layers.items[order], document.width, document.height);
+    try appendInteger(&layer_info, allocator, i16, @intCast(records.items.len));
+    for (records.items) |record| {
+        if (record.layer_index) |index| {
+            const layer = document.layers.items[index];
+            if (layer.group) try appendGroupInfo(&layer_info, allocator, layer) else try appendLayerInfo(&layer_info, allocator, layer, document.width, document.height);
+        } else try appendSectionRecord(&layer_info, allocator, "</Layer group>", record.section_type.?);
     }
     while (layer_info.items.len % 2 != 0) try layer_info.append(allocator, 0);
-    order = document.layers.items.len;
-    while (order > 0) {
-        order -= 1;
-        const layer = document.layers.items[order];
+    for (records.items) |record| {
+        const layer_index = record.layer_index orelse continue;
+        const layer = document.layers.items[layer_index];
+        if (layer.group) continue;
         inline for ([_]u8{ 0, 1, 2 }) |channel| {
             try appendInteger(&layer_info, allocator, u16, 0);
             for (0..document.height) |row| for (0..document.width) |column| {
@@ -739,12 +795,34 @@ test "PSD layered export round-trips offsets, names, opacity and blend modes" {
     try std.testing.expect(decoded.layers.items[0].pixels.get(1, 1).eql(.{ .red = 200, .green = 30, .blue = 90, .alpha = 128 }));
 }
 
-test "PSD export rejects groups and unmapped blend modes" {
+test "PSD layered export round-trips nested groups and their children" {
     var document = try Document.init(std.testing.allocator, 2, 2);
     defer document.deinit();
-    document.layers.items[0].group = true;
-    try std.testing.expectError(error.UnsupportedPsdGroup, encode(std.testing.allocator, document));
-    document.layers.items[0].group = false;
+    try document.activePixels().set(0, 0, .{ .red = 30, .green = 40, .blue = 50, .alpha = 255 });
+    try document.addLayer("文件夹");
+    document.layers.items[document.active].group = true;
+    const group_id = document.layers.items[document.active].id;
+    document.layers.items[document.active].opacity = 177;
+    try document.addLayer("子图层");
+    try document.setParent(document.active, group_id);
+    try document.activePixels().set(1, 1, .{ .red = 210, .green = 120, .blue = 60, .alpha = 200 });
+    const bytes = try encode(std.testing.allocator, document);
+    defer std.testing.allocator.free(bytes);
+    var decoded = try decode(std.testing.allocator, bytes);
+    defer decoded.deinit();
+    try std.testing.expectEqual(@as(usize, 3), decoded.layers.items.len);
+    const decoded_group_id = decoded.layers.items[2].id;
+    try std.testing.expect(decoded.layers.items[2].group);
+    try std.testing.expectEqualStrings("文件夹", decoded.layers.items[2].name);
+    try std.testing.expectEqual(@as(u8, 177), decoded.layers.items[2].opacity);
+    try std.testing.expectEqual(decoded_group_id, decoded.layers.items[1].parent.?);
+    try std.testing.expect(decoded.layers.items[1].pixels.get(1, 1).eql(.{ .red = 210, .green = 120, .blue = 60, .alpha = 200 }));
+    try std.testing.expect(decoded.layers.items[0].pixels.get(0, 0).eql(.{ .red = 30, .green = 40, .blue = 50, .alpha = 255 }));
+}
+
+test "PSD export rejects unmapped blend modes" {
+    var document = try Document.init(std.testing.allocator, 2, 2);
+    defer document.deinit();
     document.layers.items[0].mode = .reflect;
     try std.testing.expectError(error.UnsupportedPsdBlendMode, encode(std.testing.allocator, document));
 }

@@ -65,7 +65,11 @@ try {
   assert.equal(await page.locator('[data-tool="burn"]').getAttribute('aria-label'), '变暗');
   assert.equal(await page.locator('[data-tool="dodge"]').getAttribute('aria-pressed'), 'true');
   assert.equal(await page.locator('[data-tool="burn"]').getAttribute('aria-pressed'), 'false');
-  assert.match(await page.locator('.tonal-tools').textContent(), /涂抹高光与阴影/);
+  assert.match(await page.locator('.tonal-tools').textContent(), /明暗/);
+  const dodgeToolBox = await page.locator('.tonal-tools [data-tool="dodge"]').boundingBox();
+  const burnToolBox = await page.locator('.tonal-tools [data-tool="burn"]').boundingBox();
+  assert.equal(dodgeToolBox.x, burnToolBox.x, 'Dodge and Burn align as dedicated full-width rows');
+  assert.equal(dodgeToolBox.width, burnToolBox.width, 'Dodge and Burn share the same toolbox width');
   assert.equal(await page.locator('#strength-label').isVisible(), true);
   assert.equal(await page.locator('#tone-range-label').isVisible(), true);
   assert.match(await page.locator('#tone-range-label').textContent(), /目标色调/);

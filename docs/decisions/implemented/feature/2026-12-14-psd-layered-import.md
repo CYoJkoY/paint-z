@@ -24,7 +24,8 @@ PSD 是 paint.rs 与 paintdotjs 列出的重要互操作格式。此前 paint-z 
 - 对 PSB、非 RGB、非 8-bit、图层蒙版、剪切图层、混合范围和未支持的
   混合模式返回明确错误；导入文档全部成功构建后才返回。
 - 当时的范围只有导入；分层导出随后在同一模块补上（见
-  `2026-12-14-psd-layered-export.md`）。
+  `2026-12-14-psd-layered-export.md`）。组导出后来扩展，见
+  `2026-12-14-psd-layered-group-export.md`。
 
 ## Evidence
 
@@ -44,8 +45,8 @@ PSD 是 paint.rs 与 paintdotjs 列出的重要互操作格式。此前 paint-z 
 
 ## Consequences
 
-- 当前只读，不保留图层蒙版、剪切、混合范围及 16-bit/CMYK 数据；组结构可导入，
-  但 PSD 导出仍拒绝组。
+- 不保留图层蒙版、剪切、混合范围及 16-bit/CMYK 数据；PSD 分层导入/导出范围
+  及其限制见关联的导出记录。
 - 不识别 adjustment/smart-object 等 Photoshop 附加图层语义；不支持的模式
   明确失败。需要继续加入真实 Photoshop/GIMP/Krita 文件夹样本并做独立读写
   交叉验证，再扩展 PSD/PSB 导出。
