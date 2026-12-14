@@ -23,7 +23,7 @@ try
     // from the Paint.NET directory. Plugin helper assemblies stay in the plugin context.
     AssemblyLoadContext.Default.Resolving += (_, name) =>
     {
-        if (name.Name is null || !IsPaintNetAssemblyName(name.Name)) return null;
+        if (name.Name is null || !PluginLoadContext.IsPaintNetAssemblyName(name.Name)) return null;
         var candidate = Path.Combine(paintNetDirectory, $"{name.Name}.dll");
         return File.Exists(candidate) ? AssemblyLoadContext.Default.LoadFromAssemblyPath(candidate) : null;
     };

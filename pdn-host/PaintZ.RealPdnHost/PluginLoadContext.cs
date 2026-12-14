@@ -33,8 +33,8 @@ sealed class PluginLoadContext(string pluginPath, string paintNetDirectory) : As
         var path = resolver.ResolveUnmanagedDllToPath(unmanagedDllName);
         return path is null ? nint.Zero : LoadUnmanagedDllFromPath(path);
     }
-}
 
-static bool IsPaintNetAssemblyName(string name) =>
-    name.StartsWith("PaintDotNet", StringComparison.OrdinalIgnoreCase) ||
-    string.Equals(name, "paintdotnet", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsPaintNetAssemblyName(string name) =>
+        name.StartsWith("PaintDotNet", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, "paintdotnet", StringComparison.OrdinalIgnoreCase);
+}
