@@ -18,18 +18,13 @@ try
     if (!File.Exists(Path.Combine(paintNetDirectory, "PaintDotNet.Core.dll"))) throw new FileNotFoundException("Paint.NET API assemblies were not found.");
     if (!File.Exists(pluginPath)) throw new FileNotFoundException("Plugin assembly was not found.", pluginPath);
 
-    AssemblyLoadContext.Default.Resolving += (_, name) =>
-    {
-        var candidate = Path.Combine(paintNetDirectory, $"{name.Name}.dll");
-        return File.Exists(candidate) ? AssemblyLoadContext.Default.LoadFromAssemblyPath(candidate) : null;
-    };
-
     var coreAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Core");
     LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Effects");
     LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Effects.Legacy");
     var effectsCoreAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Effects.Core");
     var primitiveAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Primitives");
-    var pluginAssembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(pluginPath);
+    using var pluginLoadContext = new PluginLoadContext(pluginPath, paintNetDirectory);
+    var pluginAssembly = pluginLoadContext.LoadFromAssemblyPath(pluginPath);
     var effectType = pluginAssembly.GetType(request.TypeName, throwOnError: true)!;
     var effect = Activator.CreateInstance(effectType)!;
     ConfigureEffectServices(effect, effectType, paintNetDirectory);
@@ -193,6 +188,36 @@ static object? CreateConfigToken(object effect, Type effectType, Assembly effect
 
 static Assembly LoadPdnAssembly(string paintNetDirectory, string name) =>
     AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.Combine(paintNetDirectory, $"{name}.dll"));
+
+sealed class PluginLoadContext(string pluginPath, string paintNetDirectory) : AssemblyLoadContext(isCollectible: true)
+{
+    private readonly AssemblyDependencyResolver resolver = new(pluginPath);
+    private readonly string pluginDirectory = Path.GetDirectoryName(pluginPath)!;
+
+    protected override Assembly? Load(AssemblyName assemblyName)
+    {
+        if (assemblyName.Name is null) return null;
+        if (assemblyName.Name.StartsWith("PaintDotNet.", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(assemblyName.Name, "paintdotnet", StringComparison.OrdinalIgnoreCase))
+        {
+            var shared = AssemblyLoadContext.Default.Assemblies.FirstOrDefault(candidate =>
+                string.Equals(candidate.GetName().Name, assemblyName.Name, StringComparison.OrdinalIgnoreCase));
+            if (shared is not null) return shared;
+            var pdnPath = Path.Combine(paintNetDirectory, $"{assemblyName.Name}.dll");
+            return File.Exists(pdnPath) ? AssemblyLoadContext.Default.LoadFromAssemblyPath(pdnPath) : null;
+        }
+
+        var path = resolver.ResolveAssemblyToPath(assemblyName);
+        path ??= Path.Combine(pluginDirectory, $"{assemblyName.Name}.dll");
+        return File.Exists(path) ? LoadFromAssemblyPath(path) : null;
+    }
+
+    protected override nint LoadUnmanagedDll(string unmanagedDllName)
+    {
+        var path = resolver.ResolveUnmanagedDllToPath(unmanagedDllName);
+        return path is null ? nint.Zero : LoadUnmanagedDllFromPath(path);
+    }
+}
 
 static int InheritanceDepth(Type? type)
 {

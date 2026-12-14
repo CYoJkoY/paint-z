@@ -482,19 +482,43 @@ fn editorFromProject(init: std.process.Init, path: []const u8) !paintz.Editor {
     return editor;
 }
 
+fn layerLocalSelection(allocator: std.mem.Allocator, selection: paintz.Selection, offset: paintz.Offset) !paintz.Selection {
+    var local = try paintz.Selection.init(allocator, selection.mask.width, selection.mask.height);
+    errdefer local.deinit();
+    for (0..selection.mask.height) |row| for (0..selection.mask.width) |column| {
+        try local.mask.set(@intCast(column), @intCast(row), .{ .alpha = selection.coverage(@as(i32, @intCast(column)) + offset.horizontal, @as(i32, @intCast(row)) + offset.vertical) });
+    };
+    return local;
+}
+
 fn applyPdnEffect(init: std.process.Init, editor: *paintz.Editor, options: paintz.pdn.Options) !void {
     var edit = try editor.begin("Paint.NET classic effect");
     defer edit.deinit();
     const layer = &edit.document.layers.items[edit.document.active];
     if (layer.locked) return error.LayerLocked;
     var effect_options = options;
-    effect_options.selection = if (edit.document.selection) |*selection| selection else null;
+    var local_selection: ?paintz.Selection = null;
+    defer if (local_selection) |*selection| selection.deinit();
+    if (edit.document.selection) |*selection| {
+        local_selection = try layerLocalSelection(init.gpa, selection.*, edit.document.offset(edit.document.active));
+        effect_options.selection = &local_selection.?;
+    }
     const replacement = try paintz.pdn.render(init.gpa, init.io, effect_options, layer.pixels);
     if (layer.text) |*text| text.deinit(edit.document.allocator);
     layer.text = null;
     layer.pixels.deinit();
     layer.pixels = replacement;
     try edit.commit();
+}
+
+test "PDN selection is mapped from document coordinates into the active layer" {
+    var selection = try paintz.Selection.init(std.testing.allocator, 5, 4);
+    defer selection.deinit();
+    try selection.mask.set(3, 1, .{ .alpha = 128 });
+    var local = try layerLocalSelection(std.testing.allocator, selection, .{ .horizontal = 2, .vertical = -1 });
+    defer local.deinit();
+    try std.testing.expectEqual(@as(u8, 128), local.coverage(1, 2));
+    try std.testing.expectEqual(@as(u8, 0), local.coverage(3, 1));
 }
 
 fn demo(init: std.process.Init, output: ?[]const u8) !void {
