@@ -71,8 +71,9 @@ snapshots restore open documents on reload, without history or clipboard.
 The Zig CLI can invoke the real classic effect host with `pdn-effect`, passing
 named effect properties as trailing `name=value` arguments. The host also has
 a protocol-level `describe` operation that discovers a property's name, value
-kind, default value and enum choices from a real `PropertyBasedEffect`; it does
-not invent numeric bounds or claim to reproduce Paint.NET's IndirectUI dialog.
+kind, default value, enum choices and public numeric bounds from a real
+`PropertyBasedEffect`; it reports ranges only when the Paint.NET property
+exposes them and does not claim to reproduce Paint.NET's IndirectUI dialog.
 Property values are converted strictly: booleans accept only 0 or 1, integer
 properties require whole numbers within range, and out-of-range, non-finite or
 undefined enum values fail before rendering instead of being rounded or coerced.
@@ -155,9 +156,9 @@ CI loads it using 5.2.1 (`PAINTNET_DIR`), which rejects new calls to the
 classic constructor at compile time.
 
 `pdn-describe` queries the same host without opening an image and prints the
-effect's discoverable properties as JSON (name, value kind, default value and
-enum choices). It validates the host response before printing it; it does not
-invent numeric bounds or build IndirectUI controls.
+effect's discoverable properties as JSON (name, value kind, default value,
+enum choices and any public numeric bounds). It validates the host response
+before printing it and does not build IndirectUI controls.
 
 ## Scripting
 

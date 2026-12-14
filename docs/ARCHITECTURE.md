@@ -220,8 +220,10 @@ printing. Discovery runs no effect constructors. Loading a DLL still requires tr
 The real host protocol also supports `action: "describe"`. It creates the
 effect's property collection and returns names, primitive kinds, current
 default values and enum member names. This is metadata discovery only; it does
-not construct IndirectUI controls, expose inferred numeric ranges, persist
-settings or add a browser property editor. The Zig client exposes it as
+not construct IndirectUI controls, infer numeric ranges, persist settings or
+add a browser property editor. Numeric `MinValue` and `MaxValue` are included
+only when exposed by the actual Paint.NET property, and the host enforces those
+bounds before assigning a requested value. The Zig client exposes it as
 `pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>`,
 reusing the same process deadline, exit-code and response-size checks as
 `render`, and validating protocol version, echoed type name and property kinds

@@ -105,10 +105,10 @@ function checkSamplePixels(run, sample, names) {
   const typedDescription = run('pdn-describe', dotnet, host, paintNetDirectory, sample, names[3]);
   assert.equal(typedDescription.status, 0, typedDescription.stderr);
   assert.deepEqual(JSON.parse(typedDescription.stdout).properties.find(({ name }) => name === 'Tint').choices, ['Red', 'Green', 'Blue']);
-  assert.deepEqual(JSON.parse(typedDescription.stdout).properties.map(({ name, kind, defaultValue }) => ({ name, kind, defaultValue })).sort((left, right) => left.name.localeCompare(right.name)), [
-    { name: 'Enabled', kind: 'boolean', defaultValue: 'True' },
-    { name: 'Steps', kind: 'number', defaultValue: '2' },
-    { name: 'Tint', kind: 'enum', defaultValue: 'Red' },
+  assert.deepEqual(JSON.parse(typedDescription.stdout).properties.map(({ name, kind, defaultValue, minimumValue, maximumValue }) => ({ name, kind, defaultValue, minimumValue, maximumValue })).sort((left, right) => left.name.localeCompare(right.name)), [
+    { name: 'Enabled', kind: 'boolean', defaultValue: 'True', minimumValue: null, maximumValue: null },
+    { name: 'Steps', kind: 'number', defaultValue: '2', minimumValue: 0, maximumValue: 10 },
+    { name: 'Tint', kind: 'enum', defaultValue: 'Red', minimumValue: null, maximumValue: null },
   ]);
   const typedRequest = {
     protocolVersion: 3,
@@ -156,6 +156,15 @@ function checkSamplePixels(run, sample, names) {
     });
     assert.notEqual(invalid.status, 0, `invalid integer property value ${value} must fail`);
     assert.equal(invalid.stdout, '', 'invalid integer properties must not return partial output');
+  }
+  for (const value of [-1, 11]) {
+    const outsideDeclaredRange = spawnSync(dotnet, [host, paintNetDirectory, sample], {
+      input: JSON.stringify({ ...typedRequest, properties: { Steps: value } }),
+      encoding: 'utf8',
+      env: { ...process.env, DOTNET_ReadyToRun: '0' },
+    });
+    assert.notEqual(outsideDeclaredRange.status, 0, `Steps=${value} must respect Paint.NET's declared bounds`);
+    assert.equal(outsideDeclaredRange.stdout, '', 'out-of-range properties must not return partial output');
   }
   const invalidBoolean = spawnSync(dotnet, [host, paintNetDirectory, sample], {
     input: JSON.stringify({ ...typedRequest, properties: { Enabled: 2 } }),
