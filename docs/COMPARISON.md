@@ -12,7 +12,7 @@ ICC 基础、逐采样笔压与修复/涂抹、图层组与偏移、后台可取
 可拖动四角的透视变形。透视操作使用逆单应映射，同步变换像素和选区蒙版；
 四边形必须有限、凸且非退化。另有 .NET 8 自定义 `IPaintZEffect` 宿主，以及
 .NET 11 真实 Paint.NET 5.2.1 经典 `Effect` 宿主；GitHub Actions 固定下载并校验
-官方便携版，运行 `Flip.dll` 逐字节测试和属性型 `GaussianBlurPlus.dll` 像素测试。
+官方便携版和独立的 [BoltBait Pack 611](https://www.boltbait.com/pdn/)，运行 `Flip.dll` 逐字节测试和属性型 `GaussianBlurPlus.dll` 像素测试。
 该证据仅覆盖经典 API。Paint.NET 官方 v5 SDK 将 `BitmapEffect` 作为经典 `Effect`
 的替代，并提供需要 Direct2D 的 GPU API；paint-z 还未实现这两个新 API 面、设置窗、
 FileType 或依赖隔离。剩余缺口包括完整 Paint.NET API/FileType/GPU

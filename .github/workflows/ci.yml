@@ -15,14 +15,11 @@ env:
   PAINTNET_VERSION: 5.2.1
 
 jobs:
-  verify:
+  plugins:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: ${{ env.ZIG_VERSION }}
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -38,6 +35,40 @@ jobs:
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '1796CA08747513530982F6F6A8BCA05327F399268253557604ABBE56F80ABB40') { throw 'Paint.NET archive hash mismatch' }
           Expand-Archive $archive $install
           "PAINTNET_DIR=$install" >> $env:GITHUB_ENV
+      - name: Extract pinned BoltBait classic effects
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'BoltBaitPack611.zip'
+          Invoke-WebRequest 'https://www.boltbait.com/pdn/BoltBaitPack611.zip' -OutFile $archive -MaximumRetryCount 2
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne 'F90ABE9930B49D081E7AFF602F7087EF223277B7C0A89DD576C5AFABB735B3CD') { throw 'BoltBait archive hash mismatch' }
+          $pack = Join-Path $env:RUNNER_TEMP 'BoltBait'
+          Expand-Archive $archive $pack
+          $assembly = [Reflection.Assembly]::LoadFile((Join-Path $pack 'BoltBaitPackInstall611.exe'))
+          foreach ($name in 'Flip.dll', 'GaussianBlurPlus.dll') {
+            $resource = $assembly.GetManifestResourceStream("Install.Attachments.$name")
+            if (!$resource) { throw "Missing plugin resource $name" }
+            $file = [IO.File]::Create((Join-Path $env:PAINTNET_DIR "Effects/$name"))
+            try { $resource.CopyTo($file) } finally { $file.Dispose(); $resource.Dispose() }
+          }
+      - name: Custom effect host tests
+        run: node tests/pdn-host.mjs
+      - name: Real Paint.NET plugin tests
+        env:
+          PAINTZ_DOTNET: dotnet
+          PAINTZ_REQUIRE_PDN_SAMPLES: '1'
+        run: node tests/pdn-real.mjs
+
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
       - name: Install Playwright
         run: |
           npm init -y
@@ -49,13 +80,6 @@ jobs:
         run: zig build
       - name: Unit tests
         run: zig build test
-      - name: Custom effect host tests
-        run: node tests/pdn-host.mjs
-      - name: Real Paint.NET plugin tests
-        env:
-          PAINTZ_DOTNET: dotnet
-          PAINTZ_REQUIRE_PDN_SAMPLES: '1'
-        run: node tests/pdn-real.mjs
       - name: Build the browser editor
         run: zig build web
       - name: Wasm tests

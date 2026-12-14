@@ -53,7 +53,7 @@ next launch (undo history is not included).
 - `PaintZ.RealPdnHost` (`.NET 11-windows`) loads an actual Paint.NET classic
   `Effect` assembly against the installed Paint.NET API assemblies, builds
   `Surface`/`RenderArgs`, supplies `EffectEnvironmentParameters` and calls
-  `Render`. `node tests/pdn-real.mjs` flips a 3x2 RGBA image with Paint.NET's
+  `Render`. `node tests/pdn-real.mjs` flips a 3x2 RGBA image with BoltBait's
   real `Flip.dll`, checks every output byte plus malformed-input failure, then
   runs the property-based `GaussianBlurPlus.dll` with a radius property and
   checks that red and blue blend across the row.
@@ -63,8 +63,9 @@ next launch (undo history is not included).
   not compatible with every JIT. CI downloads the pinned Paint.NET 5.2.1
   portable x64 archive (SHA-256 verified) and runs both host test suites, so
   the classic-Effect evidence is reproducible remotely instead of depending on
-  a developer machine. CI also requires the bundled `GaussianBlurPlus.dll`, so
-  the property-based effect case cannot silently skip.
+  a developer machine. Both DLLs come from the separately downloaded,
+  SHA-256 pinned [BoltBait Pack 611](https://www.boltbait.com/pdn/).
+  CI requires both in `PAINTNET_DIR/Effects` and never launches the installer.
 
 The Zig CLI can invoke the real classic effect host with `pdn-effect`, passing
 named effect properties as trailing `name=value` arguments. The host also has
@@ -111,7 +112,7 @@ the real selection bounds; the plugin still renders the full layer surface and
 the ROI carries no per-pixel coverage, so selection-sensitive plugins are not
 yet equivalent to Paint.NET's interactive host. An empty selection returns the
 layer unchanged without starting the host. For example, pass
-`Flip.FlipHEffect` with Paint.NET's `Effects/Flip.dll`. The host requires the
+`Flip.FlipHEffect` with BoltBait's `Effects/Flip.dll`. The host requires the
 matching .NET 11 SDK/runtime and a built `PaintZ.RealPdnHost.dll`; build it with
 `dotnet build pdn-host/PaintZ.RealPdnHost/PaintZ.RealPdnHost.csproj`. Set
 `DOTNET_ReadyToRun=0` in the CLI process environment for Paint.NET's ReadyToRun

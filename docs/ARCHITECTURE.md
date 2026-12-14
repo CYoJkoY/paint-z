@@ -150,7 +150,7 @@ which is the rollback path.
   `EffectEnvironmentParameters` and `EffectSelectionInfo`, invokes the effect's
   six-argument `Render`, injects the `IEnumLocalizerFactory` service that
   property-based effects request, and returns BGRA pixels as RGBA.
-  `tests/pdn-real.mjs` runs Paint.NET's real `Flip.dll` on a 3x2 asymmetric
+  `tests/pdn-real.mjs` runs BoltBait's real `Flip.dll` on a 3x2 asymmetric
   image, asserts the exact flipped bytes, asserts malformed input exits
   non-zero without partial output, and then runs `GaussianBlurPlus.dll` with a
   radius property and checks the red/blue blend. It needs `PAINTNET_DIR`, a
