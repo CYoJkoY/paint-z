@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../PaintZ.SampleChannels/PaintZ.SampleChannels.csproj" />
+    <Reference Include="$(CLASSIC_PDN_DIR)/PaintDotNet.*.dll" Private="false" />
+  </ItemGroup>
+</Project>

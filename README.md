@@ -94,6 +94,7 @@ paint-z script <commands.txt> [output.png]
 paint-z demo [output.png]
 paint-z convert <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg|gif> <output.pzdoc|ora|pdn|png|ppm|bmp|tga|jpg|jpeg|gif>
 paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value ...]
+paint-z pdn-list <dotnet> <host.dll> <paint.net-dir> <plugin.dll>
 paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
 paint-z effects
 ```
@@ -118,8 +119,20 @@ matching .NET 11 SDK/runtime and a built `PaintZ.RealPdnHost.dll`; build it with
 `DOTNET_ReadyToRun=0` in the CLI process environment for Paint.NET's ReadyToRun
 assemblies. The command processes the full active layer before clipping to the
 document selection; named numeric properties are passed to classic
-`PropertyBasedEffect` plugins. IndirectUI settings dialogs, file type plugins,
-GPU plugins, IndirectUI settings dialogs and FileType plugins are not implemented. Managed plugin dependencies are resolved from the plugin directory in a collectible load context; PaintDotNet API assemblies stay shared with the default context. Offset layers map the selection into layer coordinates before the effect runs.
+`PropertyBasedEffect` plugins. IndirectUI settings dialogs, FileType, BitmapEffect
+and GPU plugins are not implemented. Managed plugin dependencies are resolved
+from the plugin directory in a collectible load context. PaintDotNet API assemblies
+stay shared with the default context. Offset layers map the selection into layer coordinates.
+
+`pdn-list` prints a JSON `effects` array of public classic effect type names
+from one trusted DLL. Pass a name from this list to `pdn-describe` or `pdn-effect`.
+Listing loads the assembly without constructing effects. A listed effect can
+still fail during setup or rendering. Only use trusted plugins, even for listing.
+`pdn-host/PaintZ.ClassicSample` demonstrates a multi-effect assembly built
+against Paint.NET 5.1.12 (`CLASSIC_PDN_DIR`), with a separate channel helper DLL.
+CI loads it using 5.2.1 (`PAINTNET_DIR`), which rejects new calls to the
+classic constructor at compile time.
+
 `pdn-describe` queries the same host without opening an image and prints the
 effect's discoverable properties as JSON (name, value kind, default value and
 enum choices). It validates the host response before printing it; it does not

@@ -33,7 +33,20 @@ try
     try
     {
         var pluginAssembly = pluginLoadContext.LoadFromAssemblyPath(pluginPath);
+        var classicEffect = effectsCoreAssembly.GetType("PaintDotNet.Effects.Effect", throwOnError: true)!;
+        if (request.Action == "list")
+        {
+            var names = pluginAssembly.GetExportedTypes()
+                .Where(type => IsClassicEffect(type, classicEffect))
+                .Select(type => type.FullName!)
+                .Order(StringComparer.Ordinal)
+                .ToArray();
+            await JsonSerializer.SerializeAsync(Console.OpenStandardOutput(), new { protocolVersion = 1, effects = names }, jsonOptions);
+            return 0;
+        }
         var effectType = pluginAssembly.GetType(request.TypeName, throwOnError: true)!;
+        if (!IsClassicEffect(effectType, classicEffect) || effectType.Assembly != pluginAssembly)
+            throw new InvalidDataException("Expected a public classic Paint.NET effect with a parameterless constructor.");
         var effect = Activator.CreateInstance(effectType)!;
         using var effectLifetime = effect as IDisposable;
         ConfigureEffectServices(effect, effectType, paintNetDirectory);
@@ -105,14 +118,19 @@ catch (Exception error)
     return 1;
 }
 
+static bool IsClassicEffect(Type type, Type classicEffect) =>
+    type.IsVisible && !type.IsAbstract && !type.ContainsGenericParameters && type.FullName is { Length: > 0 and <= 256 }
+    && type.IsSubclassOf(classicEffect) && type.GetConstructor(Type.EmptyTypes) is not null;
+
 static void Validate(Request request)
 {
     if (request.ProtocolVersion != 3) throw new InvalidDataException("Unsupported protocol version.");
+    if (request.Action == "list") return;
     if (string.IsNullOrWhiteSpace(request.TypeName) || request.TypeName.Length > 256) throw new InvalidDataException("Invalid effect type name.");
     if (request.Action is not ("render" or "describe")) throw new InvalidDataException("Unsupported operation.");
     if (request.Action == "describe") return;
     if (request.Width is < 1 or > maximumDimension || request.Height is < 1 or > maximumDimension) throw new InvalidDataException("Invalid image dimensions.");
-    if (request.Roi.X < 0 || request.Roi.Y < 0 || request.Roi.Width < 1 || request.Roi.Height < 1 || request.Roi.X + request.Roi.Width > request.Width || request.Roi.Y + request.Roi.Height > request.Height) throw new InvalidDataException("Invalid region of interest.");
+    if (request.Roi.X < 0 || request.Roi.Y < 0 || request.Roi.Width < 1 || request.Roi.Height < 1 || request.Roi.X > request.Width - request.Roi.Width || request.Roi.Y > request.Height - request.Roi.Height) throw new InvalidDataException("Invalid region of interest.");
     if (request.Properties.Count > 128 || request.Properties.Any(property => property.Key.Length is < 1 or > 128 || !double.IsFinite(property.Value))) throw new InvalidDataException("Invalid effect properties.");
     var expectedBytes = checked((long)request.Width * request.Height * 4);
     if (expectedBytes > maximumBytes || Convert.FromBase64String(request.Pixels).LongLength != expectedBytes) throw new InvalidDataException("Invalid RGBA buffer length.");

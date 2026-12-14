@@ -25,6 +25,8 @@ Paint.NET 5.2.1 便携包的 `Effects` 目录为空。两个经典插件均来�
 9. 真实宿主增加协议级 `action: "describe"`：实例化效果并创建属性集合，通过 `PropertyNames` 与 `TryGetProperty` 返回属性名、`Value` 的类型类别、默认值及枚举成员。它只提供基础反射信息，不从属性类猜测数值范围，不声称可构造 IndirectUI。测试在真实 Paint.NET 安装存在时验证 `Flip.dll` 返回空属性列表，并验证 `GaussianBlurPlus.dll` 暴露数值属性。Zig 客户端以 `pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>` 复用 `render` 的进程截止时间、退出码与响应大小限制，并在打印前校验协议版本、回显类型名与属性类别；自定义 .NET 8 宿主通过 `IPaintZEffectWithProperties` 为样本插件提供同样的发现路径。属性编辑 UI 与设置持久化仍未实现。
 10. 真实经典宿主为每个插件建立可回收 `AssemblyLoadContext`，通过 `AssemblyDependencyResolver` 在插件目录解析托管与原生依赖；`PaintDotNet.*` 与 `paintdotnet` 始终复用默认上下文中由 Paint.NET 安装目录加载的程序集，以免插件与宿主持有不同的 API 类型身份。非 Paint.NET 依赖不再进入默认上下文。CLI 将文档选择蒙版按活动图层累计偏移采样到局部坐标，再交给插件 ROI 和选区混合流程，使偏移图层上选择的位置与渲染像素一致。两者不改变协议版本；此 ALC 是依赖与类型身份边界，不是安全沙箱，每次调用仍以独立进程运行。
 
+11. `pdn-list` 通过协议 3 的 `list` 操作枚举单个 DLL 的公开经典效果。按共享的 CLR `Effect` 类型筛选并检查无参构造函数，避免靠类名猜测或逐个实例化。`describe` 和 `render` 使用同一筛选条件。这样可在构造失败时继续发现同包其他效果，但列表只证明类型符合条件。`PaintZ.ClassicSample` 使用真实 API 与独立通道处理程序集，`tests/pdn-real.mjs` 分别验证枚举、像素与缺失依赖时的失败行为。
+
 ## Alternatives considered
 
 - 直接把 `PaintDotNet.*` 替代类型嵌入 Zig 核心：会让 CLR 生命周期和兼容代码污染平台无关核心，浏览器与 Wasm 也无法承载任意 .NET 程序集，因此保留为隔离宿主。
