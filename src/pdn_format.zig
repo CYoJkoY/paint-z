@@ -630,7 +630,7 @@ fn blendClassName(code: i32) []const u8 {
     };
 }
 
-fn writePdnLayer(writer: *Writer, layer: anytype, width: u32, height: u32, id: i32, pixel_data: *std.ArrayList(u8)) !void {
+fn writePdnLayer(writer: *Writer, layer: anytype, width: u32, height: u32, id: i32) !void {
     const code = try pdnBlendMode(layer.mode);
     const bitmap_properties = writer.takeId();
     const surface_id = writer.takeId();
@@ -664,16 +664,6 @@ fn writePdnLayer(writer: *Writer, layer: anytype, width: u32, height: u32, id: i
     const mode_id = writer.takeId();
     try writer.class(mode_id, "PaintDotNet.LayerBlendMode", 2, &.{"value__"});
     try writer.primitive(8, code);
-
-    for (0..height) |row| for (0..width) |column| {
-        const source_x: i64 = @as(i64, @intCast(column)) - layer.offset_x;
-        const source_y: i64 = @as(i64, @intCast(row)) - layer.offset_y;
-        const color = if (source_x < 0 or source_y < 0 or source_x >= layer.pixels.width or source_y >= layer.pixels.height)
-            @import("color.zig").Color.transparent
-        else
-            layer.pixels.get(@intCast(source_x), @intCast(source_y));
-        try pixel_data.appendSlice(writer.allocator, &.{ color.blue, color.green, color.red, color.alpha });
-    };
 }
 
 fn encodeInternal(allocator: Allocator, document: Document) ![]u8 {
@@ -687,8 +677,6 @@ fn encodeInternal(allocator: Allocator, document: Document) ![]u8 {
 
     var writer = Writer{ .allocator = allocator };
     defer writer.deinit();
-    var pixel_data: std.ArrayList(u8) = .empty;
-    defer pixel_data.deinit(allocator);
     const header = try std.fmt.allocPrint(allocator, "<pdnImage width=\"{d}\" height=\"{d}\" layers=\"{d}\" savedWithVersion=\"4.21.6589.7045\"></pdnImage>", .{ document.width, document.height, document.layers.items.len });
     defer allocator.free(header);
     if (header.len > 0x00ff_ffff) return error.PdnHeaderTooLarge;
@@ -719,7 +707,7 @@ fn encodeInternal(allocator: Allocator, document: Document) ![]u8 {
     try writer.class(layers_id, "PaintDotNet.LayerList", 2, &.{ "parent", "ArrayList+_items", "ArrayList+_size", "ArrayList+_version" });
     try writer.reference(1);
     try writer.objectArray(array_id, document.layers.items.len);
-    for (document.layers.items) |layer| try writePdnLayer(&writer, layer, document.width, document.height, writer.takeId(), &pixel_data);
+    for (document.layers.items) |layer| try writePdnLayer(&writer, layer, document.width, document.height, writer.takeId());
     try writer.primitive(8, @as(i32, @intCast(document.layers.items.len)));
     try writer.primitive(8, @as(i32, @intCast(document.layers.items.len)));
     try writer.primitive(8, @as(i32, @intCast(document.width)));
@@ -734,17 +722,31 @@ fn encodeInternal(allocator: Allocator, document: Document) ![]u8 {
 
     const raw_layer_size = @as(u64, document.width) * document.height * 4;
     if (raw_layer_size > max_file_size) return error.PdnTooLarge;
-    var pixel_offset: usize = 0;
-    for (document.layers.items) |_| {
+    for (document.layers.items) |layer| {
         try writer.byte(0);
         try writer.integer(u32, pdn_chunk_size, .big);
-        var offset: usize = pixel_offset;
-        const layer_end = pixel_offset + @as(usize, @intCast(raw_layer_size));
+        var offset: usize = 0;
+        const layer_end: usize = @intCast(raw_layer_size);
         var chunk_index: u32 = 0;
         while (offset < layer_end) : (chunk_index += 1) {
             const count: usize = @intCast(@min(pdn_chunk_size, layer_end - offset));
+            const raw = try allocator.alloc(u8, count);
+            defer allocator.free(raw);
+            for (0..count / 4) |pixel_offset| {
+                const pixel_index = offset / 4 + pixel_offset;
+                const column: u32 = @intCast(pixel_index % document.width);
+                const row: u32 = @intCast(pixel_index / document.width);
+                const source_x: i64 = @as(i64, column) - layer.offset_x;
+                const source_y: i64 = @as(i64, row) - layer.offset_y;
+                const color = if (source_x < 0 or source_y < 0 or source_x >= layer.pixels.width or source_y >= layer.pixels.height)
+                    @import("color.zig").Color.transparent
+                else
+                    layer.pixels.get(@intCast(source_x), @intCast(source_y));
+                const bgra = [_]u8{ color.blue, color.green, color.red, color.alpha };
+                @memcpy(raw[pixel_offset * 4 ..][0..4], &bgra);
+            }
             {
-                const compressed = try compressChunk(allocator, pixel_data.items[offset..][0..count]);
+                const compressed = try compressChunk(allocator, raw);
                 defer allocator.free(compressed);
                 try writer.integer(u32, chunk_index, .big);
                 try writer.integer(u32, @intCast(compressed.len), .big);
@@ -752,7 +754,6 @@ fn encodeInternal(allocator: Allocator, document: Document) ![]u8 {
             }
             offset += count;
         }
-        pixel_offset = layer_end;
     }
     if (writer.bytes.items.len > max_file_size) return error.PdnTooLarge;
     return writer.bytes.toOwnedSlice(allocator);
@@ -801,6 +802,38 @@ test "PDN export rejects unrepresentable groups and blend modes" {
     document.layers.items[0].group = false;
     document.layers.items[0].mode = .soft_light;
     try std.testing.expectError(error.UnsupportedPdnBlendMode, encode(std.testing.allocator, document));
+}
+
+test "PDN export round trips layers spanning multiple chunk boundaries" {
+    // 640x480 is 1,228,800 raw bytes per layer, so each layer spans more than
+    // one 1 MiB chunk and the second layer must restart chunk indices at 0.
+    var document = try Document.init(std.testing.allocator, 640, 480);
+    defer document.deinit();
+    try document.layers.items[0].pixels.set(0, 0, .{ .red = 1, .green = 2, .blue = 3, .alpha = 255 });
+    try document.layers.items[0].pixels.set(639, 479, .{ .red = 4, .green = 5, .blue = 6, .alpha = 255 });
+    try document.addLayer("Offset");
+    const layer = &document.layers.items[document.active];
+    layer.mode = .screen;
+    layer.opacity = 91;
+    layer.offset_x = 5;
+    layer.offset_y = 7;
+    try layer.pixels.set(0, 0, .{ .red = 200, .green = 100, .blue = 50, .alpha = 220 });
+    try layer.pixels.set(634, 472, .{ .red = 9, .green = 8, .blue = 7, .alpha = 6 });
+
+    const bytes = try encode(std.testing.allocator, document);
+    defer std.testing.allocator.free(bytes);
+    var decoded = try decode(std.testing.allocator, bytes);
+    defer decoded.deinit();
+    try std.testing.expectEqual(@as(u32, 640), decoded.width);
+    try std.testing.expectEqual(@as(u32, 480), decoded.height);
+    try std.testing.expectEqual(@as(usize, 2), decoded.layers.items.len);
+    try std.testing.expect(decoded.layers.items[0].pixels.get(0, 0).eql(.{ .red = 1, .green = 2, .blue = 3, .alpha = 255 }));
+    try std.testing.expect(decoded.layers.items[0].pixels.get(639, 479).eql(.{ .red = 4, .green = 5, .blue = 6, .alpha = 255 }));
+    try std.testing.expectEqual(blend.Mode.screen, decoded.layers.items[1].mode);
+    try std.testing.expectEqual(@as(u8, 91), decoded.layers.items[1].opacity);
+    try std.testing.expect(decoded.layers.items[1].pixels.get(5, 7).eql(.{ .red = 200, .green = 100, .blue = 50, .alpha = 220 }));
+    try std.testing.expect(decoded.layers.items[1].pixels.get(639, 479).eql(.{ .red = 9, .green = 8, .blue = 7, .alpha = 6 }));
+    try std.testing.expect(decoded.layers.items[1].pixels.get(0, 0).eql(.transparent));
 }
 
 test "PDN rejects malformed headers and unsupported legacy streams" {
