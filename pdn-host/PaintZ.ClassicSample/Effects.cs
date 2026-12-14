@@ -56,6 +56,7 @@ public sealed class TypedPropertyProbe : PropertyBasedEffect
     [
         new Int32Property("Steps", 2, 0, 10),
         new BooleanProperty("Enabled", true),
+        new StringProperty("Channel", "Tint"),
         StaticListChoiceProperty.CreateForEnum("Tint", EffectTint.Red),
     ]);
 
@@ -63,7 +64,9 @@ public sealed class TypedPropertyProbe : PropertyBasedEffect
     {
         var steps = Token.GetProperty<Int32Property>("Steps").Value;
         var enabled = Token.GetProperty<BooleanProperty>("Enabled").Value;
+        var channel = Token.GetProperty<StringProperty>("Channel").Value;
         var tint = (EffectTint)Token.GetProperty<StaticListChoiceProperty>("Tint").Value;
+        var selectedTint = channel == "Tint" ? tint : Enum.Parse<EffectTint>(channel);
         foreach (var region in regions.AsSpan(startIndex, length))
         for (var row = region.Top; row < region.Bottom; row++)
         for (var column = region.Left; column < region.Right; column++)
@@ -71,9 +74,9 @@ public sealed class TypedPropertyProbe : PropertyBasedEffect
             var pixel = SrcArgs.Surface[column, row];
             DstArgs.Surface[column, row] = enabled
                 ? ColorBgra.FromBgra(
-                    (byte)Math.Min(255, pixel.B + (tint == EffectTint.Blue ? steps : 0)),
-                    (byte)Math.Min(255, pixel.G + (tint == EffectTint.Green ? steps : 0)),
-                    (byte)Math.Min(255, pixel.R + (tint == EffectTint.Red ? steps : 0)),
+                    (byte)Math.Min(255, pixel.B + (selectedTint == EffectTint.Blue ? steps : 0)),
+                    (byte)Math.Min(255, pixel.G + (selectedTint == EffectTint.Green ? steps : 0)),
+                    (byte)Math.Min(255, pixel.R + (selectedTint == EffectTint.Red ? steps : 0)),
                     pixel.A)
                 : pixel;
         }

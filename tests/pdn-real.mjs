@@ -106,6 +106,7 @@ function checkSamplePixels(run, sample, names) {
   assert.equal(typedDescription.status, 0, typedDescription.stderr);
   assert.deepEqual(JSON.parse(typedDescription.stdout).properties.find(({ name }) => name === 'Tint').choices, ['Red', 'Green', 'Blue']);
   assert.deepEqual(JSON.parse(typedDescription.stdout).properties.map(({ name, kind, defaultValue, minimumValue, maximumValue }) => ({ name, kind, defaultValue, minimumValue, maximumValue })).sort((left, right) => left.name.localeCompare(right.name)), [
+    { name: 'Channel', kind: 'string', defaultValue: 'Tint', minimumValue: null, maximumValue: null },
     { name: 'Enabled', kind: 'boolean', defaultValue: 'True', minimumValue: null, maximumValue: null },
     { name: 'Steps', kind: 'number', defaultValue: '2', minimumValue: 0, maximumValue: 10 },
     { name: 'Tint', kind: 'enum', defaultValue: 'Red', minimumValue: null, maximumValue: null },
@@ -137,6 +138,16 @@ function checkSamplePixels(run, sample, names) {
     assert.equal(tinted.status, 0, tinted.stderr);
     assert.deepEqual(readFileSync(image), blue, 'enum member names and underlying values select the same channel');
   }
+  const stringChannel = apply(sample, names[3], 'Steps=3', 'Channel=Blue');
+  assert.equal(stringChannel.status, 0, stringChannel.stderr);
+  assert.deepEqual(readFileSync(image), blue, 'string properties can configure the real classic effect');
+  const invalidStringChannel = spawnSync(dotnet, [host, paintNetDirectory, sample], {
+    input: JSON.stringify({ ...typedRequest, properties: { Channel: true } }),
+    encoding: 'utf8',
+    env: { ...process.env, DOTNET_ReadyToRun: '0' },
+  });
+  assert.notEqual(invalidStringChannel.status, 0, 'string properties reject non-string JSON values');
+  assert.equal(invalidStringChannel.stdout, '', 'invalid string properties produce no partial output');
   assert.notEqual(apply(sample, names[3], 'Tint=2').status, 0, 'choice indices are not enum values');
   assert.deepEqual(readFileSync(image), blue, 'invalid enum preserves the last export');
   for (const [name, tint] of [['Tint', 'Purple'], ['Tint', '9'], ['Tint', 'Red,Blue'], ['Tint', 3], ['Tint', 0.5], ['Tint', true], ['Steps', 'three'], ['Enabled', 'yes']]) {
@@ -256,7 +267,7 @@ if (existsSync(blurPlugin)) {
     'property-based effects expose discoverable numeric parameters');
   for (const property of metadata.properties) {
     assert.equal(typeof property.defaultValue, 'string');
-    assert.ok(['number', 'boolean', 'enum', 'unsupported'].includes(property.kind));
+    assert.ok(['number', 'boolean', 'enum', 'string', 'unsupported'].includes(property.kind));
     assert.ok(Array.isArray(property.choices));
   }
 
