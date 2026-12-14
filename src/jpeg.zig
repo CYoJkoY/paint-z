@@ -353,7 +353,7 @@ test "baseline JPEG decode matches an independent decoder" {
     }
 }
 
-test "JPEG rejects progressive scans and decodes restart intervals" {
+test "JPEG decodes progressive scans and restart intervals" {
     const fixture = std.base64.standard.Decoder;
     const progressive =
         "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wgARCAAIABADASIAAhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAAAAUG/8QAFQEBAQAAAAAAAAAAAAAAAAAAAQT/2gAMAwEAAhADEAAAAYWhGP8A/8QAFhAAAwAAAAAAAAAAAAAAAAAAAAMF/9oACAEBAAEFAkSxEs//xAAXEQADAQAAAAAAAAAAAAAAAAAABSEE/9oACAEDAQE/AUbPRKf/xAAXEQEAAwAAAAAAAAAAAAAAAAADAARR/9oACAECAQE/AUtrs//EABUQAQEAAAAAAAAAAAAAAAAAAAAy/9oACAEBAAY/ApS//8QAFhAAAwAAAAAAAAAAAAAAAAAAADHB/9oACAEBAAE/IVwLg//aAAwDAQACAAMAAAAQ/wD/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EFf/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EEf/xAAUEAEAAAAAAAAAAAAAAAAAAAAQ/9oACAEBAAE/EDWv/9k=";
@@ -362,7 +362,27 @@ test "JPEG rejects progressive scans and decodes restart intervals" {
     const progressive_size = try fixture.calcSizeForSlice(progressive);
     var progressive_bytes: [progressive.len]u8 = undefined;
     try fixture.decode(progressive_bytes[0..progressive_size], progressive);
-    try std.testing.expectError(error.UnsupportedProgressiveJpeg, decode(std.testing.allocator, progressive_bytes[0..progressive_size]));
+    var progressive_decoded = try decode(std.testing.allocator, progressive_bytes[0..progressive_size]);
+    defer progressive_decoded.deinit();
+    try std.testing.expectEqual(16, progressive_decoded.width);
+    try std.testing.expectEqual(8, progressive_decoded.height);
+    const progressive_reference = [8][16]u32{
+        .{ 0x000259, 0x07045d, 0x150661, 0x240764, 0x360368, 0x47046b, 0x57046e, 0x660570, 0x770574, 0x850574, 0x960678, 0xa7067a, 0xba037f, 0xc80482, 0xd80586, 0xe0078a },
+        .{ 0x091b67, 0x111d69, 0x201f6f, 0x2e1f72, 0x401c74, 0x521d77, 0x631e7b, 0x711d7b, 0x821e80, 0x901e80, 0xa11e84, 0xb11e88, 0xc41c8b, 0xd31c8e, 0xe31d94, 0xeb2096 },
+        .{ 0x0a386c, 0x123a6e, 0x213c73, 0x303c76, 0x433a79, 0x533a7c, 0x643b81, 0x723a81, 0x833b85, 0x913b86, 0xa23b8a, 0xb33c8c, 0xc5398f, 0xd43a92, 0xe43b98, 0xec3d9c },
+        .{ 0x08566d, 0x105871, 0x1e5a76, 0x2e5979, 0x40587c, 0x50587f, 0x615982, 0x715784, 0x805986, 0x8e5889, 0x9f598b, 0xb1588e, 0xc35791, 0xd25895, 0xe1599b, 0xea5b9d },
+        .{ 0x057871, 0x0d7a74, 0x1d7b7a, 0x2c7c7d, 0x3e7b80, 0x4f7a83, 0x607b86, 0x6e7a88, 0x7e7c8a, 0x8d7a8d, 0x9e7b8f, 0xaf7b92, 0xc07a94, 0xd07a97, 0xdf7b9d, 0xe77da1 },
+        .{ 0x049574, 0x0c9778, 0x1c987c, 0x2b9980, 0x3b9684, 0x4e9786, 0x5f978a, 0x6d978b, 0x7e988f, 0x8c978f, 0x9d9894, 0xad9895, 0xc09698, 0xcf969c, 0xde98a2, 0xe69aa4 },
+        .{ 0x08b07c, 0x10b280, 0x20b484, 0x2fb487, 0x40b38c, 0x51b38d, 0x63b292, 0x71b292, 0x82b396, 0x90b297, 0xa1b39b, 0xb2b49e, 0xc4b1a0, 0xd3b2a3, 0xe2b3a9, 0xeab5ad },
+        .{ 0x14c889, 0x1cca8d, 0x2ccb91, 0x3bcc95, 0x4cca9a, 0x5cca9b, 0x6fca9f, 0x7dcaa0, 0x8ecaa4, 0x9dcba6, 0xadcba9, 0xbeccab, 0xd0c9af, 0xdfc9b2, 0xeecbb7, 0xf6cdbb },
+    };
+    for (progressive_reference, 0..) |row, y| for (row, 0..) |expected, x| {
+        const pixel = progressive_decoded.get(@intCast(x), @intCast(y));
+        try std.testing.expectEqual(255, pixel.alpha);
+        try std.testing.expect(@abs(@as(i32, pixel.red) - @as(i32, @intCast((expected >> 16) & 0xff))) <= 20);
+        try std.testing.expect(@abs(@as(i32, pixel.green) - @as(i32, @intCast((expected >> 8) & 0xff))) <= 20);
+        try std.testing.expect(@abs(@as(i32, pixel.blue) - @as(i32, @intCast(expected & 0xff))) <= 20);
+    };
     const restart_size = try fixture.calcSizeForSlice(restart);
     var restart_bytes: [restart.len]u8 = undefined;
     try fixture.decode(restart_bytes[0..restart_size], restart);
@@ -491,16 +511,17 @@ const BitReader = struct {
 };
 
 const Component = struct {
-    id: u8,
-    horizontal: u8,
-    vertical: u8,
-    quantization: u8,
+    id: u8 = 0,
+    horizontal: u8 = 0,
+    vertical: u8 = 0,
+    quantization: u8 = 0,
     dc_table: u8 = 0,
     ac_table: u8 = 0,
     predictor: i32 = 0,
     blocks_wide: usize = 0,
     blocks_high: usize = 0,
     plane: []u8 = &.{},
+    coefficients: [][64]i32 = &.{},
 
     fn samples(self: Component) []u8 {
         return self.plane[0 .. self.blocks_wide * 8 * self.blocks_high * 8];
@@ -551,13 +572,140 @@ fn decodeBlock(reader: *BitReader, quantization: [64]u16, previous: *i32, dc: De
     return coefficients;
 }
 
+fn decodeProgressiveDc(reader: *BitReader, coefficients: *[64]i32, previous: *i32, table: DecodingTable, high: u8, low: u8) !void {
+    if (high == 0) {
+        const size = try reader.symbol(table);
+        if (size > 11) return error.InvalidJpegData;
+        previous.* += reader.receive(@intCast(size));
+        coefficients[0] = previous.* * (@as(i32, 1) << @intCast(low));
+    } else if (reader.bit() != 0) {
+        const step = @as(i32, 1) << @intCast(low);
+        if (coefficients[0] > 0) coefficients[0] += step else coefficients[0] -= step;
+    }
+}
+
+fn decodeProgressiveAcFirst(reader: *BitReader, coefficients: *[64]i32, table: DecodingTable, start: u8, end: u8, low: u8, eob_run: *u32) !void {
+    if (eob_run.* != 0) {
+        eob_run.* -= 1;
+        return;
+    }
+    var index: usize = start;
+    while (index <= end) {
+        const entry = try reader.symbol(table);
+        const size = entry & 0x0f;
+        var run: usize = entry >> 4;
+        if (size == 0) {
+            if (run == 15) {
+                index += 16;
+                if (index > @as(usize, end) + 1) return error.InvalidJpegData;
+                continue;
+            }
+            eob_run.* = (@as(u32, 1) << @intCast(run)) + reader.read(@intCast(run));
+            eob_run.* -= 1;
+            return;
+        }
+        if (size > 10) return error.InvalidJpegData;
+        while (index <= end and run != 0) : (index += 1) {
+            if (coefficients[zigzag[index]] == 0) run -= 1;
+        }
+        if (index > end) return error.InvalidJpegData;
+        const magnitude = reader.receive(@intCast(size));
+        coefficients[zigzag[index]] = magnitude * (@as(i32, 1) << @intCast(low));
+        index += 1;
+    }
+}
+
+fn refineCoefficient(coefficients: *[64]i32, index: usize, reader: *BitReader, step: i32) void {
+    if (reader.bit() == 0) return;
+    const value = coefficients[zigzag[index]];
+    if (@as(i32, @intCast(@abs(value))) & step == 0) {
+        coefficients[zigzag[index]] += if (value < 0) -step else step;
+    }
+}
+
+fn decodeProgressiveAcRefine(reader: *BitReader, coefficients: *[64]i32, table: DecodingTable, start: u8, end: u8, high: u8, low: u8, eob_run: *u32) !void {
+    const step = @as(i32, 1) << @intCast(low);
+    var index: usize = start;
+    if (eob_run.* != 0) {
+        while (index <= end) : (index += 1) {
+            if (coefficients[zigzag[index]] != 0) refineCoefficient(coefficients, index, reader, step);
+        }
+        eob_run.* -= 1;
+        return;
+    }
+    while (index <= end) {
+        const entry = try reader.symbol(table);
+        const size = entry & 0x0f;
+        var zero_run: usize = entry >> 4;
+        var new_value: i32 = 0;
+        if (size != 0) {
+            if (size != 1) return error.InvalidJpegData;
+            new_value = if (reader.bit() != 0) step else -step;
+        } else if (zero_run != 15) {
+            eob_run.* = (@as(u32, 1) << @intCast(zero_run)) + reader.read(@intCast(zero_run));
+            while (index <= end) : (index += 1) {
+                if (coefficients[zigzag[index]] != 0) refineCoefficient(coefficients, index, reader, step);
+            }
+            eob_run.* -= 1;
+            return;
+        } else {
+            zero_run = 16;
+        }
+        while (index <= end) {
+            if (coefficients[zigzag[index]] != 0) {
+                refineCoefficient(coefficients, index, reader, step);
+                index += 1;
+                continue;
+            }
+            if (zero_run == 0) break;
+            zero_run -= 1;
+            index += 1;
+        }
+        if (new_value != 0) {
+            if (index > end) return error.InvalidJpegData;
+            coefficients[zigzag[index]] = new_value;
+            index += 1;
+        } else if (zero_run != 0) return error.InvalidJpegData;
+    }
+    _ = high;
+}
+
+fn allocateProgressiveComponents(allocator: Allocator, components: []Component, width: usize, height: usize, max_horizontal: u8, max_vertical: u8) !void {
+    const mcus_wide = (width + 8 * max_horizontal - 1) / (8 * max_horizontal);
+    const mcus_high = (height + 8 * max_vertical - 1) / (8 * max_vertical);
+    for (components) |*component| {
+        component.blocks_wide = @max((width * component.horizontal + 8 * max_horizontal - 1) / (8 * max_horizontal), mcus_wide * component.horizontal);
+        component.blocks_high = @max((height * component.vertical + 8 * max_vertical - 1) / (8 * max_vertical), mcus_high * component.vertical);
+        const block_count = component.blocks_wide * component.blocks_high;
+        component.coefficients = try allocator.alloc([64]i32, block_count);
+        @memset(component.coefficients, @splat(0));
+        component.plane = try allocator.alloc(u8, component.blocks_wide * 8 * component.blocks_high * 8);
+    }
+}
+
+fn renderProgressiveComponents(components: []Component, quantization: [4][64]u16) void {
+    for (components) |*component| {
+        const stride = component.blocks_wide * 8;
+        for (component.coefficients, 0..) |coefficients, block_index| {
+            var dequantized: [64]i32 = undefined;
+            for (coefficients, 0..) |coefficient, index| dequantized[index] = coefficient * @as(i32, quantization[component.quantization][index]);
+            const samples = inverseDct(dequantized);
+            const origin_x = (block_index % component.blocks_wide) * 8;
+            const origin_y = (block_index / component.blocks_wide) * 8;
+            for (0..8) |row| for (0..8) |column| {
+                component.plane[(origin_y + row) * stride + origin_x + column] = @intFromFloat(@round(std.math.clamp(samples[row * 8 + column], 0, 255)));
+            };
+        }
+    }
+}
+
 pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
     if (bytes.len < 4 or bytes[0] != 0xff or bytes[1] != 0xd8) return error.InvalidJpeg;
     var quantization: [4][64]u16 = @splat(@splat(0));
     var quantization_set: [4]bool = @splat(false);
     var dc_tables: [4]?DecodingTable = @splat(null);
     var ac_tables: [4]?DecodingTable = @splat(null);
-    var components: [4]Component = undefined;
+    var components: [4]Component = @splat(.{});
     var component_count: u8 = 0;
     var width: usize = 0;
     var height: usize = 0;
@@ -565,8 +713,13 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
     var max_vertical: u8 = 1;
     var restart_interval: u16 = 0;
     var progressive = false;
+    var progressive_allocated = false;
     var saw_frame = false;
     var position: usize = 2;
+    defer if (progressive_allocated) for (components[0..component_count]) |component| {
+        if (component.coefficients.len != 0) allocator.free(component.coefficients);
+        if (component.plane.len != 0) allocator.free(component.plane);
+    };
     while (position + 1 < bytes.len) {
         if (bytes[position] != 0xff) return error.InvalidJpeg;
         var code = bytes[position + 1];
@@ -575,7 +728,33 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
             code = bytes[position];
             position += 1;
         }
-        if (code == 0xd9) break;
+        if (code == 0xd9) {
+            if (progressive and progressive_allocated) {
+                renderProgressiveComponents(components[0..component_count], quantization);
+                var surface = try Surface.init(allocator, @intCast(width), @intCast(height));
+                errdefer surface.deinit();
+                const allocation: Allocation = .{ .width = width, .height = height, .max_horizontal = max_horizontal, .max_vertical = max_vertical };
+                for (0..height) |row| for (0..width) |column| {
+                    const luma = sampleComponent(components[0], allocation, column, row);
+                    var color: [3]f32 = undefined;
+                    if (component_count == 1) {
+                        color = .{ luma, luma, luma };
+                    } else {
+                        const blue_difference = sampleComponent(components[1], allocation, column, row) - 128;
+                        const red_difference = sampleComponent(components[2], allocation, column, row) - 128;
+                        color = .{ luma + 1.402 * red_difference, luma - 0.344136 * blue_difference - 0.714136 * red_difference, luma + 1.772 * blue_difference };
+                    }
+                    try surface.set(@intCast(column), @intCast(row), .{
+                        .red = @intFromFloat(@round(std.math.clamp(color[0], 0, 255))),
+                        .green = @intFromFloat(@round(std.math.clamp(color[1], 0, 255))),
+                        .blue = @intFromFloat(@round(std.math.clamp(color[2], 0, 255))),
+                        .alpha = 255,
+                    });
+                };
+                return surface;
+            }
+            break;
+        }
         if (code == 0x01 or (code >= 0xd0 and code <= 0xd7)) continue;
         if (position + 2 > bytes.len) return error.TruncatedJpeg;
         const length = std.mem.readInt(u16, bytes[position..][0..2], .big);
@@ -655,24 +834,88 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
             },
             0xda => {
                 if (!saw_frame) return error.InvalidJpeg;
-                if (progressive) return error.UnsupportedProgressiveJpeg;
                 var cursor: usize = 0;
                 if (payload.len < 1) return error.TruncatedJpeg;
                 const count = payload[cursor];
                 cursor += 1;
-                if (count != component_count or cursor + @as(usize, count) * 2 + 3 > payload.len) return error.InvalidJpeg;
-                for (0..count) |_| {
+                if (count == 0 or count > component_count or cursor + @as(usize, count) * 2 + 3 > payload.len or (!progressive and count != component_count)) return error.InvalidJpeg;
+                var scan_components: [4]usize = undefined;
+                for (0..count) |scan_index| {
                     const id = payload[cursor];
                     const table_ids = payload[cursor + 1];
                     cursor += 2;
-                    const component = for (components[0..component_count]) |*candidate| {
-                        if (candidate.id == id) break candidate;
+                    const component_index = for (components[0..component_count], 0..) |candidate, index| {
+                        if (candidate.id == id) break index;
                     } else return error.InvalidJpeg;
+                    if (std.mem.indexOfScalar(usize, scan_components[0..scan_index], component_index) != null) return error.InvalidJpeg;
+                    scan_components[scan_index] = component_index;
+                    const component = &components[component_index];
                     component.dc_table = table_ids >> 4;
                     component.ac_table = table_ids & 0x0f;
                     if (component.dc_table > 3 or component.ac_table > 3) return error.InvalidJpeg;
                 }
-                if (payload[cursor] != 0 or payload[cursor + 1] != 63 or payload[cursor + 2] != 0) return error.UnsupportedJpegScan;
+                const spectral_start = payload[cursor];
+                const spectral_end = payload[cursor + 1];
+                const approximation_high = payload[cursor + 2] >> 4;
+                const approximation_low = payload[cursor + 2] & 0x0f;
+                if (!progressive and (spectral_start != 0 or spectral_end != 63 or payload[cursor + 2] != 0)) return error.UnsupportedJpegScan;
+                if (progressive and (spectral_start > spectral_end or spectral_end > 63 or approximation_high > 13 or approximation_low > 13 or (approximation_high != 0 and approximation_high != approximation_low + 1) or ((spectral_start == 0) != (spectral_end == 0)) or (spectral_start != 0 and count != 1))) return error.UnsupportedJpegScan;
+                if (progressive) {
+                    if (!progressive_allocated) {
+                        for (components[0..component_count]) |component| if (!quantization_set[component.quantization]) return error.InvalidJpeg;
+                        progressive_allocated = true;
+                        try allocateProgressiveComponents(allocator, components[0..component_count], width, height, max_horizontal, max_vertical);
+                    }
+                    for (scan_components[0..count]) |component_index| {
+                        const component = components[component_index];
+                        if (spectral_start == 0 and approximation_high == 0 and dc_tables[component.dc_table] == null) return error.InvalidJpeg;
+                        if (spectral_start != 0 and ac_tables[component.ac_table] == null) return error.InvalidJpeg;
+                    }
+                    var reader = BitReader{ .input = bytes[position..] };
+                    var predictors: [4]i32 = @splat(0);
+                    var eob_run: u32 = 0;
+                    var restart_marker: u8 = 0xd0;
+                    const interleaved = count > 1;
+                    const scan_component = components[scan_components[0]];
+                    const mcus_wide = if (interleaved)
+                        (width + 8 * max_horizontal - 1) / (8 * max_horizontal)
+                    else
+                        (width * scan_component.horizontal + 8 * max_horizontal - 1) / (8 * max_horizontal);
+                    const mcus_high = if (interleaved)
+                        (height + 8 * max_vertical - 1) / (8 * max_vertical)
+                    else
+                        (height * scan_component.vertical + 8 * max_vertical - 1) / (8 * max_vertical);
+                    var mcu_index: usize = 0;
+                    for (0..mcus_high) |mcu_y| for (0..mcus_wide) |mcu_x| {
+                        for (scan_components[0..count], 0..) |component_index, scan_index| {
+                            const component = &components[component_index];
+                            const blocks_horizontal: usize = if (interleaved) component.horizontal else 1;
+                            const blocks_vertical: usize = if (interleaved) component.vertical else 1;
+                            for (0..blocks_vertical) |block_y| for (0..blocks_horizontal) |block_x| {
+                                const block_column = if (interleaved) mcu_x * component.horizontal + block_x else mcu_x;
+                                const block_row = if (interleaved) mcu_y * component.vertical + block_y else mcu_y;
+                                const block_index = block_row * component.blocks_wide + block_column;
+                                const coefficients = &component.coefficients[block_index];
+                                if (spectral_start == 0) {
+                                    try decodeProgressiveDc(&reader, coefficients, &predictors[scan_index], dc_tables[component.dc_table].?, approximation_high, approximation_low);
+                                } else if (approximation_high == 0) {
+                                    try decodeProgressiveAcFirst(&reader, coefficients, ac_tables[component.ac_table].?, spectral_start, spectral_end, approximation_low, &eob_run);
+                                } else {
+                                    try decodeProgressiveAcRefine(&reader, coefficients, ac_tables[component.ac_table].?, spectral_start, spectral_end, approximation_high, approximation_low, &eob_run);
+                                }
+                            };
+                        }
+                        mcu_index += 1;
+                        if (restart_interval != 0 and mcu_index < mcus_wide * mcus_high and mcu_index % restart_interval == 0) {
+                            try reader.restart(restart_marker);
+                            restart_marker = if (restart_marker == 0xd7) 0xd0 else restart_marker + 1;
+                            predictors = @splat(0);
+                            eob_run = 0;
+                        }
+                    };
+                    position += reader.position;
+                    continue;
+                }
                 const allocation: Allocation = .{ .width = width, .height = height, .max_horizontal = max_horizontal, .max_vertical = max_vertical };
                 const mcu_width: usize = max_horizontal;
                 const mcu_height: usize = max_vertical;
