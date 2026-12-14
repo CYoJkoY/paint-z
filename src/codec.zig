@@ -1,6 +1,7 @@
 const std = @import("std");
 const Surface = @import("surface.zig").Surface;
 const Color = @import("color.zig").Color;
+const jpeg = @import("jpeg.zig");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const signature = "\x89PNG\r\n\x1a\n";
@@ -387,6 +388,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
     if (std.mem.startsWith(u8, bytes, signature)) return decodePng(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, "P6") or std.mem.startsWith(u8, bytes, "P3")) return decodePpm(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, "BM")) return decodeBmp(allocator, bytes);
+    if (bytes.len >= 2 and bytes[0] == 0xff and bytes[1] == 0xd8) return error.UnsupportedJpeg;
     return decodeTga(allocator, bytes);
 }
 
@@ -396,6 +398,7 @@ pub fn encode(allocator: Allocator, source: Surface, format: Format) ![]u8 {
         .ppm => encodePpm(allocator, source),
         .bmp => encodeBmp(allocator, source),
         .tga => encodeTga(allocator, source),
+        .jpeg => jpeg.encode(allocator, source, 92),
     };
 }
 
@@ -404,6 +407,7 @@ pub const Format = enum {
     ppm,
     bmp,
     tga,
+    jpeg,
 
     pub fn fromPath(path: []const u8) ?Format {
         const extension = std.fs.path.extension(path);
@@ -411,6 +415,7 @@ pub const Format = enum {
         if (std.ascii.eqlIgnoreCase(extension, ".ppm")) return .ppm;
         if (std.ascii.eqlIgnoreCase(extension, ".bmp")) return .bmp;
         if (std.ascii.eqlIgnoreCase(extension, ".tga")) return .tga;
+        if (std.ascii.eqlIgnoreCase(extension, ".jpg") or std.ascii.eqlIgnoreCase(extension, ".jpeg")) return .jpeg;
         return null;
     }
 };
@@ -455,4 +460,16 @@ test "BMP, TGA and binary/ASCII PPM round trips" {
     var binary_back = try decodePpm(std.testing.allocator, binary);
     defer binary_back.deinit();
     try std.testing.expectEqual(7, binary_back.width);
+}
+
+test "JPEG encodes through the codec while decoding reports the unsupported baseline" {
+    var image = try Surface.init(std.testing.allocator, 9, 6);
+    defer image.deinit();
+    try image.set(1, 1, Color.rgba(200, 30, 40, 255));
+    const bytes = try encode(std.testing.allocator, image, .jpeg);
+    defer std.testing.allocator.free(bytes);
+    try std.testing.expect(std.mem.startsWith(u8, bytes, &.{ 0xff, 0xd8 }));
+    try std.testing.expectError(error.UnsupportedJpeg, decode(std.testing.allocator, bytes));
+    try std.testing.expectEqual(Format.jpeg, Format.fromPath("painting.JPG").?);
+    try std.testing.expectEqual(Format.jpeg, Format.fromPath("painting.jpeg").?);
 }

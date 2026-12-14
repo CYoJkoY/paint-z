@@ -9,10 +9,10 @@ const usage =
     \\
     \\Usage:
     \\  paint-z info <file.pzdoc|ora|pdn|psd|png|ppm|bmp|tga>
-    \\  paint-z export <input.pzdoc|ora|pdn|psd|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|psd|png|ppm|bmp|tga>
+    \\  paint-z export <input.pzdoc|ora|pdn|psd|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|psd|png|ppm|bmp|tga|jpg|jpeg>
     \\  paint-z script <commands.txt> [output.png]
     \\  paint-z demo [output.png]
-    \\  paint-z convert <input.pzdoc|ora|pdn|psd|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|psd|png|ppm|bmp|tga>
+    \\  paint-z convert <input.pzdoc|ora|pdn|psd|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|psd|png|ppm|bmp|tga|jpg|jpeg>
     \\  paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value ...]
     \\  paint-z effects
     \\

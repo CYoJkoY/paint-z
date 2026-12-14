@@ -74,6 +74,19 @@ try {
   assert.equal(await page.locator('#tone-range-label').isVisible(), true);
   assert.match(await page.locator('#tone-range-label').textContent(), /目标色调/);
   assert.equal(await page.locator('#tone-range').inputValue(), 'all', 'Tonal brushes apply across all lightness values by default');
+  await page.locator('#diameter').fill('24');
+  await page.mouse.move(bounds.x + 60, bounds.y + 60);
+  const outline = await page.evaluate(() => {
+    const pixels = document.getElementById('overlay').getContext('2d').getImageData(0, 0, 160, 160).data;
+    let left = 160, right = -1;
+    for (let row = 0; row < 160; row++) for (let column = 0; column < 160; column++) {
+      if (pixels[(row * 160 + column) * 4 + 3] === 0) continue;
+      left = Math.min(left, column); right = Math.max(right, column);
+    }
+    return right - left + 1;
+  });
+  assert.ok(outline >= 22 && outline <= 26, `Tonal brush shows a diameter-sized hover outline (measured ${outline})`);
+  await page.locator('#diameter').fill('12');
   await command({ op: 'rectangle', horizontal: 118, vertical: 88, right: 123, bottom: 94, filled: true, color: '#804020' });
   const dodgeBounds = await page.locator('#overlay').boundingBox();
   const beforeDodge = await page.evaluate(() => document.getElementById('canvas').getContext('2d').getImageData(120, 90, 1, 1).data[1]);

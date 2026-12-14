@@ -8,6 +8,7 @@ pub const Document = @import("document.zig").Document;
 pub const Editor = @import("history.zig").Editor;
 pub const tools = @import("tools.zig");
 pub const codec = @import("codec.zig");
+pub const jpeg = @import("jpeg.zig");
 pub const project = @import("project.zig");
 pub const openraster = @import("openraster.zig");
 pub const formats = @import("formats.zig");

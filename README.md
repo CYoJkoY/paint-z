@@ -147,7 +147,8 @@ the `变亮` and `变暗` brush tools: drag across existing pixels to lighten or
 darken them while retaining HSL hue and saturation and preserving alpha. They
 default to all tones (with optional shadow/midtone/highlight targeting); right
 click temporarily applies the opposite tool, and strength, brush opacity and
-per-sample pen pressure control the adjustment. The adjacent `液化` brush can push, pinch,
+per-sample pen pressure control the adjustment; hovering shows a brush outline
+at the current diameter so the affected area is visible before painting. The adjacent `液化` brush can push, pinch,
 bloat, twirl or smooth pixels under the brush; move-pixels,
 move-selection, four-corner perspective and hand tools; layer visibility, name, blend mode, opacity,
 lock and grouping (nest/unnest into groups); ruler, pixel grid, zoom and pan;
@@ -282,7 +283,9 @@ python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
 - The native text renderer uses a built-in bitmap font limited to printable
   ASCII; the browser UI renders any browser font (including Chinese) and stores
   the rendered pixels alongside the editable text.
-- JPEG, WebP, GIF and AVIF are decoded/encoded by the browser, not the Zig core.
+- JPEG export is native in the Zig core (baseline 4:4:4, quality 92, transparency
+  composited over white, `.jpg`/`.jpeg` through the CLI and Wasm ABI); JPEG
+  decoding, WebP, GIF and AVIF remain browser-side.
 - The browser editor and the CLI share the same core, but the UI is intentionally
   a single document with no plugin system.
 

@@ -44,5 +44,9 @@ test "document format dispatch preserves layers and rejects unknown outputs" {
         try std.testing.expectEqual(3, decoded.height);
         try std.testing.expectEqual(@as(usize, if (ora.isPath(path) or std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".PZDOC") or std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".PDN") or std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".PSD")) 2 else 1), decoded.layers.items.len);
     }
+    const jpeg = try encode(std.testing.allocator, document, "test.jpg");
+    defer std.testing.allocator.free(jpeg);
+    try std.testing.expect(std.mem.startsWith(u8, jpeg, &.{ 0xff, 0xd8 }));
+    try std.testing.expectError(error.UnsupportedJpeg, decode(std.testing.allocator, jpeg));
     try std.testing.expectError(error.UnsupportedOutput, encode(std.testing.allocator, document, "test.unknown"));
 }

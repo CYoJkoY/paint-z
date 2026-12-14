@@ -26,6 +26,7 @@ let previewTimer = 0;
 let textIsNew = true;
 let sizeOperation = 'new';
 let transformCorner = null;
+let hoverPosition = null;
 let previewWorker = null;
 let gridSubdivision = 2;
 
@@ -353,6 +354,18 @@ function drawOverlay() {
     overlayContext.lineTo(cloneSource.horizontal, cloneSource.vertical + 6 / zoom);
     overlayContext.stroke();
   }
+  if (hoverPosition && !gesture && ['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify'].includes(currentTool)) {
+    const radius = Math.max(0.5, +element('diameter').value / 2);
+    overlayContext.beginPath();
+    overlayContext.arc(hoverPosition.horizontal, hoverPosition.vertical, radius, 0, Math.PI * 2);
+    overlayContext.lineWidth = 1 / zoom;
+    overlayContext.strokeStyle = '#fff';
+    overlayContext.stroke();
+    overlayContext.setLineDash([4 / zoom, 4 / zoom]);
+    overlayContext.strokeStyle = '#131313';
+    overlayContext.stroke();
+    overlayContext.setLineDash([]);
+  }
 }
 
 function updateLayers() {
@@ -577,7 +590,12 @@ overlay.addEventListener('pointermove', (event) => {
   if (!state) return;
   const position = point(event);
   element('position').textContent = `X ${Math.floor(position.horizontal)}　Y ${Math.floor(position.vertical)}`;
-  if (!gesture || gesture.pointer !== event.pointerId) return;
+  if (!gesture) {
+    hoverPosition = position;
+    drawOverlay();
+    return;
+  }
+  if (gesture.pointer !== event.pointerId) return;
   if (gesture.pan) { viewport.scrollLeft = gesture.left - (event.clientX - gesture.x); viewport.scrollTop = gesture.top - (event.clientY - gesture.y); return; }
   const events = event.getCoalescedEvents?.() || [event];
   for (const sample of events.length ? events : [event]) {
@@ -590,6 +608,7 @@ overlay.addEventListener('pointermove', (event) => {
   }
   queuePreview();
 });
+overlay.addEventListener('pointerleave', () => { hoverPosition = null; drawOverlay(); });
 
 function endGesture(event, cancel = false) {
   if (!gesture || (event && event.pointerId !== gesture.pointer)) return;
@@ -775,17 +794,16 @@ async function exportImage() {
   const format = element('export-format').value;
   const name = element('export-name').value.replace(/[<>:"/\\|?*]/g, '_') || 'painting';
   try {
-    if (['jpeg', 'webp'].includes(format)) {
+    if (format === 'webp') {
       const buffer = document.createElement('canvas'); buffer.width = state.width; buffer.height = state.height;
       const brush = buffer.getContext('2d');
-      if (format === 'jpeg') { brush.fillStyle = '#fff'; brush.fillRect(0, 0, buffer.width, buffer.height); }
       brush.drawImage(canvas, 0, 0);
       const blob = await new Promise((resolve) => buffer.toBlob(resolve, `image/${format}`, 0.92));
       if (!blob || blob.type !== `image/${format}`) throw new Error('当前浏览器不支持此编码格式');
-      download(await blob.arrayBuffer(), `${name}.${format === 'jpeg' ? 'jpg' : format}`, blob.type);
+      download(await blob.arrayBuffer(), `${name}.webp`, blob.type);
     } else {
-      check(wasm.pz_encode({ png: 1, bmp: 2, tga: 3, ppm: 4, ora: 5 }[format]));
-      download(resultBytes(), `${name}.${format}`, format === 'ora' ? 'image/openraster' : 'application/octet-stream');
+      check(wasm.pz_encode({ png: 1, bmp: 2, tga: 3, ppm: 4, ora: 5, jpeg: 6 }[format]));
+      download(resultBytes(), `${name}.${format === 'jpeg' ? 'jpg' : format}`, format === 'ora' ? 'image/openraster' : format === 'jpeg' ? 'image/jpeg' : 'application/octet-stream');
     }
     status(format === 'ora' ? '已导出 OpenRaster 图层；文字转为像素，选区与锁定状态不保留' : `已导出 ${format.toUpperCase()} 合成图像`);
   } catch (error) { status(error.message, true); }
