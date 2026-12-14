@@ -29,7 +29,8 @@ PDN 导入已实现后，`docs/COMPARISON.md` 仍把“PDN 只能读不能写”
   透明），因此 Paint.NET 打开时位置正确。
 - 混合模式映射到 Paint.NET 4 的 0–13 编码。图层组或任何有父级的图层返回
   `UnsupportedPdnGroups`；PDN 4 无法表达的混合模式返回
-  `UnsupportedPdnBlendMode`。文字层按当前栅格像素导出。
+  `UnsupportedPdnBlendMode`。文字层按当前栅格像素导出。每层像素按 1 MiB
+  分块使用 gzip 压缩，保留 PDN3 的分块边界与 Paint.NET 可读格式。
 
 `src/formats.zig` 把 `.pdn` 输出分发到 `pdn.encode`，CLI 的
 `export/convert/open/save/info` 均接受 `pdn`。
@@ -39,7 +40,7 @@ PDN 导入已实现后，`docs/COMPARISON.md` 仍把“PDN 只能读不能写”
 - `src/pdn_format.zig` 单元测试：8×6 文档导出后由本项目的导入器读回，
   图层数、名称、混合模式、可见性、不透明度与像素坐标一致；偏移 (2,1)
   的图层源像素 (3,2) 解码后在 (5,3)，原位置透明。
-- 同一测试确认组层与 `soft_light` 被显式拒绝。
+- 同一测试确认导出分块含 gzip 数据，组层与 `soft_light` 被显式拒绝。
 - `src/formats.zig` 测试按扩展名（大小写不敏感）导出并读回 2 层文档。
 - `zig build test` 全部通过。
 
@@ -49,12 +50,12 @@ PDN 导入已实现后，`docs/COMPARISON.md` 仍把“PDN 只能读不能写”
   都支持写出。
 - 写出后静默扁平化图层组或近似混合模式：会悄悄改变画面，违背导入器
   已有的“失败而非改变”原则。
-- 用 gzip 压缩像素块：更小的文件，但需要额外的压缩路径；Paint.NET 接受
-  未压缩块，先以正确性为准。
+- 保持未压缩像素块：实现简单，但会让常见绘画图层产生很大的工程文件；
+  改用 PDN 已支持的 gzip 分块，并用真实 Paint.NET 打开验证仍是独立互操作门禁。
 
 ## Consequences
 
 - 导出目前不支持图层组，且受 Paint.NET 4 混合模式集合限制；文字层不再
   可编辑。
-- 文件体积比压缩的 PDN 大；后续可加入 gzip 分块。
+- 压缩逐块进行，减少峰值临时内存；随机噪声图像压缩收益较低，gzip 头部会有少量开销。
 - PSD 文件格式仍是未覆盖的互操作缺口。

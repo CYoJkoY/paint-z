@@ -412,6 +412,16 @@ fn decompressChunk(allocator: Allocator, source: []const u8, output: []u8) !void
     _ = allocator;
 }
 
+fn compressChunk(allocator: Allocator, source: []const u8) ![]u8 {
+    var compressed: std.Io.Writer.Allocating = try .initCapacity(allocator, 4096);
+    defer compressed.deinit();
+    var window: [std.compress.flate.max_window_len]u8 = undefined;
+    var compressor = try std.compress.flate.Compress.init(&compressed.writer, &window, .gzip, .default);
+    try compressor.writer.writeAll(source);
+    try compressor.finish();
+    return compressed.toOwnedSlice();
+}
+
 fn decodeInternal(allocator: Allocator, bytes: []const u8) !Document {
     if (bytes.len > max_file_size) return error.PdnTooLarge;
     if (bytes.len < 11 or !std.mem.startsWith(u8, bytes, "PDN3")) return error.InvalidPdnHeader;
@@ -726,16 +736,20 @@ fn encodeInternal(allocator: Allocator, document: Document) ![]u8 {
     if (raw_layer_size > max_file_size) return error.PdnTooLarge;
     var pixel_offset: usize = 0;
     for (document.layers.items) |_| {
-        try writer.byte(1);
+        try writer.byte(0);
         try writer.integer(u32, pdn_chunk_size, .big);
         var offset: usize = pixel_offset;
         const layer_end = pixel_offset + @as(usize, @intCast(raw_layer_size));
         var chunk_index: u32 = 0;
         while (offset < layer_end) : (chunk_index += 1) {
             const count: usize = @intCast(@min(pdn_chunk_size, layer_end - offset));
-            try writer.integer(u32, chunk_index, .big);
-            try writer.integer(u32, @intCast(count), .big);
-            try writer.raw(pixel_data.items[offset..][0..count]);
+            {
+                const compressed = try compressChunk(allocator, pixel_data.items[offset..][0..count]);
+                defer allocator.free(compressed);
+                try writer.integer(u32, chunk_index, .big);
+                try writer.integer(u32, @intCast(compressed.len), .big);
+                try writer.raw(compressed);
+            }
             offset += count;
         }
         pixel_offset = layer_end;
@@ -765,6 +779,7 @@ test "PDN export round trips supported layer properties pixels and offsets" {
 
     const bytes = try encode(std.testing.allocator, document);
     defer std.testing.allocator.free(bytes);
+    try std.testing.expect(std.mem.indexOf(u8, bytes, "\x1f\x8b") != null);
     var decoded = try decode(std.testing.allocator, bytes);
     defer decoded.deinit();
     try std.testing.expectEqual(document.width, decoded.width);
