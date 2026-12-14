@@ -8,7 +8,7 @@ namespace PaintZ.ClassicSample;
 
 public abstract class ChannelEffect : Effect
 {
-    protected ChannelEffect(string name) : base(name, (Image?)null, EffectFlags.None) { }
+    protected ChannelEffect(string name) : base(name, (Image?)null, null, new EffectOptions()) { }
 
     protected abstract ColorBgra Transform(ColorBgra pixel);
 
