@@ -129,7 +129,9 @@ from one trusted DLL. Pass a name from this list to `pdn-describe` or `pdn-effec
 Listing loads the assembly without constructing effects. A listed effect can
 still fail during setup or rendering. Only use trusted plugins, even for listing.
 `pdn-host/PaintZ.ClassicSample` demonstrates a multi-effect assembly built
-against the installation in `PAINTNET_DIR`, with a separate channel helper DLL.
+against Paint.NET 5.1.12 (`CLASSIC_PDN_DIR`), with a separate channel helper DLL.
+CI loads it using 5.2.1 (`PAINTNET_DIR`), which rejects new calls to the
+classic constructor at compile time.
 
 `pdn-describe` queries the same host without opening an image and prints the
 effect's discoverable properties as JSON (name, value kind, default value and
