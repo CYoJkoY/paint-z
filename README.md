@@ -318,10 +318,12 @@ Raw and PackBits channel data are supported; layer order, bounds/offsets, names,
 opacity, visibility, nested groups and common normal/multiply/screen/overlay/
 darken/lighten/difference/hard-light/soft-light/color-burn/color-dodge modes
 are mapped into the editor. Unicode `luni` layer names take precedence over
-the legacy Pascal name. PSD v1 RGB 8-bit documents can also be exported with
+the legacy Pascal name. Standard 8-bit PSD user masks are composited into
+imported layer alpha; mask editing and mask-preserving export are unsupported.
+PSD v1 RGB 8-bit documents can also be exported with
 the same layer structure, offsets, names, opacity, visibility and mapped blend
 modes. Import and export explicitly reject PSB, non-RGB or non-8-bit documents,
-layer masks, clipping layers, blending ranges and unsupported blend modes;
+extended mask parameters, clipping layers, blending ranges and unsupported blend modes;
 Photoshop/GIMP/Krita GUI interoperability has not yet been verified.
 
 ## Tests

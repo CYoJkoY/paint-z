@@ -380,10 +380,13 @@ blend keys, prefers the `luni` Unicode layer name over the Pascal name, and
 decodes raw or PackBits channel payloads (including row-length
 tables). It reconstructs nested groups from `lsct`/`lsdk` section-divider
 records, including the bounding and folder-close markers, and rejects
-unbalanced or overly deep group structures. It rejects PSB, other color
-modes/depths, masks, clipping, blending ranges and unsupported blend keys
-rather than silently changing the render. Layer channel data is stored in
-layer-local coordinates and the layer rectangle becomes the document offset.
+unbalanced or overly deep group structures. Standard 20-byte 8-bit user masks
+are applied to layer alpha during import, including default coverage, relative
+position, disabled and inverted mask flags. The mask itself is baked into the
+raster alpha and is not retained as an editable object. It rejects PSB, other
+color modes/depths, extended mask parameters, clipping, blending ranges and
+unsupported blend keys rather than silently changing the render. Layer channel
+data is stored in layer-local coordinates and the layer rectangle becomes the document offset.
 The same file also writes PSD v1: raw
 R/G/B/A channels per raster layer, `luni` names, opacity, visibility, offsets
 and the blend modes that have a Photoshop key, plus a flattened composite.
