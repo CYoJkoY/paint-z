@@ -8,18 +8,19 @@ const usage =
     \\paint-z - a layered raster editor
     \\
     \\Usage:
-    \\  paint-z info <file.pzdoc|ora|pdn|psd|png|ppm|bmp|tga>
-    \\  paint-z export <input.pzdoc|ora|pdn|psd|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|psd|png|ppm|bmp|tga|jpg|jpeg>
+    \\  paint-z info <input>
+    \\  paint-z export <input> <output>
     \\  paint-z script <commands.txt> [output.png]
     \\  paint-z demo [output.png]
-    \\  paint-z convert <input.pzdoc|ora|pdn|psd|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|psd|png|ppm|bmp|tga|jpg|jpeg>
+    \\  paint-z convert <input> <output>
     \\  paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value ...]
     \\  paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
     \\  paint-z effects
+    \\  Image formats: PZDOC, ORA, PDN, PSD, PNG, PPM, BMP, TGA, JPEG, GIF, lossless WebP.
     \\
     \\Script commands (one per line, a line starting with '#' is a comment):
     \\  new <width> <height>
-    \\  open <file.pzdoc|ora|pdn|psd|png|ppm|bmp|tga>
+    \\  open <input>
     \\  save <file.pzdoc|ora|pdn|psd>
     \\  add-layer <name>
     \\  duplicate-layer <index>

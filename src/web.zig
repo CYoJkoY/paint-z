@@ -116,6 +116,7 @@ export fn pz_encode(format: u32) u32 {
             4 => .ppm,
             6 => .jpeg,
             7 => .gif,
+            8 => .webp,
             else => return failure(error.UnsupportedOutput),
         };
         var pixels = active.editor.document.composite() catch |err| return failure(err);

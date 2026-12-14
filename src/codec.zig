@@ -3,6 +3,7 @@ const Surface = @import("surface.zig").Surface;
 const Color = @import("color.zig").Color;
 const jpeg = @import("jpeg.zig");
 const gif = @import("gif.zig");
+const webp = @import("webp.zig");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const signature = "\x89PNG\r\n\x1a\n";
@@ -433,6 +434,7 @@ pub fn decodeTga(allocator: Allocator, bytes: []const u8) !Surface {
 }
 
 pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
+    if (webp.isWebp(bytes)) return webp.decode(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, signature)) return decodePng(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, "P6") or std.mem.startsWith(u8, bytes, "P3")) return decodePpm(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, "BM")) return decodeBmp(allocator, bytes);
@@ -449,6 +451,7 @@ pub fn encode(allocator: Allocator, source: Surface, format: Format) ![]u8 {
         .tga => encodeTga(allocator, source),
         .jpeg => jpeg.encode(allocator, source, 92),
         .gif => gif.encode(allocator, source),
+        .webp => webp.encode(allocator, source),
     };
 }
 
@@ -459,6 +462,7 @@ pub const Format = enum {
     tga,
     jpeg,
     gif,
+    webp,
 
     pub fn fromPath(path: []const u8) ?Format {
         const extension = std.fs.path.extension(path);
@@ -468,6 +472,7 @@ pub const Format = enum {
         if (std.ascii.eqlIgnoreCase(extension, ".tga")) return .tga;
         if (std.ascii.eqlIgnoreCase(extension, ".jpg") or std.ascii.eqlIgnoreCase(extension, ".jpeg")) return .jpeg;
         if (std.ascii.eqlIgnoreCase(extension, ".gif")) return .gif;
+        if (std.ascii.eqlIgnoreCase(extension, ".webp")) return .webp;
         return null;
     }
 };

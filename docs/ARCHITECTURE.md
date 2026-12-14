@@ -287,6 +287,11 @@ colour tables, transparency, interlacing, frame disposal, delays) and encodes a
 single-frame GIF89a with a 256-entry palette and variant-LZW compression.
 The decode test compares against a Pillow-decoded fixture with a per-channel
 tolerance, so encoder and decoder cannot share the same mistake unnoticed.
+`src/webp.zig` reads RIFF/VP8L still images, including the four reversible
+transforms, local Huffman groups, LZ77 and the color cache. The encoder combines
+channel prefix codes and backward references for repeated pixels. CLI and Wasm
+use the same codecs. The browser delegates lossy and animated WebP to its image
+decoder. See the [WebP codec decision](decisions/implemented/feature/2026-12-14-native-webp.md).
 `src/project.zig` defines the native `PZDOC001`-`PZDOC005` formats with
 a CRC32 trailer and length validation on decode; `PZDOC004` adds layer ids,
 group parents, offsets, the colour profile and an optional ICC blob, while

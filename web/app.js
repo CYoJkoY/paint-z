@@ -866,21 +866,13 @@ function newDocument(width, height) {
   scheduleSessionSave();
 }
 
-async function exportImage() {
+function exportImage() {
   const format = element('export-format').value;
   const name = element('export-name').value.replace(/[<>:"/\\|?*]/g, '_') || 'painting';
   try {
-    if (format === 'webp') {
-      const buffer = document.createElement('canvas'); buffer.width = state.width; buffer.height = state.height;
-      const brush = buffer.getContext('2d');
-      brush.drawImage(canvas, 0, 0);
-      const blob = await new Promise((resolve) => buffer.toBlob(resolve, `image/${format}`, 0.92));
-      if (!blob || blob.type !== `image/${format}`) throw new Error('当前浏览器不支持此编码格式');
-      download(await blob.arrayBuffer(), `${name}.webp`, blob.type);
-    } else {
-      check(wasm.pz_encode({ png: 1, bmp: 2, tga: 3, ppm: 4, ora: 5, jpeg: 6, gif: 7 }[format]));
-      download(resultBytes(), `${name}.${format === 'jpeg' ? 'jpg' : format}`, format === 'ora' ? 'image/openraster' : format === 'jpeg' ? 'image/jpeg' : format === 'gif' ? 'image/gif' : 'application/octet-stream');
-    }
+    check(wasm.pz_encode({ png: 1, bmp: 2, tga: 3, ppm: 4, ora: 5, jpeg: 6, gif: 7, webp: 8 }[format]));
+    const type = { ora: 'image/openraster', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }[format];
+    download(resultBytes(), `${name}.${format === 'jpeg' ? 'jpg' : format}`, type);
     status(format === 'ora' ? '已导出 OpenRaster 图层；文字转为像素，选区与锁定状态不保留' : `已导出 ${format.toUpperCase()} 合成图像`);
   } catch (error) { status(error.message, true); }
 }
@@ -890,13 +882,16 @@ async function openFile(file) {
     if (!file) return;
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (file.size > 256 * 1024 * 1024) throw new Error('文件超过 256 MB 限制');
-    const native = /\.(pzdoc|pdn|psd|ora|png|bmp|tga|ppm|jpg|jpeg|gif)$/i.test(file.name);
+    const native = /\.(pzdoc|pdn|psd|ora|png|bmp|tga|ppm|jpg|jpeg|gif|webp)$/i.test(file.name);
     if (native && !importAsLayer) {
       const previous = captureDocument();
       const previousName = documentName;
       const previousDirty = dirty;
       try { withInput(bytes, (pointer, length) => check(wasm.pz_open(pointer, length))); }
-      catch (error) { if (/\.(pzdoc|pdn|psd|ora|tga|ppm|jpg|jpeg|gif)$/i.test(file.name)) throw error; await browserImport(file); }
+      catch (error) {
+        if (/\.(png|bmp)$/i.test(file.name) || error.message === 'UnsupportedWebpLossy' || error.message === 'UnsupportedWebpAnimation') await browserImport(file);
+        else throw error;
+      }
       if (!importAsLayer) {
         documents[activeDocument] = { name: previousName, dirty: previousDirty, project: previous };
         documents.push({ name: file.name.replace(/\.[^.]+$/, ''), dirty: false, project: captureDocument() });

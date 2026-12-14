@@ -81,7 +81,7 @@ for the verified scope and remaining compatibility gaps.
 
 ```
 paint-z info <file.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg|gif>
-paint-z export <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg|gif> <output.pzdoc|ora|pdn|png|ppm|bmp|tga|jpg|jpeg|gif>
+paint-z export <input> <output>
 paint-z script <commands.txt> [output.png]
 paint-z demo [output.png]
 paint-z convert <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg|gif> <output.pzdoc|ora|pdn|png|ppm|bmp|tga|jpg|jpeg|gif>
@@ -309,12 +309,13 @@ python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
   the rendered pixels alongside the editable text.
 - JPEG import and export are native in the Zig core: export is baseline 4:4:4,
   quality 92, transparency composited over white; import decodes baseline
-  Huffman streams (any sampling factors), including restart intervals; progressive
-  scans and 12-bit precision remain unsupported. GIF import/export is native in the Zig core
+  and progressive 8-bit Huffman streams, including restart intervals, CMYK and YCCK.
+  GIF import/export is native in the Zig core
   (single-frame export with a 256-colour palette; animated GIFs import one layer per frame, named with its delay).
-  WebP and AVIF remain browser-side.
-- The browser editor and the CLI share the same core, but the UI is intentionally
-  a single document with no plugin system.
+- The CLI and browser editor read and write still lossless WebP (`.webp`),
+  including transparency. The browser uses its image decoder for lossy and
+  animated WebP, AVIF, SVG and import-as-layer. Animated WebP opens as a still.
+- The Paint.NET effect bridge is available through the Windows CLI.
 
 ## License
 

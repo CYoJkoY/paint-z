@@ -33,6 +33,40 @@ try {
   assert.equal((await state()).height, 5);
   await page.locator('[aria-label="关闭 native-import"]').click();
   await page.waitForFunction(() => window.paintZ.getState().width === 800);
+  const losslessWebp = Buffer.from('5249464640000000574542505650384c340000002f048000101720164ceeb1e4af1787902049f8ffb162d2847df62f6435014982cf7b5eb88f1cc8042c739b14ea2923a2ffd18c0b', 'hex');
+  await page.locator('#file-input').setInputFiles({ name: 'native-webp.webp', mimeType: 'image/webp', buffer: losslessWebp });
+  await page.waitForFunction(() => window.paintZ.getState().width === 5);
+  assert.equal((await state()).height, 3);
+  await page.locator('#export').click();
+  await page.locator('#export-format').selectOption('webp');
+  const webpDownloadEvent = page.waitForEvent('download');
+  await page.locator('#export-dialog button[value="ok"]').click();
+  const webpDownload = await webpDownloadEvent;
+  assert.ok(webpDownload.suggestedFilename().endsWith('.webp'));
+  const webpChunks = [];
+  for await (const chunk of await webpDownload.createReadStream()) webpChunks.push(chunk);
+  const exportedWebp = Buffer.concat(webpChunks);
+  assert.equal(exportedWebp.toString('ascii', 8, 16), 'WEBPVP8L');
+  const independentlyDecoded = await page.evaluate(async (bytes) => {
+    const image = new Image();
+    const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'image/webp' }));
+    try {
+      image.src = url;
+      await image.decode();
+      const target = document.createElement('canvas');
+      target.width = image.width; target.height = image.height;
+      const context = target.getContext('2d');
+      context.drawImage(image, 0, 0);
+      return [...context.getImageData(0, 0, 3, 1).data];
+    } finally { URL.revokeObjectURL(url); }
+  }, [...exportedWebp]);
+  assert.deepEqual(independentlyDecoded.slice(0, 4), [255, 9, 8, 255]);
+  assert.deepEqual([independentlyDecoded[7], independentlyDecoded[11]], [128, 0]);
+  for (const [channel, expected] of [10, 50, 200].entries()) {
+    assert.ok(Math.abs(independentlyDecoded[4 + channel] - expected) <= 1, 'Canvas alpha conversion preserves the visible color');
+  }
+  await page.locator('[aria-label="关闭 native-webp"]').click();
+  await page.waitForFunction(() => window.paintZ.getState().width === 800);
   await command({ op: 'new', width: 320, height: 240 });
   const bounds = await page.locator('#overlay').boundingBox();
   await page.locator('[data-tool="perspective"]').click();
