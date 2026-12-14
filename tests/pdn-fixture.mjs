@@ -27,6 +27,8 @@ if (mode === 'no-input') {
   } else if (mode === 'malformed') process.stdout.write('{not-json');
   else if (mode === 'oversized') process.stdout.write('x'.repeat(128 * 1024));
   else if (mode === 'invert-selection') {
+    const { x, y, width, height } = request.roi;
+    if (x !== 0 || y !== 0 || width !== 4 || height !== 1) process.exit(2);
     const pixels = Buffer.from(request.pixels, 'base64');
     for (let index = 0; index < pixels.length; index += 4) {
       pixels[index] = 255 - pixels[index];

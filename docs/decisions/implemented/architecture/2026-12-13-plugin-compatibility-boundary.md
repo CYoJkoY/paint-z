@@ -42,10 +42,10 @@ paint.rs 的固定版本文档说明，它以嵌入式 CoreCLR 和自有 Paint.N
 
 - 基于 describe 元数据实现类型安全的数值/布尔/枚举设置界面，并持久化用户设置；对照 Paint.NET IndirectUI 展示规则而非仅依赖 `Value` 类型。
 - 属性编辑器、IndirectUI 与持久化 UI，以及记录每个插件版本、API 能力与像素差异的版本化兼容矩阵。
-- 目前 ROI 只表达选择边界框，不携带选区逐像素覆盖率；属性 UI（IndirectUI）仍未实现，属性只能通过请求映射设置。
+- ROI 只表达选择边界框。Zig 客户端持有逐像素覆盖率，回写时与内置效果共用预乘 Alpha 插值。覆盖率为零时还原原像素（包括选区空洞），满覆盖时直接使用插件结果，避免半透明像素重复叠加。属性 UI（IndirectUI）仍未实现，属性只能通过请求映射设置。
 - 实现设置属性枚举与持久化，再评估 WinForms 窗口和 FileType/GPU API 的可行范围。
 - 加入更多公开插件样本与版本化兼容矩阵；目前自动化证据覆盖 Paint.NET 5.2.1 中的经典 `Flip.dll` 与属性型 `GaussianBlurPlus.dll`。
-- 已加入 CI：GitHub Actions 通过 `actions/setup-dotnet` 安装 .NET 11，下载并校验 Paint.NET 5.2.1 官方便携版 x64 包后设置 `PAINTNET_DIR`，再运行 `tests/pdn-host.mjs` 与 `tests/pdn-real.mjs`。该样本只覆盖经典 `Effect` API；PDNv5 `BitmapEffect`/`GpuEffect`、IndirectUI、FileType 和第三方插件依赖仍缺真实样本与适配器。
+- 已加入 CI：GitHub Actions 通过 `actions/setup-dotnet` 安装 .NET 11，下载并校验 Paint.NET 5.2.1 官方便携版 x64 包后设置 `PAINTNET_DIR`，再运行 `tests/pdn-host.mjs` 与 `tests/pdn-real.mjs`。CI 使用 `PAINTZ_REQUIRE_PDN_SAMPLES=1` 强制 GaussianBlurPlus 样本存在，防止真实属性插件用例意外静默跳过。该样本只覆盖经典 `Effect` API；PDNv5 `BitmapEffect`/`GpuEffect`、IndirectUI、FileType 和第三方插件依赖仍缺真实样本与适配器。
 
 `node tests/pdn-host.mjs`（自定义 ABI：构建独立进程宿主及样本插件，检查反相像素值、`Amount` 属性的部分强度结果、越界属性值拒绝、RGBA 长度校验和失败时无部分输出）。真实插件测试为 `PAINTNET_DIR=<Paint.NET 目录> PAINTZ_DOTNET=<.NET 11 SDK dotnet> node tests/pdn-real.mjs`：覆盖 `Flip.dll` 水平翻转逐字节断言、无属性效果描述为空、越界 ROI 与未知属性拒绝、失败原子性，以及属性型 `GaussianBlurPlus.dll` 的属性发现与半径属性像素结果。CI 现已提供固定版本的 .NET 11 与 Paint.NET 便携版，但按用户要求不在本机编译或测试；本地结果记为 NOT RUN，只有远程 GitHub Actions 通过才算验证。
 

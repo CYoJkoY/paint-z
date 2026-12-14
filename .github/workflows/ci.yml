@@ -54,6 +54,7 @@ jobs:
       - name: Real Paint.NET plugin tests
         env:
           PAINTZ_DOTNET: dotnet
+          PAINTZ_REQUIRE_PDN_SAMPLES: '1'
         run: node tests/pdn-real.mjs
       - name: Build the browser editor
         run: zig build web

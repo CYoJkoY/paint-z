@@ -60,7 +60,9 @@ fn byte(value: f64) u8 {
     return @intFromFloat(@round(std.math.clamp(value, 0, 255)));
 }
 
-fn mix(first: Color, second: Color, weight: u8) Color {
+pub fn mix(first: Color, second: Color, weight: u8) Color {
+    if (weight == 0) return first;
+    if (weight == 255) return second;
     const fraction = @as(f64, @floatFromInt(weight)) / 255;
     const alpha = @as(f64, @floatFromInt(first.alpha)) * (1 - fraction) + @as(f64, @floatFromInt(second.alpha)) * fraction;
     if (alpha == 0) return .transparent;

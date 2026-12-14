@@ -63,7 +63,8 @@ next launch (undo history is not included).
   not compatible with every JIT. CI downloads the pinned Paint.NET 5.2.1
   portable x64 archive (SHA-256 verified) and runs both host test suites, so
   the classic-Effect evidence is reproducible remotely instead of depending on
-  a developer machine.
+  a developer machine. CI also requires the bundled `GaussianBlurPlus.dll`, so
+  the property-based effect case cannot silently skip.
 
 The Zig CLI can invoke the real classic effect host with `pdn-effect`, passing
 named effect properties as trailing `name=value` arguments. The host also has

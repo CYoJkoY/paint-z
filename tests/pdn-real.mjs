@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 
 const paintNetDirectory = process.env.PAINTNET_DIR;
 if (!paintNetDirectory) {
+  assert.notEqual(process.env.PAINTZ_REQUIRE_PDN_SAMPLES, '1', 'PAINTNET_DIR is required in CI');
   console.log('SKIP: set PAINTNET_DIR and use a .NET 11 SDK to run the real Paint.NET plugin test');
   process.exit(0);
 }
@@ -79,6 +80,9 @@ assert.notEqual(unknownProperty.status, 0, 'properties the effect does not expos
 assert.equal(unknownProperty.stdout, '', 'rejected properties must not return partial output');
 
 const blurPlugin = `${paintNetDirectory}/Effects/GaussianBlurPlus.dll`;
+if (process.env.PAINTZ_REQUIRE_PDN_SAMPLES === '1') {
+  assert.ok(existsSync(blurPlugin), `Required Paint.NET GaussianBlurPlus.dll not found: ${blurPlugin}`);
+}
 if (existsSync(blurPlugin)) {
   const description = describe('GaussianBlurPlusEffect.GaussianBlurPlusEffectPlugin', blurPlugin);
   assert.equal(description.status, 0, description.stderr);
