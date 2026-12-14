@@ -92,16 +92,16 @@ fn readLayer(allocator: Allocator, reader: *Reader) !LayerInfo {
     var mask: ?LayerMask = null;
     if (mask_length != 0) {
         if (mask_length != 20) return error.UnsupportedPsdLayerMask;
-        const top = try reader.integer(i32);
-        const left = try reader.integer(i32);
-        const bottom = try reader.integer(i32);
-        const right = try reader.integer(i32);
+        const mask_top = try reader.integer(i32);
+        const mask_left = try reader.integer(i32);
+        const mask_bottom = try reader.integer(i32);
+        const mask_right = try reader.integer(i32);
         const default = try reader.integer(u8);
         const mask_flags = try reader.integer(u8);
         try reader.skip(2);
-        if (right < left or bottom < top or @as(i64, right) - left > 1_000_000 or @as(i64, bottom) - top > 1_000_000) return error.InvalidPsdLayerBounds;
+        if (mask_right < mask_left or mask_bottom < mask_top or @as(i64, mask_right) - mask_left > 1_000_000 or @as(i64, mask_bottom) - mask_top > 1_000_000) return error.InvalidPsdLayerBounds;
         if (mask_flags & 0xf0 != 0) return error.UnsupportedPsdLayerMask;
-        mask = .{ .left = left, .top = top, .right = right, .bottom = bottom, .default = default, .flags = mask_flags };
+        mask = .{ .left = mask_left, .top = mask_top, .right = mask_right, .bottom = mask_bottom, .default = default, .flags = mask_flags };
     }
     const ranges_length = try reader.integer(u32);
     if (ranges_length != 0) return error.UnsupportedPsdBlendingRanges;
