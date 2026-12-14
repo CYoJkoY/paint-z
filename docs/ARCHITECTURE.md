@@ -172,6 +172,14 @@ dependencies, region rendering, cancellation and non-Windows deployment remain
 unimplemented, and a separate process is a lifecycle boundary, not a security
 sandbox. The CLI dispatches classic effects; the Wasm editor cannot load .NET
 assemblies.
+
+The real host protocol also supports `action: "describe"`: it creates the
+effect's property collection and returns names, primitive kinds, current
+default values and enum member names. This is metadata discovery only; it does
+not construct IndirectUI controls, expose inferred numeric ranges, persist
+settings or add a CLI/browser property editor. The real-plugin test checks the
+propertyless `Flip.dll` case and, when available, the property-based
+`GaussianBlurPlus.dll` case.
 The staged boundary and compatibility matrix are tracked in
 `docs/decisions/implemented/architecture/2026-12-13-plugin-compatibility-boundary.md`.
 The Zig core continues to own document transactions and must validate a full

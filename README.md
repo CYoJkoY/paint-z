@@ -63,7 +63,12 @@ next launch (undo history is not included).
   not compatible with every JIT.
 
 The Zig CLI can invoke the real classic effect host with `pdn-effect`, passing
-named effect properties as trailing `name=value` arguments. This is
+named effect properties as trailing `name=value` arguments. The host also has
+a protocol-level `describe` operation that discovers a property's name, value
+kind, default value and enum choices from a real `PropertyBasedEffect`; it does
+not invent numeric bounds or claim to reproduce Paint.NET's IndirectUI dialog.
+Real discovery is asserted for the sample GaussianBlurPlus plugin in
+`tests/pdn-real.mjs` when Paint.NET 5.x and .NET 11 are installed. This is
   not full Paint.NET plugin compatibility: property UI (IndirectUI),
   `EffectConfigDialog`, FileType and GPU effects, plug-in dependencies,
 per-pixel selection coverage and region-limited rendering, and non-Windows

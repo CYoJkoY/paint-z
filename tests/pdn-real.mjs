@@ -44,6 +44,16 @@ assert.deepEqual([...Buffer.from(response.pixels, 'base64')], [
   160, 170, 180, 64, 130, 140, 150, 128, 100, 110, 120, 255,
 ]);
 
+const describe = (typeName, pluginPath) => spawnSync(dotnet, [host, paintNetDirectory, pluginPath], {
+  input: JSON.stringify({ protocolVersion: 3, action: 'describe', typeName }),
+  encoding: 'utf8',
+  env: { ...process.env, DOTNET_ReadyToRun: '0' },
+});
+
+const flipDescription = describe('Flip.FlipHEffect', plugin);
+assert.equal(flipDescription.status, 0, flipDescription.stderr);
+assert.deepEqual(JSON.parse(flipDescription.stdout).properties, []);
+
 const malformed = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
   input: JSON.stringify({ ...request, pixels: Buffer.from([1, 2]).toString('base64') }),
   encoding: 'utf8',
@@ -70,6 +80,19 @@ assert.equal(unknownProperty.stdout, '', 'rejected properties must not return pa
 
 const blurPlugin = `${paintNetDirectory}/Effects/GaussianBlurPlus.dll`;
 if (existsSync(blurPlugin)) {
+  const description = describe('GaussianBlurPlusEffect.GaussianBlurPlusEffectPlugin', blurPlugin);
+  assert.equal(description.status, 0, description.stderr);
+  const metadata = JSON.parse(description.stdout);
+  assert.equal(metadata.protocolVersion, 1);
+  assert.equal(metadata.typeName, 'GaussianBlurPlusEffect.GaussianBlurPlusEffectPlugin');
+  assert.ok(metadata.properties.some(({ name, kind }) => name === 'Amount1' && kind === 'number'),
+    'property-based effects expose discoverable numeric parameters');
+  for (const property of metadata.properties) {
+    assert.equal(typeof property.defaultValue, 'string');
+    assert.ok(['number', 'boolean', 'enum', 'unsupported'].includes(property.kind));
+    assert.ok(Array.isArray(property.choices));
+  }
+
   const split = Buffer.alloc(4 * 4 * 4);
   for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
     const offset = (y * 4 + x) * 4;
@@ -103,7 +126,7 @@ if (existsSync(blurPlugin)) {
     env: { ...process.env, DOTNET_ReadyToRun: '0' },
   });
   assert.equal(unconfigured.status, 0, unconfigured.stderr);
-  console.log('PASS: actual Paint.NET Flip.dll and property-based GaussianBlurPlus.dll under the .NET 11 host');
+  console.log('PASS: actual Paint.NET Flip.dll plus property discovery and GaussianBlurPlus rendering under the .NET 11 host');
 } else {
-  console.log('PASS: actual Paint.NET Flip.dll, .NET 11 host, 3x2 RGBA output, property rejection and failure atomicity');
+  console.log('PASS: actual Paint.NET Flip.dll, propertyless effect discovery, .NET 11 host, 3x2 RGBA output, property rejection and failure atomicity');
 }
