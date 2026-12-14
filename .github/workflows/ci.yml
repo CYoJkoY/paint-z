@@ -31,7 +31,9 @@ jobs:
           npm install --no-audit --no-fund playwright@1
           npx playwright install chromium
       - name: Format check
-        run: zig fmt --check build.zig build.zig.zon src
+        run: |
+          zig fmt --check build.zig build.zig.zon src
+          if ($LASTEXITCODE -ne 0) { zig fmt --list-different build.zig build.zig.zon src; exit 1 }
       - name: Build
         run: zig build
       - name: Unit tests
