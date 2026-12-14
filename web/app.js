@@ -945,7 +945,7 @@ function savePreferences() {
     fields[id] = input.type === 'checkbox' ? input.checked : input.value;
   }
   try {
-    localStorage.setItem(preferenceKey, JSON.stringify({ fields, tool: currentTool, zoom, grid: element('grid').checked }));
+    localStorage.setItem(preferenceKey, JSON.stringify({ fields, tool: currentTool, zoom, grid: element('grid').checked, gridSubdivision }));
   } catch { /* Storage can be disabled or full; painting must keep working. */ }
 }
 
@@ -958,6 +958,10 @@ function applyPreferences() {
     else if (value != null) input.value = String(value);
   }
   element('grid').checked = Boolean(stored.grid);
+  if (Number.isInteger(stored.gridSubdivision)) {
+    gridSubdivision = Math.max(2, Math.min(8, stored.gridSubdivision));
+    element('grid-subdivision-value').textContent = `${gridSubdivision} × ${gridSubdivision}`;
+  }
   if (Number.isFinite(stored.zoom)) setZoom(stored.zoom);
   const tool = tools.find(([value]) => value === stored.tool);
   selectTool(tool ? tool[0] : 'stroke');
@@ -1022,6 +1026,7 @@ for (const entry of tools) {
 function setGridSubdivision(value) {
   gridSubdivision = Math.max(2, Math.min(8, value));
   element('grid-subdivision-value').textContent = `${gridSubdivision} × ${gridSubdivision}`;
+  savePreferences();
   if (currentTool === 'grid_warp') selectTool(currentTool);
 }
 for (const [value, name] of Object.entries(blendNames)) element('layer-blend').add(new Option(name, value));

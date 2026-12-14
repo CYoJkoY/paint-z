@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 
 const dotnet = process.env.DOTNET || 'dotnet';
-const output = '.tmp_azskills-work-30a1ce605186e7441c3f75bb08bfc40e75ed92b382d77296919b188c978db3aa-pdn-artifacts';
+const output = process.env.PAINTZ_TEST_ARTIFACTS ?? '.tmp_azskills-work-30a1ce605186e7441c3f75bb08bfc40e75ed92b382d77296919b188c978db3aa-pdn-artifacts';
 const build = (project) => {
   const result = spawnSync(dotnet, ['build', project, '--artifacts-path', output, '--nologo'], { encoding: 'utf8' });
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);

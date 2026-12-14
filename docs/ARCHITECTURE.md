@@ -56,9 +56,10 @@ only and never enter the document or its history.
 Session preferences live under `paint-z.preferences`: zoom, pixel grid, the
 foreground/background colours, the selected tool, and the shared tool options
 (diameter, hardness, opacity, tolerance, fill mode, sample mode, dodge/burn
-strength and tonal range, liquify mode, selection combine mode). They restore
-on load and never enter the document or its history; storage failures are
-ignored so painting keeps working with storage disabled.
+strength and tonal range, liquify mode, grid-warp subdivision, selection
+combine mode). They restore on load and never enter the document or its
+history; storage failures are ignored so painting keeps working with storage
+disabled.
 
 The browser's `paint-z-session` IndexedDB database stores a debounced snapshot
 of every open document and the active tab under one `latest` session record.

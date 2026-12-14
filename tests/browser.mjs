@@ -333,6 +333,7 @@ try {
   await page.waitForFunction(() => !!window.paintZ);
   assert.equal(await page.locator('#zoom').inputValue(), '4', 'zoom survives a reload');
   assert.ok(await page.locator('#grid').isChecked(), 'pixel grid survives a reload');
+  assert.equal(await page.locator('#grid-controls output').textContent(), '3 × 3', 'grid warp subdivision survives a reload');
   assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'burn', 'selected tool survives a reload');
   assert.equal(await page.locator('#tone-range').inputValue(), 'highlights');
   assert.equal(await page.locator('#color').inputValue(), '#123456');
