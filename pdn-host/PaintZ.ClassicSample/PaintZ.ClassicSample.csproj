@@ -6,6 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../PaintZ.SampleChannels/PaintZ.SampleChannels.csproj" />
-    <Reference Include="$(PAINTNET_DIR)/PaintDotNet.*.dll" Private="false" />
+    <Reference Include="$(PAINTNET_DIR)/PaintDotNet.Base.dll;$(PAINTNET_DIR)/PaintDotNet.Core.dll;$(PAINTNET_DIR)/PaintDotNet.Effects.Core.dll;$(PAINTNET_DIR)/PaintDotNet.Primitives.dll;$(PAINTNET_DIR)/PaintDotNet.Framework.dll" Private="false" />
   </ItemGroup>
 </Project>
