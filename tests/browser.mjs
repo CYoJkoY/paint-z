@@ -248,6 +248,18 @@ try {
   await page.mouse.move(gridBounds.x + 22, gridBounds.y + 16, { steps: 4 });
   await page.mouse.up();
   assert.equal((await state()).undo, 2, 'grid warp commits a reversible mesh transform');
+  const tabs = page.locator('#tabs [role="tab"]');
+  assert.ok(await tabs.count() >= 2, 'opened documents stay available as tabs');
+  await page.locator('#tabs [role="tab"]', { has: page.locator('.tab-title', { hasText: /^layer-exchange$/ }) }).click();
+  await page.waitForFunction(() => window.paintZ.getState().layers.length === 3);
+  assert.equal((await state()).layers[1].name, '剪贴图层');
+  assert.equal(await page.locator('#tabs [role="tab"][aria-selected="true"] .tab-title').textContent(), 'layer-exchange');
+  await page.locator('#tabs [role="tab"]', { has: page.locator('.tab-title', { hasText: /^roundtrip$/ }) }).first().click();
+  await page.waitForFunction(() => window.paintZ.getState().width === 320);
+  assert.equal(await page.locator('#tabs [role="tab"][aria-selected="true"] .tab-title').textContent(), 'roundtrip');
+  await tabs.nth(3).click();
+  await page.waitForFunction(() => window.paintZ.getState().width === 32);
+  assert.equal(await page.locator('#tabs [role="tab"][aria-selected="true"] .tab-title').textContent(), '● roundtrip');
   const count = () => page.locator('#brush-preset').locator('option', { hasText: '细节笔' }).count();
   assert.equal(await count(), 1);
   await page.reload();

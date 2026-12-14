@@ -21,6 +21,16 @@ nav { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 nav button { border-color: transparent; background: transparent; }
 .divider { height: 20px; width: 1px; background: var(--edge); margin: 0 7px; }
 #filename { margin-left: auto; color: #8f9298; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+#tabs { display: flex; gap: 3px; margin-left: 12px; overflow-x: auto; max-width: 46vw; }
+#tabs:empty { display: none; }
+#tabs:not(:empty) ~ #filename { margin-left: auto; }
+#tabs .tab-item { display: flex; align-items: center; min-width: 0; max-width: 210px; background: #191c20; border: 1px solid #34383e; }
+#tabs button { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 190px; padding: 4px 8px; font-size: 11px; background: transparent; border: 0; white-space: nowrap; }
+#tabs .tab-item:has(button.active) { border-color: var(--accent); background: #2a2729; }
+#tabs .tab-title { overflow: hidden; text-overflow: ellipsis; }
+#tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#tabs .tab-close { padding: 0 5px; border: 0; background: none; color: #8f9298; font-size: 13px; line-height: 1; }
+#tabs .tab-close:hover { color: #f2efe9; background: none; }
 .options { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; min-height: 47px; padding: 8px 14px; background: #25282c; border-bottom: 1px solid var(--edge); }
 .options strong { color: #f4f0eb; width: 75px; font-size: 13px; }
 main { display: flex; flex: 1; min-height: 0; }

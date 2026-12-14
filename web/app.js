@@ -16,6 +16,8 @@ let gesture = null;
 let spaceDown = false;
 let dirty = false;
 let documentName = '未命名';
+let documents = [{ name: '未命名', dirty: false, project: null }];
+let activeDocument = 0;
 let importAsLayer = false;
 let cloneSource = null;
 let cloneOffset = null;
@@ -78,6 +80,7 @@ function command(command, rgba, message) {
     previewWorker?.terminate();
     previewWorker = null;
     send(command, rgba);
+    if (command.op === 'new') historyPreviews.clear();
     if (!['copy', 'new'].includes(command.op)) dirty = true;
     cloneOffset = ['clone_stamp', 'heal'].includes(command.op) ? cloneOffset : null;
     refresh();
@@ -177,6 +180,7 @@ function historyPreview(id) {
   }
   const width = Math.max(1, Math.round(24 * state.width / Math.max(state.width, state.height)));
   const height = Math.max(1, Math.round(24 * state.height / Math.max(state.width, state.height)));
+  if (bytes.length !== width * height * 4) throw new Error(`历史缩略图尺寸不匹配：${bytes.length} bytes, ${width}×${height}`);
   const buffer = document.createElement('canvas');
   buffer.width = width; buffer.height = height;
   buffer.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bytes), width, height), 0, 0);
@@ -190,7 +194,7 @@ function historyPreview(id) {
 }
 
 function restoreImage() {
-  if (imageBytes) context.putImageData(new ImageData(new Uint8ClampedArray(imageBytes), state.width, state.height), 0, 0);
+  if (imageBytes?.length === state.width * state.height * 4) context.putImageData(new ImageData(new Uint8ClampedArray(imageBytes), state.width, state.height), 0, 0);
 }
 
 function preview(command) {
@@ -391,6 +395,7 @@ function layerPreview(layer) {
   for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
   const width = Math.max(1, Math.round(32 * state.width / Math.max(state.width, state.height)));
   const height = Math.max(1, Math.round(32 * state.height / Math.max(state.width, state.height)));
+  if (bytes.length !== width * height * 4) throw new Error(`图层缩略图尺寸不匹配：${bytes.length} bytes, ${width}×${height}`);
   const buffer = document.createElement('canvas');
   buffer.width = width; buffer.height = height;
   buffer.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bytes), width, height), 0, 0);
@@ -652,9 +657,104 @@ function save() {
   try {
     check(wasm.pz_encode(0));
     download(resultBytes(), `${documentName}.pzdoc`);
-    dirty = false; element('filename').textContent = `${documentName}.pzdoc`;
+    dirty = false; documents[activeDocument].dirty = false; element('filename').textContent = `${documentName}.pzdoc`;
+    renderTabs();
     status('工程已下载 · 图层、文字和选区已保存（不含撤销历史）');
   } catch (error) { status(error.message, true); }
+}
+
+function captureDocument() {
+  check(wasm.pz_encode(0));
+  return resultBytes();
+}
+
+function restoreDocument(bytes) {
+  if (!bytes) return;
+  historyPreviews.clear();
+  withInput(bytes, (pointer, length) => check(wasm.pz_open(pointer, length)));
+  cloneSource = cloneOffset = null;
+  refresh();
+}
+
+function renderTabs() {
+  const tabs = element('tabs');
+  tabs.replaceChildren();
+  documents.forEach((item, index) => {
+    const container = document.createElement('div');
+    container.className = 'tab-item';
+    const tab = document.createElement('button');
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-selected', index === activeDocument);
+    tab.className = index === activeDocument ? 'active' : '';
+    const title = document.createElement('span');
+    title.className = 'tab-title';
+    title.textContent = `${(index === activeDocument ? dirty : item.dirty) ? '● ' : ''}${index === activeDocument ? documentName : item.name}`;
+    tab.append(title);
+    tab.onclick = () => switchDocument(index);
+    const close = document.createElement('button');
+    close.className = 'tab-close';
+    close.title = '关闭文档';
+    close.setAttribute('aria-label', `关闭 ${item.name}`);
+    close.textContent = '×';
+    close.onclick = (event) => { event.stopPropagation(); closeDocument(index); };
+    container.append(tab, close);
+    tabs.append(container);
+  });
+}
+
+function switchDocument(index) {
+  if (index === activeDocument || !documents[index]) return;
+  let snapshot;
+  try { snapshot = captureDocument(); } catch (error) { status(error.message, true); return; }
+  documents[activeDocument].project = snapshot;
+  documents[activeDocument].dirty = dirty;
+  documents[activeDocument].name = documentName;
+  activeDocument = index;
+  documentName = documents[index].name;
+  dirty = documents[index].dirty;
+  try { restoreDocument(documents[index].project); } catch (error) { status(error.message, true); return; }
+  renderTabs();
+}
+
+function closeDocument(index) {
+  const item = documents[index];
+  const unsaved = index === activeDocument ? dirty : item.dirty;
+  if (unsaved && !confirm(`「${index === activeDocument ? documentName : item.name}」尚未保存，仍要关闭吗？`)) return;
+  if (documents.length === 1) {
+    documents[0] = { name: '未命名', dirty: false, project: null };
+    activeDocument = 0; documentName = '未命名'; dirty = false;
+    command({ op: 'new', width: state?.width ?? 800, height: state?.height ?? 600 });
+    documents[0].project = captureDocument();
+  } else {
+    documents.splice(index, 1);
+    if (index < activeDocument) activeDocument -= 1;
+    else if (index === activeDocument) {
+      activeDocument = Math.min(index, documents.length - 1);
+      documentName = documents[activeDocument].name;
+      dirty = documents[activeDocument].dirty;
+      try { restoreDocument(documents[activeDocument].project); } catch (error) { status(error.message, true); }
+    }
+  }
+  renderTabs();
+}
+
+function newDocument(width, height) {
+  let snapshot;
+  try { snapshot = captureDocument(); } catch (error) { status(error.message, true); return; }
+  documents[activeDocument].project = snapshot;
+  documents[activeDocument].dirty = dirty;
+  documents[activeDocument].name = documentName;
+  documents.push({ name: '未命名', dirty: false, project: null });
+  activeDocument = documents.length - 1;
+  documentName = '未命名'; dirty = false;
+  if (!command({ op: 'new', width, height })) {
+    documents.pop();
+    activeDocument = documents.length - 1;
+    documentName = documents[activeDocument].name;
+    dirty = documents[activeDocument].dirty;
+    restoreDocument(documents[activeDocument].project);
+  } else documents[activeDocument].project = captureDocument();
+  renderTabs();
 }
 
 async function exportImage() {
@@ -680,17 +780,25 @@ async function exportImage() {
 async function openFile(file) {
   try {
     if (!file) return;
-    if (!importAsLayer && dirty && !confirm('当前修改尚未保存，仍要打开新文件吗？')) return;
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (file.size > 256 * 1024 * 1024) throw new Error('文件超过 256 MB 限制');
     const native = /\.(pzdoc|pdn|psd|ora|png|bmp|tga|ppm)$/i.test(file.name);
     if (native && !importAsLayer) {
+      const previous = captureDocument();
+      const previousName = documentName;
+      const previousDirty = dirty;
       try { withInput(bytes, (pointer, length) => check(wasm.pz_open(pointer, length))); }
       catch (error) { if (/\.(pzdoc|pdn|psd|ora|tga|ppm)$/i.test(file.name)) throw error; await browserImport(file); }
+      if (!importAsLayer) {
+        documents[activeDocument] = { name: previousName, dirty: previousDirty, project: previous };
+        documents.push({ name: file.name.replace(/\.[^.]+$/, ''), dirty: false, project: captureDocument() });
+        activeDocument = documents.length - 1;
+      }
     } else await browserImport(file);
     if (!importAsLayer) { documentName = file.name.replace(/\.[^.]+$/, ''); dirty = false; }
     else dirty = true;
-    refresh(); status(`已${importAsLayer ? '导入图层' : '打开'} ${file.name}`);
+    historyPreviews.clear();
+    refresh(); renderTabs(); status(`已${importAsLayer ? '导入图层' : '打开'} ${file.name}`);
   } catch (error) { status(error.message, true); }
 }
 
@@ -753,10 +861,10 @@ element('new').onclick = () => openSize('new');
 element('resize').onclick = () => openSize('resize');
 element('new-dialog').addEventListener('close', () => {
   if (element('new-dialog').returnValue !== 'ok') return;
-  if (sizeOperation === 'new' && dirty && !confirm('当前修改尚未保存，仍要新建吗？')) return;
-  if (command({ op: sizeOperation, width: +element('new-width').value, height: +element('new-height').value, filter: element('filter').value })) {
-    if (sizeOperation === 'new') { dirty = false; documentName = '未命名'; refresh(); }
-  }
+  const width = +element('new-width').value;
+  const height = +element('new-height').value;
+  if (sizeOperation === 'new') { newDocument(width, height); return; }
+  command({ op: 'resize', width, height, filter: element('filter').value });
 });
 element('open').onclick = () => { importAsLayer = false; element('file-input').click(); };
 element('import').onclick = () => { importAsLayer = true; element('file-input').click(); };
@@ -872,7 +980,7 @@ element('fit').onclick = () => setZoom(Math.min((viewport.clientWidth - 120) / s
 viewport.addEventListener('wheel', (event) => { if (event.ctrlKey && state) { event.preventDefault(); setZoom(zoom * (event.deltaY < 0 ? 1.25 : 0.8)); } }, { passive: false });
 viewport.addEventListener('dragover', (event) => event.preventDefault());
 viewport.addEventListener('drop', (event) => { event.preventDefault(); importAsLayer = event.shiftKey; openFile(event.dataTransfer.files[0]); });
-window.addEventListener('beforeunload', (event) => { if (dirty) { event.preventDefault(); event.returnValue = ''; } });
+window.addEventListener('beforeunload', (event) => { if (dirty || documents.some((item) => item.dirty)) { event.preventDefault(); event.returnValue = ''; } });
 window.addEventListener('blur', () => { spaceDown = false; endGesture(null, true); });
 window.addEventListener('keydown', (event) => {
   if (!wasm || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName) || document.querySelector('dialog[open]')) return;
@@ -896,6 +1004,7 @@ try {
   if (!response.ok) throw new Error(`无法加载 paint-z.wasm (${response.status})；先运行 zig build web`);
   const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
   wasm = instance.exports;
-  refresh(); selectTool('stroke');
+  documents[0].project = captureDocument();
+  refresh(); renderTabs(); selectTool('stroke');
   window.paintZ = { command, getState: () => structuredClone(state), getTool: () => currentTool };
 } catch (error) { status(`${error.message} · 请通过 HTTP 打开，而不是双击 HTML`, true); }
