@@ -2,7 +2,7 @@
 
 Status: implemented
 
-Superseded by [变亮与变暗作为独立工具](2026-12-14-separate-dodge-burn-tools.md): the UI now exposes Dodge and Burn as two separate left-sidebar tools.
+Superseded by [变亮与变暗作为独立工具](2026-12-14-separate-dodge-burn-tools.md), which is itself superseded by [明暗工具回归单一入口](2026-12-14-unified-brightness-tool.md): the UI is back to one 明暗 tool (left button brightens, right button darkens) without a mode dropdown.
 
 Supersedes the toolbox choice in [明暗笔刷的亮度模型与右键反向](2026-12-14-tonal-brush-lightness.md); the HSL pixel model and its test evidence remain in force.
 

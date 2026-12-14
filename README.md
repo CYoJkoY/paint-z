@@ -146,7 +146,7 @@ committed to the undo history. See `examples/poster.txt`.
 | `effect <name> [amount=<n>] [radius=<n>] [seed=<n>]` | Apply one effect to the active layer |
 | `effect-pipeline <name> ... ; <name> ...` | Chain several effects in one transaction |
 | `clone-stamp <x> <y> ... <offset-x> <offset-y> <diameter> [image]` | Clone-stamp strokes; append `image` to sample the visible composite instead of only the active layer |
-| `dodge` / `burn` | Independent brush tools that brighten or darken existing pixels, with strength and tonal-range controls in the browser UI |
+| `dodge` / `burn` | Tonal brush commands that brighten or darken existing pixels; the browser's single 明暗 tool maps left and right mouse buttons to them, with strength and tonal-range controls |
 | `liquify <x> <y> ... <diameter> [strength] [mode]` | Warp painted pixels with `push`, `pinch`, `bloat`, `twirl` or `smooth` |
 | `undo`, `redo`, `history <position>` | History navigation; position 0 is the oldest retained state and the current state is the history length |
 
@@ -163,13 +163,13 @@ Paint.NET-flavoured dark UI (`index.html`, `style.css`, `app.js`) and a small
 static server. The UI exposes brush, pencil, eraser, colour picker, bucket,
 gradient, line, rectangle, ellipse, rectangular/elliptical/lasso/magic-wand
 selection, text, clone stamp (active layer or visible composite sampling),
-healing brush, and smudge. The left toolbox's **明暗** section has two
-independent tools, **变亮** (O) and **变暗** (U), modelled on PixiEditor's
-dodge and burn: the selected tool brightens or darkens existing pixels as you
-drag, with no hidden mouse-button mode. Both retain HSL hue and saturation and
-preserve alpha, default to all tones (with optional shadow/midtone/highlight
-targeting), and use adjustable strength, brush opacity and per-sample pen
-pressure. Hovering shows the current brush diameter. The adjacent `液化` brush can push, pinch,
+healing brush, and smudge. The left toolbox's **明暗** section has one tool,
+modelled on PixiEditor's Brightness brush: the left mouse button (or pen/touch)
+brightens existing pixels and the right mouse button darkens them as you drag;
+O and U both select it. It retains HSL hue and saturation and preserves alpha,
+defaults to all tones (with optional shadow/midtone/highlight targeting), and
+uses adjustable strength, brush opacity and per-sample pen pressure. Hovering
+shows the current brush diameter. The adjacent `液化` brush can push, pinch,
 bloat, twirl or smooth pixels under the brush; move-pixels,
 move-selection, four-corner perspective and hand tools; layer visibility, name, blend mode, opacity,
 lock and grouping (nest/unnest into groups); ruler, pixel grid, zoom and pan;

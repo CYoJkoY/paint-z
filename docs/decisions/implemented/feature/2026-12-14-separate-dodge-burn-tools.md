@@ -2,6 +2,8 @@
 
 Status: implemented
 
+Superseded by [明暗工具回归单一入口](2026-12-14-unified-brightness-tool.md): the sidebar now exposes one 明暗 tool with left-button brighten and right-button darken.
+
 Supersedes the toolbox and mouse-button interaction in [单一明暗笔刷](2026-12-14-single-brightness-brush.md); the HSL pixel model from [明暗笔刷的亮度模型与右键反向](2026-12-14-tonal-brush-lightness.md) remains in force.
 
 ## Problem

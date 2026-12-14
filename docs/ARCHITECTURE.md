@@ -208,9 +208,9 @@ result before committing it.
 - `retouch` implements both the healing brush (`healing = true`, sampling an
   offset source and matching local colour) and the smudge tool (dragging
   colour along the stroke); both act only inside the painted coverage mask.
-- `dodgeBurn` powers the two left-toolbox tonal tools, 变亮 (O, `dodge`) and
-  变暗 (U, `burn`); the selected tool paints its own direction with the left
-  mouse button, so touch and pen input need no modifier. Brush size, hardness,
+- `dodgeBurn` powers the single left-toolbox 明暗 tool (O or U). The left mouse
+  button (and pen/touch) paints `dodge`, the right mouse button paints `burn`,
+  following PixiEditor's Brightness brush. Brush size, hardness,
   opacity and per-sample pen pressure control coverage; adjustable strength
   defaults to all tones and can use a smooth HSL-lightness mask for shadows,
   midtones, or highlights. A lightness-based chroma rescale preserves HSL hue
