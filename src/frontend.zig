@@ -117,6 +117,7 @@ pub const Command = struct {
     profile: core.profile.Profile = .srgb,
     convert: bool = false,
     sample_merged: bool = false,
+    sample_layer_id: ?u32 = null,
     strength: f64 = 0.5,
     tone_range: core.tools.DodgeBurnRange = .all,
     liquify_mode: core.tools.LiquifyMode = .push,
@@ -203,13 +204,11 @@ pub const Session = struct {
         if (local_operation) {
             const offset = document.offset(document.active);
             if (offset.horizontal != 0 or offset.vertical != 0) {
-                command.horizontal -= offset.horizontal;
-                command.vertical -= offset.vertical;
-                command.right -= offset.horizontal;
-                command.bottom -= offset.vertical;
-                if (command.op == .clone_stamp or command.op == .heal) {
-                    command.horizontal = incoming.horizontal;
-                    command.vertical = incoming.vertical;
+                if (command.op != .clone_stamp and command.op != .heal) {
+                    command.horizontal -= offset.horizontal;
+                    command.vertical -= offset.vertical;
+                    command.right -= offset.horizontal;
+                    command.bottom -= offset.vertical;
                 }
                 local_points = try allocator.dupe(core.tools.Point, command.points);
                 for (local_points.?) |*point| {
@@ -244,9 +243,18 @@ pub const Session = struct {
             .flood => _ = try core.tools.floodFill(try document.editablePixels(), command.horizontal, command.vertical, brush, command.tolerance),
             .gradient => try core.tools.gradientMasked(try document.editablePixels(), .{ .horizontal = @floatFromInt(command.horizontal), .vertical = @floatFromInt(command.vertical) }, .{ .horizontal = @floatFromInt(command.right), .vertical = @floatFromInt(command.bottom) }, brush.color, try core.Color.parse(command.secondary), null, mask),
             .clone_stamp => {
-                var source = if (command.sample_merged) try document.mergedSamplePixels() else try document.activePixels().clone();
-                defer source.deinit();
-                try core.tools.cloneStamp(try document.editablePixels(), source, command.points, command.horizontal, command.vertical, brush);
+                const target = try document.editablePixels();
+                if (command.sample_merged and command.sample_layer_id != null) return error.ConflictingSampleSources;
+                const index = if (command.sample_layer_id) |id| document.layerIndex(id) orelse return error.InvalidLayer else document.active;
+                if (document.layers.items[index].group) return error.GroupHasNoPixels;
+                var merged = if (command.sample_merged) try document.composite() else null;
+                defer if (merged) |*pixels| pixels.deinit();
+                const source = merged orelse document.layers.items[index].pixels;
+                const origin: core.Offset = if (command.sample_merged) .{ .horizontal = 0, .vertical = 0 } else document.offset(index);
+                const destination = document.offset(document.active);
+                const horizontal = @as(i64, command.horizontal) + destination.horizontal - origin.horizontal;
+                const vertical = @as(i64, command.vertical) + destination.vertical - origin.vertical;
+                try core.tools.cloneStamp(target, source, command.points, horizontal, vertical, brush);
             },
             .heal, .smudge => try core.tools.retouch(try document.editablePixels(), command.points, command.horizontal, command.vertical, brush, command.op == .heal),
             .dodge, .burn => try core.tools.dodgeBurn(try document.editablePixels(), command.points, if (command.op == .dodge) .dodge else .burn, command.tone_range, command.strength, brush),
@@ -567,6 +575,28 @@ test "frontend selection, clipboard, history, locked layer and atomic errors" {
     const rgba = try session.render(std.testing.allocator);
     defer std.testing.allocator.free(rgba);
     try std.testing.expectEqual(8 * 6 * 4, rgba.len);
+}
+
+test "clone stamp samples a hidden reference layer instead of the active layer" {
+    var session = try Session.init(std.testing.allocator, 8, 2);
+    defer session.deinit();
+    const reference = session.editor.document.layers.items[0].id;
+    try session.editor.document.activePixels().set(0, 0, .{ .green = 200, .alpha = 255 });
+    try session.apply(.{ .op = .layer, .index = 0, .visible = false, .locked = true }, &.{});
+    try session.apply(.{ .op = .add_layer }, &.{});
+    try session.apply(.{ .op = .clone_stamp, .sample_layer_id = reference, .points = &.{.{ .horizontal = 0.5, .vertical = 0.5 }}, .horizontal = 0, .vertical = 0, .diameter = 1 }, &.{});
+    const stamped = session.editor.document.activePixels().get(0, 0);
+    try std.testing.expectEqual(200, stamped.green);
+    try std.testing.expectEqual(0, stamped.red);
+    try std.testing.expectEqual(0, session.editor.document.activePixels().get(1, 0).alpha);
+    const history = session.editor.undoCount();
+    try std.testing.expectError(error.ConflictingSampleSources, session.apply(.{ .op = .clone_stamp, .sample_layer_id = reference, .sample_merged = true, .points = &.{.{ .horizontal = 1, .vertical = 1 }} }, &.{}));
+    try std.testing.expectError(error.InvalidLayer, session.apply(.{ .op = .clone_stamp, .sample_layer_id = 99, .points = &.{.{ .horizontal = 1, .vertical = 1 }} }, &.{}));
+    try std.testing.expectEqual(history, session.editor.undoCount());
+    try session.apply(.{ .op = .add_group }, &.{});
+    const group = session.editor.document.layers.items[session.editor.document.active].id;
+    try session.apply(.{ .op = .layer, .index = 1 }, &.{});
+    try std.testing.expectError(error.GroupHasNoPixels, session.apply(.{ .op = .clone_stamp, .sample_layer_id = group, .points = &.{.{ .horizontal = 1, .vertical = 1 }} }, &.{}));
 }
 
 test "editable text, selection and lock survive project round trip" {

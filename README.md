@@ -153,7 +153,7 @@ committed to the undo history. See `examples/poster.txt`.
 | `rasterize-text`, `merge-down`, `lock-layer <true\|false>` | Layer operations |
 | `effect <name> [amount=<n>] [radius=<n>] [seed=<n>]` | Apply one effect to the active layer |
 | `effect-pipeline <name> ... ; <name> ...` | Chain several effects in one transaction |
-| `clone-stamp <x> <y> ... <offset-x> <offset-y> <diameter> [image]` | Clone-stamp strokes; append `image` to sample the visible composite instead of only the active layer |
+| `clone-stamp <x> <y> ... <offset-x> <offset-y> <diameter> [image|layer=<id>]` | Clone-stamp strokes; append `image` to sample the visible composite or `layer=<id>` to sample any raster layer, hidden or not, with its group offset applied |
 | `dodge` / `burn` | Tonal brush commands that brighten or darken existing pixels; the browser's single 明暗 tool maps left and right mouse buttons to them, with strength and tonal-range controls |
 | `liquify <x> <y> ... <diameter> [strength] [mode]` | Warp painted pixels with `push`, `pinch`, `bloat`, `twirl` or `smooth` |
 | `undo`, `redo`, `history <position>` | History navigation; position 0 is the oldest retained state and the current state is the history length |
@@ -170,7 +170,7 @@ listed by `paint-z effects`.
 Paint.NET-flavoured dark UI (`index.html`, `style.css`, `app.js`) and a small
 static server. The UI exposes brush, pencil, eraser, colour picker, bucket,
 gradient, line, rectangle, ellipse, rectangular/elliptical/lasso/magic-wand
-selection, text, clone stamp (active layer or visible composite sampling),
+selection, text, clone stamp (active layer, visible composite or any reference layer by ID, hidden or not),
 healing brush, and smudge. The left toolbox's **明暗** section has one tool,
 modelled on PixiEditor's Brightness brush: the left mouse button (or pen/touch)
 brightens existing pixels and the right mouse button darkens them as you drag;

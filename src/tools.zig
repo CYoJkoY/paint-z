@@ -250,7 +250,7 @@ pub fn fill(surface: *Surface, brush: Brush) !void {
     for (0..surface.height) |row| for (0..surface.width) |column| try apply(surface, @intCast(column), @intCast(row), brush, 255);
 }
 
-pub fn cloneStamp(destination: *Surface, source: Surface, points: []const Point, offset_horizontal: i32, offset_vertical: i32, brush: Brush) !void {
+pub fn cloneStamp(destination: *Surface, source: Surface, points: []const Point, offset_horizontal: i64, offset_vertical: i64, brush: Brush) !void {
     var snapshot = try source.clone();
     defer snapshot.deinit();
     var coverage = try Surface.init(destination.allocator, destination.width, destination.height);
@@ -262,8 +262,8 @@ pub fn cloneStamp(destination: *Surface, source: Surface, points: []const Point,
     for (0..destination.height) |row| for (0..destination.width) |column| {
         const horizontal: i32 = @intCast(column);
         const vertical: i32 = @intCast(row);
-        const mapped_horizontal = @as(i64, horizontal) + offset_horizontal;
-        const mapped_vertical = @as(i64, vertical) + offset_vertical;
+        const mapped_horizontal = @as(i64, horizontal) +| offset_horizontal;
+        const mapped_vertical = @as(i64, vertical) +| offset_vertical;
         if (mapped_horizontal < 0 or mapped_vertical < 0 or mapped_horizontal >= source.width or mapped_vertical >= source.height) continue;
         try destination.set(horizontal, vertical, blend.composite(destination.get(horizontal, vertical), snapshot.get(@intCast(mapped_horizontal), @intCast(mapped_vertical)), .normal, coverage.get(horizontal, vertical).alpha));
     };
