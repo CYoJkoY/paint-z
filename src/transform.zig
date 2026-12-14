@@ -37,20 +37,24 @@ pub const Perspective = struct {
         } };
     }
 
-    fn inverse(self: Perspective) !Mapping {
-        for (self.corners) |point| {
+    fn validate(corners: [4]Point) !void {
+        for (corners) |point| {
             if (!std.math.isFinite(point.horizontal) or !std.math.isFinite(point.vertical) or
                 @abs(point.horizontal) > 1000000 or @abs(point.vertical) > 1000000) return error.InvalidTransform;
         }
         var orientation: f64 = 0;
         for (0..4) |index| {
-            const first = self.corners[index];
-            const second = self.corners[(index + 1) % 4];
-            const third = self.corners[(index + 2) % 4];
+            const first = corners[index];
+            const second = corners[(index + 1) % 4];
+            const third = corners[(index + 2) % 4];
             const cross = (second.horizontal - first.horizontal) * (third.vertical - second.vertical) - (second.vertical - first.vertical) * (third.horizontal - second.horizontal);
             if (@abs(cross) < 0.000001 or (index > 0 and cross * orientation <= 0)) return error.InvalidTransform;
             orientation = cross;
         }
+    }
+
+    fn inverse(self: Perspective) !Mapping {
+        try validate(self.corners);
         var equations: [8][9]f64 = undefined;
         const unit = [4][2]f64{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } };
         for (self.corners, unit, 0..) |point, coordinate, index| {
@@ -89,7 +93,7 @@ pub const Perspective = struct {
 pub const GridWarp = struct {
     /// Row-major control points of an (columns + 1) x (rows + 1) lattice.
     /// A 3x3 lattice is the classic nine-handle warp; larger lattices give a
-    /// finer mesh where each quad keeps its own projective mapping.
+    /// finer mesh with a continuous bilinear mapping across cell edges.
     points: []const Point,
     columns: usize,
     rows: usize,
@@ -111,6 +115,42 @@ const Mapping = struct {
         return result;
     }
 };
+
+fn inverseBilinear(top_left: Point, top_right: Point, bottom_right: Point, bottom_left: Point, target: Point) ?Point {
+    const horizontal = top_right.horizontal - top_left.horizontal;
+    const vertical = top_right.vertical - top_left.vertical;
+    const down_horizontal = bottom_left.horizontal - top_left.horizontal;
+    const down_vertical = bottom_left.vertical - top_left.vertical;
+    var u: f64 = 0.5;
+    var v: f64 = 0.5;
+    for (0..12) |_| {
+        const twist_horizontal = top_left.horizontal - top_right.horizontal + bottom_right.horizontal - bottom_left.horizontal;
+        const twist_vertical = top_left.vertical - top_right.vertical + bottom_right.vertical - bottom_left.vertical;
+        const mapped_horizontal = top_left.horizontal + horizontal * u + down_horizontal * v + twist_horizontal * u * v;
+        const mapped_vertical = top_left.vertical + vertical * u + down_vertical * v + twist_vertical * u * v;
+        const error_horizontal = mapped_horizontal - target.horizontal;
+        const error_vertical = mapped_vertical - target.vertical;
+        if (@max(@abs(error_horizontal), @abs(error_vertical)) < 0.000001) return .{ .horizontal = u, .vertical = v };
+        const derivative_uu = horizontal + twist_horizontal * v;
+        const derivative_uv = down_horizontal + twist_horizontal * u;
+        const derivative_vu = vertical + twist_vertical * v;
+        const derivative_vv = down_vertical + twist_vertical * u;
+        const determinant = derivative_uu * derivative_vv - derivative_uv * derivative_vu;
+        if (!std.math.isFinite(determinant) or @abs(determinant) < 0.000000000001) return null;
+        const delta_u = (error_horizontal * derivative_vv - error_vertical * derivative_uv) / determinant;
+        const delta_v = (derivative_uu * error_vertical - derivative_vu * error_horizontal) / determinant;
+        u -= delta_u;
+        v -= delta_v;
+        if (!std.math.isFinite(u) or !std.math.isFinite(v) or @abs(u) > 4 or @abs(v) > 4) return null;
+    }
+    const twist_horizontal = top_left.horizontal - top_right.horizontal + bottom_right.horizontal - bottom_left.horizontal;
+    const twist_vertical = top_left.vertical - top_right.vertical + bottom_right.vertical - bottom_left.vertical;
+    const mapped_horizontal = top_left.horizontal + horizontal * u + down_horizontal * v + twist_horizontal * u * v;
+    const mapped_vertical = top_left.vertical + vertical * u + down_vertical * v + twist_vertical * u * v;
+    if (@max(@abs(mapped_horizontal - target.horizontal), @abs(mapped_vertical - target.vertical)) > 0.0001) return null;
+    return .{ .horizontal = u, .vertical = v };
+}
+
 pub const Operation = union(enum) {
     resize: struct { width: u32, height: u32, filter: Filter = .bilinear },
     crop: Rect,
@@ -344,14 +384,12 @@ pub fn gridWarp(source: *Document, operation: GridWarp) !void {
     const original_document = source.*;
     _ = try source.editablePixels();
     const stride = operation.columns + 1;
-    const mappings = try original_document.allocator.alloc(Mapping, operation.columns * operation.rows);
-    defer original_document.allocator.free(mappings);
     for (0..operation.rows) |row| for (0..operation.columns) |column| {
         const top_left = operation.points[row * stride + column];
         const top_right = operation.points[row * stride + column + 1];
         const bottom_right = operation.points[(row + 1) * stride + column + 1];
         const bottom_left = operation.points[(row + 1) * stride + column];
-        mappings[row * operation.columns + column] = try (Perspective{ .corners = .{ top_left, top_right, bottom_right, bottom_left } }).inverse();
+        try Perspective.validate(.{ top_left, top_right, bottom_right, bottom_left });
     };
     var working = try original_document.clone();
     errdefer working.deinit();
@@ -362,11 +400,15 @@ pub fn gridWarp(source: *Document, operation: GridWarp) !void {
     for (0..warped.height) |row| for (0..warped.width) |column| {
         const target_x = @as(f64, @floatFromInt(column)) + @as(f64, @floatFromInt(offset.horizontal)) + 0.5;
         const target_y = @as(f64, @floatFromInt(row)) + @as(f64, @floatFromInt(offset.vertical)) + 0.5;
+        const target: Point = .{ .horizontal = target_x, .vertical = target_y };
         var value = original_document.layers.items[active].pixels.get(@intCast(column), @intCast(row));
         var found = false;
         for (0..operation.rows) |grid_y| for (0..operation.columns) |grid_x| {
-            const mapping = mappings[grid_y * operation.columns + grid_x];
-            const uv = mapping.at(target_x, target_y) orelse continue;
+            const top_left = operation.points[grid_y * stride + grid_x];
+            const top_right = operation.points[grid_y * stride + grid_x + 1];
+            const bottom_right = operation.points[(grid_y + 1) * stride + grid_x + 1];
+            const bottom_left = operation.points[(grid_y + 1) * stride + grid_x];
+            const uv = inverseBilinear(top_left, top_right, bottom_right, bottom_left, target) orelse continue;
             if (uv.horizontal < 0 or uv.horizontal > 1 or uv.vertical < 0 or uv.vertical > 1) continue;
             const source_x = (@as(f64, @floatFromInt(grid_x)) + uv.horizontal) * @as(f64, @floatFromInt(original_document.width)) / @as(f64, @floatFromInt(operation.columns)) - 0.5 - @as(f64, @floatFromInt(offset.horizontal));
             const source_y = (@as(f64, @floatFromInt(grid_y)) + uv.vertical) * @as(f64, @floatFromInt(original_document.height)) / @as(f64, @floatFromInt(operation.rows)) - 0.5 - @as(f64, @floatFromInt(offset.vertical));
@@ -604,6 +646,45 @@ test "a denser mesh confines an interior handle move to its own quad" {
     try std.testing.expect(dense_changed > 0);
     try std.testing.expect(dense_changed < coarse_changed);
     try std.testing.expectEqual(0, dense_far_changed);
+}
+
+test "inverse bilinear round-trips twisted quads and rejects degenerate ones" {
+    const top_left: Point = .{ .horizontal = 3, .vertical = 2 };
+    const top_right: Point = .{ .horizontal = 14, .vertical = 1 };
+    const bottom_right: Point = .{ .horizontal = 12, .vertical = 11 };
+    const bottom_left: Point = .{ .horizontal = 1, .vertical = 12 };
+    for (0..21) |index_u| for (0..21) |index_v| {
+        const u = @as(f64, @floatFromInt(index_u)) / 20;
+        const v = @as(f64, @floatFromInt(index_v)) / 20;
+        const twist_horizontal = top_left.horizontal - top_right.horizontal + bottom_right.horizontal - bottom_left.horizontal;
+        const twist_vertical = top_left.vertical - top_right.vertical + bottom_right.vertical - bottom_left.vertical;
+        const target: Point = .{
+            .horizontal = top_left.horizontal + (top_right.horizontal - top_left.horizontal) * u + (bottom_left.horizontal - top_left.horizontal) * v + twist_horizontal * u * v,
+            .vertical = top_left.vertical + (top_right.vertical - top_left.vertical) * u + (bottom_left.vertical - top_left.vertical) * v + twist_vertical * u * v,
+        };
+        const inverse = inverseBilinear(top_left, top_right, bottom_right, bottom_left, target) orelse return error.TestUnexpectedResult;
+        try std.testing.expect(@abs(inverse.horizontal - u) < 0.0001);
+        try std.testing.expect(@abs(inverse.vertical - v) < 0.0001);
+    };
+    try std.testing.expect(inverseBilinear(.{ .horizontal = 0, .vertical = 0 }, .{ .horizontal = 0, .vertical = 0 }, .{ .horizontal = 0, .vertical = 0 }, .{ .horizontal = 0, .vertical = 0 }, .{ .horizontal = 1, .vertical = 1 }) == null);
+}
+
+test "a shared mesh edge maps identically from both adjacent cells" {
+    var points: [9]Point = undefined;
+    try lattice(&points, 2, 2, 10, 10);
+    points[4].horizontal = 6;
+    points[4].vertical = 6;
+    for (0..11) |index| {
+        const t = @as(f64, @floatFromInt(index)) / 10;
+        const target: Point = .{ .horizontal = points[1].horizontal + (points[4].horizontal - points[1].horizontal) * t, .vertical = points[1].vertical + (points[4].vertical - points[1].vertical) * t };
+        const left = inverseBilinear(points[1], points[2], points[5], points[4], target);
+        const right = inverseBilinear(points[0], points[1], points[4], points[3], target);
+        try std.testing.expect(left != null and right != null);
+        try std.testing.expectApproxEqAbs(0, left.?.horizontal, 0.0001);
+        try std.testing.expectApproxEqAbs(t, left.?.vertical, 0.0001);
+        try std.testing.expectApproxEqAbs(1, right.?.horizontal, 0.0001);
+        try std.testing.expectApproxEqAbs(t, right.?.vertical, 0.0001);
+    }
 }
 
 test "bicubic stays in range and nearest preserves hard edges" {

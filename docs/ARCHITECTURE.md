@@ -250,10 +250,11 @@ transparent padding outside the source), horizontal/vertical flip and clockwise
 rotation. Affine selection transforms move/scale/rotate selected pixels or
 transform only the selection mask, using inverse mapping and a shared
 nearest/bilinear/bicubic sampler. Four-corner perspective warps a selection
-through one inverse homography, while a 3x3 grid warp splits the layer into
-four quadrilaterals, inverse-maps each with its own homography and blends by
-selection coverage. `document` works on a clone first, so a failed allocation
-leaves the original untouched.
+through one inverse homography, while a grid warp splits the layer into
+quadrilaterals and inverse-maps each with a Newton-solved bilinear map, so
+adjacent cells agree on their shared edges; results blend by selection
+coverage. `document` works on a clone first, so a failed allocation leaves the
+original untouched.
 
 ## Codecs
 
