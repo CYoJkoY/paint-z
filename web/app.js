@@ -814,13 +814,13 @@ async function openFile(file) {
     if (!file) return;
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (file.size > 256 * 1024 * 1024) throw new Error('文件超过 256 MB 限制');
-    const native = /\.(pzdoc|pdn|psd|ora|png|bmp|tga|ppm)$/i.test(file.name);
+    const native = /\.(pzdoc|pdn|psd|ora|png|bmp|tga|ppm|jpg|jpeg)$/i.test(file.name);
     if (native && !importAsLayer) {
       const previous = captureDocument();
       const previousName = documentName;
       const previousDirty = dirty;
       try { withInput(bytes, (pointer, length) => check(wasm.pz_open(pointer, length))); }
-      catch (error) { if (/\.(pzdoc|pdn|psd|ora|tga|ppm)$/i.test(file.name)) throw error; await browserImport(file); }
+      catch (error) { if (/\.(pzdoc|pdn|psd|ora|tga|ppm|jpg|jpeg)$/i.test(file.name)) throw error; await browserImport(file); }
       if (!importAsLayer) {
         documents[activeDocument] = { name: previousName, dirty: previousDirty, project: previous };
         documents.push({ name: file.name.replace(/\.[^.]+$/, ''), dirty: false, project: captureDocument() });

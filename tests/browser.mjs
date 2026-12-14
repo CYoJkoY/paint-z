@@ -19,6 +19,20 @@ try {
   const state = () => page.evaluate(() => window.paintZ.getState());
   const command = (operation) => page.evaluate((operation) => window.paintZ.command(operation), operation);
   assert.equal((await state()).width, 800);
+  const jpegBytes = await page.evaluate(async () => {
+    const source = document.createElement('canvas');
+    source.width = 7; source.height = 5;
+    const context = source.getContext('2d');
+    context.fillStyle = '#345678'; context.fillRect(0, 0, 7, 5);
+    const blob = await new Promise((resolve) => source.toBlob(resolve, 'image/jpeg', 0.9));
+    return [...new Uint8Array(await blob.arrayBuffer())];
+  });
+  await page.evaluate(() => { window.createImageBitmap = () => { throw new Error('JPEG must use the native decoder'); }; });
+  await page.locator('#file-input').setInputFiles({ name: 'native-import.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(jpegBytes) });
+  assert.equal((await state()).width, 7, 'JPEG opens through the native Wasm decoder');
+  assert.equal((await state()).height, 5);
+  await page.locator('[aria-label="关闭 native-import"]').click();
+  await page.waitForFunction(() => window.paintZ.getState().width === 800);
   await command({ op: 'new', width: 320, height: 240 });
   const bounds = await page.locator('#overlay').boundingBox();
   await page.locator('[data-tool="perspective"]').click();
