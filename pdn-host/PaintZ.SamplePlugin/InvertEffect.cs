@@ -8,13 +8,14 @@ public sealed class InvertEffect : IPaintZEffect
 
     public RgbaSurface Render(RgbaSurface source, EffectContext context, CancellationToken cancellationToken)
     {
+        var amount = context.Properties.TryGetValue("Amount", out var requested) ? requested : 1;
+        if (amount is < 0 or > 1) throw new ArgumentOutOfRangeException(nameof(context), "Amount must be between 0 and 1.");
         var pixels = (byte[])source.Pixels.Clone();
         for (var index = 0; index < pixels.Length; index += 4)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            pixels[index] = (byte)(255 - pixels[index]);
-            pixels[index + 1] = (byte)(255 - pixels[index + 1]);
-            pixels[index + 2] = (byte)(255 - pixels[index + 2]);
+            for (var channel = 0; channel < 3; channel++)
+                pixels[index + channel] = (byte)Math.Round(pixels[index + channel] + (255 - 2 * pixels[index + channel]) * amount);
         }
         return new RgbaSurface(source.Width, source.Height, pixels);
     }

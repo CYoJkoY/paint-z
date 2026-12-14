@@ -57,9 +57,12 @@ try
     var environmentProperty = effectType.BaseType!.GetProperty("EnvironmentParameters", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
     (environmentProperty.SetMethod ?? environmentProperty.GetSetMethod(nonPublic: true))!.Invoke(effect, [environment]);
 
+    var token = CreateConfigToken(effect, effectType, effectsCoreAssembly, request.Properties);
+    effectType.GetMethod("SetRenderInfo", BindingFlags.Instance | BindingFlags.Public)!.Invoke(effect, [token, destinationArgs, sourceArgs]);
+
     var render = effectType.GetMethods(BindingFlags.Instance | BindingFlags.Public).Single(method => method.Name == "Render" && method.GetParameters().Length == 6);
     var rois = new[] { new Rectangle(request.Roi.X, request.Roi.Y, request.Roi.Width, request.Roi.Height) };
-    render.Invoke(effect, [null, destinationArgs, sourceArgs, rois, 0, rois.Length]);
+    render.Invoke(effect, [token, destinationArgs, sourceArgs, rois, 0, rois.Length]);
     if (renderArgsType.GetProperty("Surface")?.GetValue(destinationArgs) is null)
         throw new InvalidDataException("The effect did not produce a destination surface.");
 
@@ -83,12 +86,50 @@ catch (Exception error)
 
 static void Validate(Request request)
 {
-    if (request.ProtocolVersion != 2) throw new InvalidDataException("Unsupported protocol version.");
+    if (request.ProtocolVersion != 3) throw new InvalidDataException("Unsupported protocol version.");
     if (string.IsNullOrWhiteSpace(request.TypeName) || request.TypeName.Length > 256) throw new InvalidDataException("Invalid effect type name.");
     if (request.Width is < 1 or > maximumDimension || request.Height is < 1 or > maximumDimension) throw new InvalidDataException("Invalid image dimensions.");
     if (request.Roi.X < 0 || request.Roi.Y < 0 || request.Roi.Width < 1 || request.Roi.Height < 1 || request.Roi.X + request.Roi.Width > request.Width || request.Roi.Y + request.Roi.Height > request.Height) throw new InvalidDataException("Invalid region of interest.");
+    if (request.Properties.Count > 128 || request.Properties.Any(property => property.Key.Length is < 1 or > 128 || !double.IsFinite(property.Value))) throw new InvalidDataException("Invalid effect properties.");
     var expectedBytes = checked((long)request.Width * request.Height * 4);
     if (expectedBytes > maximumBytes || Convert.FromBase64String(request.Pixels).LongLength != expectedBytes) throw new InvalidDataException("Invalid RGBA buffer length.");
+}
+
+static object? CreateConfigToken(object effect, Type effectType, Assembly effectsCoreAssembly, Dictionary<string, double> values)
+{
+    var createCollection = effectType.GetMethod("CreatePropertyCollection", BindingFlags.Instance | BindingFlags.Public, []);
+    if (createCollection is null)
+    {
+        if (values.Count != 0) throw new InvalidDataException("The effect does not expose configurable properties.");
+        return null;
+    }
+
+    var properties = createCollection.Invoke(effect, []);
+    if (properties is null) throw new InvalidDataException("The effect returned no property collection.");
+    var collectionType = properties.GetType();
+    var tryGetProperty = collectionType.GetMethods(BindingFlags.Instance | BindingFlags.Public)
+        .Single(method => method.Name == "TryGetProperty" && method.GetParameters().Length == 2 && method.GetParameters()[0].ParameterType == typeof(string));
+    var arguments = new object?[] { null, null };
+    foreach (var (name, value) in values)
+    {
+        arguments[0] = name;
+        arguments[1] = null;
+        if (tryGetProperty.Invoke(properties, arguments) is not true || arguments[1] is null) throw new InvalidDataException($"Unknown effect property: {name}");
+        var property = arguments[1]!;
+        var valueProperty = property.GetType().GetProperty("Value", BindingFlags.Instance | BindingFlags.Public)!;
+        var valueType = valueProperty.PropertyType;
+        var converted = valueType == typeof(bool) ? (object)(value != 0)
+            : valueType == typeof(int) ? checked((int)Math.Round(value))
+            : valueType == typeof(float) ? (float)value
+            : valueType.IsEnum ? Enum.ToObject(valueType, checked((int)Math.Round(value)))
+            : Convert.ChangeType(value, valueType, System.Globalization.CultureInfo.InvariantCulture);
+        valueProperty.SetValue(property, converted);
+    }
+
+    var tokenType = effectsCoreAssembly.GetType("PaintDotNet.Effects.PropertyBasedEffectConfigToken", throwOnError: true)!;
+    var constructor = tokenType.GetConstructors(BindingFlags.Instance | BindingFlags.Public)
+        .Single(candidate => candidate.GetParameters().Length == 1 && candidate.GetParameters()[0].ParameterType == collectionType);
+    return constructor.Invoke([properties]);
 }
 
 static Assembly LoadPdnAssembly(string paintNetDirectory, string name) =>
@@ -118,5 +159,5 @@ static void UnpackBgra(uint bgra, byte[] rgba, int offset)
 }
 
 sealed record Roi(int X, int Y, int Width, int Height);
-sealed record Request(int ProtocolVersion, string TypeName, int Width, int Height, Roi Roi, string Pixels);
+sealed record Request(int ProtocolVersion, string TypeName, int Width, int Height, Roi Roi, Dictionary<string, double> Properties, string Pixels);
 sealed record Response(int ProtocolVersion, int Width, int Height, string Pixels);

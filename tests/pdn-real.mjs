@@ -21,11 +21,12 @@ const source = [
   100, 110, 120, 255, 130, 140, 150, 128, 160, 170, 180, 64,
 ];
 const request = {
-  protocolVersion: 2,
+  protocolVersion: 3,
   typeName: 'Flip.FlipHEffect',
   width: 3,
   height: 2,
   roi: { x: 0, y: 0, width: 3, height: 2 },
+  properties: {},
   pixels: Buffer.from(source).toString('base64'),
 };
 const result = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
@@ -58,4 +59,12 @@ const badRoi = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
 });
 assert.notEqual(badRoi.status, 0, 'regions outside the surface must be rejected');
 assert.equal(badRoi.stdout, '', 'rejected regions must not return partial output');
-console.log('PASS: actual Paint.NET Flip.dll, .NET 11 host, 3x2 RGBA output and failure atomicity');
+
+const unknownProperty = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
+  input: JSON.stringify({ ...request, properties: { Radius: 1 } }),
+  encoding: 'utf8',
+  env: { ...process.env, DOTNET_ReadyToRun: '0' },
+});
+assert.notEqual(unknownProperty.status, 0, 'properties the effect does not expose must be rejected');
+assert.equal(unknownProperty.stdout, '', 'rejected properties must not return partial output');
+console.log('PASS: actual Paint.NET Flip.dll, .NET 11 host, 3x2 RGBA output, property rejection and failure atomicity');

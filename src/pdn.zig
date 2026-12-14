@@ -31,7 +31,11 @@ pub const Options = struct {
     environment: ?*const std.process.Environ.Map = null,
     /// Applies the full-surface result through the active, possibly feathered selection.
     selection: ?*const Selection = null,
+    /// Effect property values by Paint.NET property name, passed to the host.
+    properties: []const PropertyValue = &.{},
 };
+
+pub const PropertyValue = struct { name: []const u8, value: f64 };
 
 fn validate(options: Options, surface: Surface) !void {
     if (surface.width == 0 or surface.height == 0 or surface.width > maximum_dimension or surface.height > maximum_dimension) return error.InvalidDimensions;
@@ -40,16 +44,19 @@ fn validate(options: Options, surface: Surface) !void {
     }
     if (options.type_name.len == 0 or options.type_name.len > maximum_type_name) return error.InvalidTypeName;
     if (options.dotnet.len == 0 or options.host.len == 0 or options.plugin.len == 0 or options.paint_net_directory.len == 0) return error.InvalidHostPath;
+    if (options.properties.len > 128) return error.InvalidProperties;
+    for (options.properties) |property| {
+        if (property.name.len == 0 or property.name.len > 128 or !std.math.isFinite(property.value)) return error.InvalidProperties;
+    }
 }
 
 const Roi = struct { x: u32, y: u32, width: u32, height: u32 };
-const JsonRequest = struct { protocolVersion: u32, typeName: []const u8, width: u32, height: u32, roi: Roi, pixels: []const u8 };
 const JsonResponse = struct { protocolVersion: u32, width: u32, height: u32, pixels: []const u8 };
 
-pub fn encodeRequest(allocator: Allocator, type_name: []const u8, surface: Surface, rgba: []const u8, roi: Roi) ![]u8 {
+pub fn encodeRequest(allocator: Allocator, type_name: []const u8, surface: Surface, rgba: []const u8, roi: Roi, properties: []const PropertyValue) ![]u8 {
     var output: std.Io.Writer.Allocating = .init(allocator);
     errdefer output.deinit();
-    try output.writer.print("{{\"protocolVersion\":2,\"typeName\":{f},\"width\":{d},\"height\":{d},\"roi\":{{\"x\":{d},\"y\":{d},\"width\":{d},\"height\":{d}}},\"pixels\":\"", .{
+    try output.writer.print("{{\"protocolVersion\":3,\"typeName\":{f},\"width\":{d},\"height\":{d},\"roi\":{{\"x\":{d},\"y\":{d},\"width\":{d},\"height\":{d}}},\"properties\":{{", .{
         std.json.fmt(type_name, .{}),
         surface.width,
         surface.height,
@@ -58,6 +65,11 @@ pub fn encodeRequest(allocator: Allocator, type_name: []const u8, surface: Surfa
         roi.width,
         roi.height,
     });
+    for (properties, 0..) |property, index| {
+        if (index != 0) try output.writer.writeAll(",");
+        try output.writer.print("{f}:{d}", .{ std.json.fmt(property.name, .{}), property.value });
+    }
+    try output.writer.writeAll("},\"pixels\":\"");
     try std.base64.standard.Encoder.encodeWriter(&output.writer, rgba);
     try output.writer.writeAll("\"}");
     return output.toOwnedSlice();
@@ -120,7 +132,7 @@ pub fn render(allocator: Allocator, io: Io, options: Options, source: Surface) !
         rgba[offset + 3] = color.alpha;
     };
     const roi = roiFor(options.selection, source);
-    const request_json = try encodeRequest(allocator, options.type_name, source, rgba, roi);
+    const request_json = try encodeRequest(allocator, options.type_name, source, rgba, roi, options.properties);
     defer allocator.free(request_json);
 
     const argv = [_][]const u8{ options.dotnet, options.host, options.paint_net_directory, options.plugin };
@@ -219,13 +231,15 @@ test "request encoding quotes type names and round-trips pixels" {
     try surface.set(0, 0, .{ .red = 1, .green = 2, .blue = 3, .alpha = 4 });
     try surface.set(1, 0, .{ .red = 5, .green = 6, .blue = 7, .alpha = 8 });
     const rgba = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
-    const json = try encodeRequest(std.testing.allocator, "Sample.Effect\"x", surface, &rgba, .{ .x = 0, .y = 0, .width = 2, .height = 1 });
+    const json = try encodeRequest(std.testing.allocator, "Sample.Effect\"x", surface, &rgba, .{ .x = 0, .y = 0, .width = 2, .height = 1 }, &.{.{ .name = "Amount", .value = 0.25 }});
     defer std.testing.allocator.free(json);
-    var parsed = try std.json.parseFromSlice(JsonRequest, std.testing.allocator, json, .{});
+    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, json, .{});
     defer parsed.deinit();
-    try std.testing.expectEqualStrings("Sample.Effect\"x", parsed.value.typeName);
-    try std.testing.expectEqual(Roi{ .x = 0, .y = 0, .width = 2, .height = 1 }, parsed.value.roi);
-    try std.testing.expectEqual(@as(u32, 2), parsed.value.width);
+    const request = parsed.value.object;
+    try std.testing.expectEqualStrings("Sample.Effect\"x", request.get("typeName").?.string);
+    try std.testing.expectEqual(@as(i64, 2), request.get("width").?.integer);
+    try std.testing.expectEqual(@as(i64, 0), request.get("roi").?.object.get("x").?.integer);
+    try std.testing.expectEqual(@as(f64, 0.25), request.get("properties").?.object.get("Amount").?.float);
     const flipped = [_]u8{ 5, 6, 7, 8, 1, 2, 3, 4 };
     var response_buffer: [64]u8 = undefined;
     const encoded = std.base64.standard.Encoder.encode(&response_buffer, &flipped);

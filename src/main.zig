@@ -13,7 +13,7 @@ const usage =
     \\  paint-z script <commands.txt> [output.png]
     \\  paint-z demo [output.png]
     \\  paint-z convert <input.pzdoc|ora|pdn|psd|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|psd|png|ppm|bmp|tga>
-    \\  paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
+    \\  paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value ...]
     \\  paint-z effects
     \\
     \\Script commands (one per line, a line starting with '#' is a comment):
@@ -567,15 +567,23 @@ pub fn main(init: std.process.Init) !void {
             exportDocument(init, arguments[3], document) catch |err| break :result err;
             break :result {};
         } else if (std.mem.eql(u8, command, "pdn-effect")) {
-            if (arguments.len != 9) break :result error.InvalidArguments;
+            if (arguments.len < 9) break :result error.InvalidArguments;
             var editor = editorFromProject(init, arguments[2]) catch |err| break :result err;
             defer editor.deinit();
+            const property_arguments = arguments[9..];
+            const properties = init.gpa.alloc(paintz.pdn.PropertyValue, property_arguments.len) catch |err| break :result err;
+            defer init.gpa.free(properties);
+            for (property_arguments, properties) |text, *property| {
+                const separator = std.mem.indexOfScalar(u8, text, '=') orelse break :result error.InvalidArguments;
+                property.* = .{ .name = text[0..separator], .value = parseFloat(text[separator + 1 ..]) catch break :result error.InvalidArguments };
+            }
             applyPdnEffect(init, &editor, .{
                 .dotnet = arguments[4],
                 .host = arguments[5],
                 .paint_net_directory = arguments[6],
                 .plugin = arguments[7],
                 .type_name = arguments[8],
+                .properties = properties,
             }) catch |err| break :result err;
             exportDocument(init, arguments[3], editor.document) catch |err| break :result err;
             break :result {};

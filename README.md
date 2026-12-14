@@ -53,8 +53,9 @@ node web/serve.mjs 8080
   host with `DOTNET_ReadyToRun=0` because Paint.NET's ReadyToRun assemblies are
   not compatible with every JIT.
 
-The Zig CLI can invoke the real classic effect host with `pdn-effect`. This is
-not full Paint.NET plugin compatibility: property/IndirectUI surfaces,
+The Zig CLI can invoke the real classic effect host with `pdn-effect`, passing
+named effect properties as trailing `name=value` arguments. This is
+not full Paint.NET plugin compatibility: property UI (IndirectUI),
 `EffectConfigDialog`, FileType and GPU effects, plug-in dependencies,
 per-pixel selection coverage and region-limited rendering, and non-Windows
 platforms remain unsupported. The process
@@ -70,7 +71,7 @@ paint-z export <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|p
 paint-z script <commands.txt> [output.png]
 paint-z demo [output.png]
 paint-z convert <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga> <output.pzdoc|ora|pdn|png|ppm|bmp|tga>
-paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
+paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value ...]
 paint-z effects
 ```
 

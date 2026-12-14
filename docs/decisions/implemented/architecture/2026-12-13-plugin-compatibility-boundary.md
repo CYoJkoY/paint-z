@@ -19,6 +19,7 @@ paint.rs 的固定版本文档说明，它以嵌入式 CoreCLR 和自有 Paint.N
 5. `pdn-host/` 同时包含 .NET 8 自定义效果协议与反相样本，以及 .NET 11 的真实 Paint.NET 经典 Effect 宿主。Zig CLI 的 `pdn-effect` 命令以隔离事务渲染活动图层，并支持外部宿主超时与失败回滚；自定义宿主与真实宿主的像素验证分别由 `tests/pdn-host.mjs`、`tests/pdn-real.mjs` 覆盖。`IPaintZEffect` 仍是 paint-z 自定义接口。PDN/PSD 文件格式解析是另一个互操作任务，不能由插件宿主替代。
 6. 协议版本 2 把选择边界框作为 ROI 传入宿主：宿主用该矩形构造 `EffectSelectionInfo`、`PdnRegion` 与六参数 `Render` 的 ROI 列表，因此插件可以查询真实选择边界。坐标仍是整层画布坐标，宿主仍渲染整层；CLI 在宿主成功返回后，将输出按 paint-z 的选择蒙版覆盖率合成回原图层，因此硬选择与羽化选择都限制最终改动。空选区不启动宿主并原样返回。失败仍不污染文档与历史。
 7. 已达成：隔离宿主可加载真实 Paint.NET 经典 Effect DLL 并通过像素兼容测试（`tests/pdn-real.mjs`，Paint.NET 5.2.1 `Flip.dll`，3×2 RGBA 逐字节断言，含越界 ROI 拒绝）；Zig CLI 能管理宿主进程，覆盖活动图层像素往返、硬超时、异常回滚与进程退出；兼容层不在 Zig 核心中引入 `PaintDotNet.*` 类型。`src/pdn.zig` 的进程夹具测试断言协议版本、ROI 字段、不透明与半透明选择的结果裁切，以及空选区不调用宿主。
+8. 协议版本 3 携带效果属性：请求的 `properties` 是以 Paint.NET 属性名为键的有限浮点数映射。宿主对 `PropertyBasedEffect` 调用其公开 `CreatePropertyCollection`，用 `PropertyCollection.TryGetProperty` 按名查找，以 `Property.Value` 赋值（按声明的值类型转换为布尔、整数、浮点或枚举），再构造 `PropertyBasedEffectConfigToken` 并先调用 `SetRenderInfo(token, destination, source)`，最后把同一 token 传给六参数 `Render`。未知属性名或非有限值在渲染前失败，不返回部分结果。`GaussianBlurPlus.dll` 等属性型插件是本机可用的真实样本，但运行它需要 .NET 11，本机只有 .NET 8 与 .NET 10 运行时，因此真实属性型插件的像素证据仍待具备 .NET 11 的环境补上；属性值经自定义宿主协议已有端到端测试。
 
 ## Alternatives considered
 
@@ -32,19 +33,19 @@ paint.rs 的固定版本文档说明，它以嵌入式 CoreCLR 和自有 Paint.N
 
 ## Risks
 
-- 跨进程复制完整图像有性能与内存代价；当前协议没有超时终止、进程权限收缩或区域更新机制，不构成安全沙箱。
+- 跨进程复制完整图像有性能与内存代价；Zig 客户端对整次调用设有全程截止时间并在超时时终止子进程，但协议没有进程权限收缩或区域更新机制，不构成安全沙箱。
 - 依赖 Windows 专属设施的插件无法在非 Windows 平台或浏览器中运行；Web 侧只能支持受限插件格式。
 - 若没有可复现的真实 PDN DLL 样本与版本化运行时，兼容性声明容易停留在手工实验，无法由 CI 证明。
 
 ## 未完成事项
 
-- 属性枚举与持久化，以及记录每个插件版本、API 能力与像素差异的版本化兼容矩阵。
-- 传递效果属性并增加相应插件设置 UI；目前 ROI 只表达选择边界框，不携带选区逐像素覆盖率。
+- 属性枚举与持久化 UI，以及记录每个插件版本、API 能力与像素差异的版本化兼容矩阵。
+- 在具备 .NET 11 的环境中用真实属性型插件（如 `GaussianBlurPlus.dll`）验证属性像素结果；目前 ROI 只表达选择边界框，不携带选区逐像素覆盖率。
 - 实现设置属性枚举与持久化，再评估 WinForms 窗口和 FileType/GPU API 的可行范围。
 - 加入更多公开插件样本与版本化兼容矩阵；目前自动化证据只覆盖 Paint.NET 5.2.1 中无属性 UI 的经典 `Flip.dll`。
 - 记录 .NET 11 SDK 与 Paint.NET 5.x 的测试环境要求，并让 CI 在具备这些依赖时有条件运行 `tests/pdn-real.mjs`。
 
-已验证的仓库命令：`node tests/pdn-host.mjs`（自定义 ABI：构建独立进程宿主及样本插件，检查反相像素值、RGBA 长度校验和失败时无部分输出）与 `PAINTNET_DIR=<Paint.NET 目录> PAINTZ_DOTNET=<.NET 11 SDK dotnet> node tests/pdn-real.mjs`（真实 PDN：`Flip.dll` 水平翻转逐字节断言、越界 ROI 拒绝与失败原子性）。两者含义不同，后者只证明经典 Effect 路径，不证明属性 UI、FileType 或 GPU 插件。
+已验证的仓库命令：`node tests/pdn-host.mjs`（自定义 ABI：构建独立进程宿主及样本插件，检查反相像素值、`Amount` 属性的部分强度结果、越界属性值拒绝、RGBA 长度校验和失败时无部分输出）与 `PAINTNET_DIR=<Paint.NET 目录> PAINTZ_DOTNET=<.NET 11 SDK dotnet> node tests/pdn-real.mjs`（真实 PDN：`Flip.dll` 水平翻转逐字节断言、越界 ROI 与未知属性拒绝、失败原子性）。两者含义不同，后者只证明经典 Effect 路径，属性型插件的真实像素结果尚待 .NET 11 环境，也不证明属性 UI、FileType 或 GPU 插件。
 
 ## 依据
 

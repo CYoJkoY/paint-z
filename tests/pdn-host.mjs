@@ -34,4 +34,12 @@ assert.deepEqual([...Buffer.from(response.pixels, 'base64')], [243, 221, 199, 25
 const malformed = run({ ...request, pixels: Buffer.from([1, 2]).toString('base64') });
 assert.notEqual(malformed.status, 0, 'invalid input must fail before invoking an effect');
 assert.equal(malformed.stdout, '', 'failed plugin requests must not return a partial surface');
-console.log('PASS: separate-process .NET effect protocol, sample plugin, RGBA validation and failure atomicity');
+
+const quarter = run({ ...request, properties: { Amount: 0.25 } });
+assert.equal(quarter.status, 0, quarter.stderr);
+assert.deepEqual([...Buffer.from(JSON.parse(quarter.stdout).pixels, 'base64')], [70, 81, 92, 255, 164, 139, 114, 128]);
+
+const outOfRange = run({ ...request, properties: { Amount: 2 } });
+assert.notEqual(outOfRange.status, 0, 'effect property constraints must reject invalid values');
+assert.equal(outOfRange.stdout, '', 'failed effect requests must not return a partial surface');
+console.log('PASS: separate-process .NET effect protocol, sample plugin, properties, RGBA validation and failure atomicity');

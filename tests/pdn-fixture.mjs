@@ -8,7 +8,7 @@ if (mode === 'no-input') {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const request = JSON.parse(Buffer.concat(chunks));
-  if (request.protocolVersion !== 2 || !request.roi) process.exit(2);
+  if (request.protocolVersion !== 3 || !request.roi || typeof request.properties !== 'object') process.exit(2);
   if (mode === 'closed-output') {
     closeSync(1);
     closeSync(2);

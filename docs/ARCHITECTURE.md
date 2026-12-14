@@ -139,16 +139,17 @@ which is the rollback path.
   output. It needs `PAINTNET_DIR`, a .NET 11 SDK (`PAINTZ_DOTNET` or `dotnet`),
   and sets `DOTNET_ReadyToRun=0`; without them it is skipped.
 
-The CLI `pdn-effect` command dispatches one classic effect against the active
-layer through the isolated host. It commits one history transaction only after
-the whole-layer response passes protocol validation; failures do not export a
-partial result. The process client enforces a whole-call deadline and response
-size limit. Document selections and configurable effect properties are not
-passed to the host yet.
+The CLI `pdn-effect [name=value ...]` command dispatches one classic effect
+against the active layer through the isolated host. It commits one history
+transaction only after the whole-layer response passes protocol validation;
+failures do not export a partial result. The process client enforces a
+whole-call deadline and response size limit. The document selection's bounding
+box is sent as the region of interest, and named effect properties are applied
+through the host's `PropertyBasedEffect` property collection before rendering.
 
 The real-PDN host proves classic `Effect` pixel compatibility for one real
-plug-in; it is **not full Paint.NET compatibility**. Property tokens,
-IndirectUI, WinForms/`EffectConfigDialog`, FileType and GPU APIs, plug-in
+plug-in; it is **not full Paint.NET compatibility**. Property values are
+passed, but property UI (IndirectUI), WinForms/`EffectConfigDialog`, FileType and GPU APIs, plug-in
 dependencies, region rendering, cancellation and non-Windows deployment remain
 unimplemented, and a separate process is a lifecycle boundary, not a security
 sandbox. The CLI dispatches classic effects; the Wasm editor cannot load .NET
