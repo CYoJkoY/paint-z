@@ -133,11 +133,14 @@ which is the rollback path.
   `Effect` DLL. It resolves `PaintDotNet.*` assemblies from an installed
   Paint.NET directory, creates `Surface`, `RenderArgs`,
   `EffectEnvironmentParameters` and `EffectSelectionInfo`, invokes the effect's
-  six-argument `Render`, and returns BGRA pixels as RGBA. `tests/pdn-real.mjs`
-  runs Paint.NET's real `Flip.dll` on a 3x2 asymmetric image, asserts the exact
-  flipped bytes, and asserts malformed input exits non-zero without partial
-  output. It needs `PAINTNET_DIR`, a .NET 11 SDK (`PAINTZ_DOTNET` or `dotnet`),
-  and sets `DOTNET_ReadyToRun=0`; without them it is skipped.
+  six-argument `Render`, injects the `IEnumLocalizerFactory` service that
+  property-based effects request, and returns BGRA pixels as RGBA.
+  `tests/pdn-real.mjs` runs Paint.NET's real `Flip.dll` on a 3x2 asymmetric
+  image, asserts the exact flipped bytes, asserts malformed input exits
+  non-zero without partial output, and then runs `GaussianBlurPlus.dll` with a
+  radius property and checks the red/blue blend. It needs `PAINTNET_DIR`, a
+  .NET 11 SDK (`PAINTZ_DOTNET` or `dotnet`), and sets `DOTNET_ReadyToRun=0`;
+  without them it is skipped.
 
 The CLI `pdn-effect [name=value ...]` command dispatches one classic effect
 against the active layer through the isolated host. It commits one history
@@ -343,6 +346,7 @@ project codecs. `tests/wasm.mjs` checks the WebAssembly ABI and
 `tests/browser.mjs` drives the UI end to end with Playwright.
 `tests/pdn-host.mjs` builds and exercises the experimental .NET sidecar and
 sample plug-in ABI. `tests/pdn-real.mjs` (skipped without `PAINTNET_DIR` and a
-.NET 11 SDK) runs a real Paint.NET classic Effect and compares exact pixels.
+.NET 11 SDK) runs real Paint.NET classic effects, both a plain `Flip.dll` and a
+property-based `GaussianBlurPlus.dll`, and compares exact and blended pixels.
 `tests/benchmark.mjs` measures composite and project-encode latency (median and
 p95) on a 512x512 document as a lightweight regression baseline.

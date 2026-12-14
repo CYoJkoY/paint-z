@@ -67,4 +67,43 @@ const unknownProperty = spawnSync(dotnet, [host, paintNetDirectory, plugin], {
 });
 assert.notEqual(unknownProperty.status, 0, 'properties the effect does not expose must be rejected');
 assert.equal(unknownProperty.stdout, '', 'rejected properties must not return partial output');
-console.log('PASS: actual Paint.NET Flip.dll, .NET 11 host, 3x2 RGBA output, property rejection and failure atomicity');
+
+const blurPlugin = `${paintNetDirectory}/Effects/GaussianBlurPlus.dll`;
+if (existsSync(blurPlugin)) {
+  const split = Buffer.alloc(4 * 4 * 4);
+  for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+    const offset = (y * 4 + x) * 4;
+    if (x < 2) split[offset] = 255; else split[offset + 2] = 255;
+    split[offset + 3] = 255;
+  }
+  const blurRequest = {
+    protocolVersion: 3,
+    typeName: 'GaussianBlurPlusEffect.GaussianBlurPlusEffectPlugin',
+    width: 4,
+    height: 4,
+    roi: { x: 0, y: 0, width: 4, height: 4 },
+    properties: { Amount1: 4 },
+    pixels: split.toString('base64'),
+  };
+  const blurred = spawnSync(dotnet, [host, paintNetDirectory, blurPlugin], {
+    input: JSON.stringify(blurRequest),
+    encoding: 'utf8',
+    env: { ...process.env, DOTNET_ReadyToRun: '0' },
+  });
+  assert.equal(blurred.status, 0, blurred.stderr);
+  const blurPixels = Buffer.from(JSON.parse(blurred.stdout).pixels, 'base64');
+  const row = [...blurPixels.subarray(0, 16)];
+  assert.ok(row[0] > 0 && row[0] < 255 && row[2] > 0 && row[2] < 255,
+    'the property-based plugin must blend red into blue across the row');
+  assert.ok(row[0] > row[12], 'red fades away from the red half of the image');
+
+  const unconfigured = spawnSync(dotnet, [host, paintNetDirectory, blurPlugin], {
+    input: JSON.stringify({ ...blurRequest, properties: {} }),
+    encoding: 'utf8',
+    env: { ...process.env, DOTNET_ReadyToRun: '0' },
+  });
+  assert.equal(unconfigured.status, 0, unconfigured.stderr);
+  console.log('PASS: actual Paint.NET Flip.dll and property-based GaussianBlurPlus.dll under the .NET 11 host');
+} else {
+  console.log('PASS: actual Paint.NET Flip.dll, .NET 11 host, 3x2 RGBA output, property rejection and failure atomicity');
+}

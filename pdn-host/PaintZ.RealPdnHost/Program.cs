@@ -32,6 +32,7 @@ try
     var pluginAssembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(pluginPath);
     var effectType = pluginAssembly.GetType(request.TypeName, throwOnError: true)!;
     var effect = Activator.CreateInstance(effectType)!;
+    ConfigureEffectServices(effect, effectType, paintNetDirectory);
     var surfaceType = coreAssembly.GetType("PaintDotNet.Surface", throwOnError: true)!;
     var colorType = coreAssembly.GetType("PaintDotNet.ColorBgra", throwOnError: true)!;
     var renderArgsType = coreAssembly.GetType("PaintDotNet.RenderArgs", throwOnError: true)!;
@@ -80,7 +81,11 @@ try
 }
 catch (Exception error)
 {
-    Console.Error.WriteLine($"{error.GetType().Name}: {error.Message}");
+    for (var current = error; current is not null; current = current.InnerException)
+        Console.Error.WriteLine($"{current.GetType().Name}: {current.Message}");
+    if (Environment.GetEnvironmentVariable("PAINTZ_DEBUG_STACK") == "1")
+        for (var current = error; current is not null; current = current.InnerException)
+            Console.Error.WriteLine(current.StackTrace);
     return 1;
 }
 
@@ -108,7 +113,7 @@ static object? CreateConfigToken(object effect, Type effectType, Assembly effect
     if (properties is null) throw new InvalidDataException("The effect returned no property collection.");
     var collectionType = properties.GetType();
     var tryGetProperty = collectionType.GetMethods(BindingFlags.Instance | BindingFlags.Public)
-        .Single(method => method.Name == "TryGetProperty" && method.GetParameters().Length == 2 && method.GetParameters()[0].ParameterType == typeof(string));
+        .Single(method => method.Name == "TryGetProperty" && method.GetParameters().Length == 2);
     var arguments = new object?[] { null, null };
     foreach (var (name, value) in values)
     {
@@ -116,7 +121,10 @@ static object? CreateConfigToken(object effect, Type effectType, Assembly effect
         arguments[1] = null;
         if (tryGetProperty.Invoke(properties, arguments) is not true || arguments[1] is null) throw new InvalidDataException($"Unknown effect property: {name}");
         var property = arguments[1]!;
-        var valueProperty = property.GetType().GetProperty("Value", BindingFlags.Instance | BindingFlags.Public)!;
+        var valueProperty = property.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
+            .Where(candidate => candidate.Name == "Value" && candidate.GetIndexParameters().Length == 0 && candidate.SetMethod is not null)
+            .OrderByDescending(candidate => InheritanceDepth(candidate.DeclaringType))
+            .First();
         var valueType = valueProperty.PropertyType;
         var converted = valueType == typeof(bool) ? (object)(value != 0)
             : valueType == typeof(int) ? checked((int)Math.Round(value))
@@ -134,6 +142,31 @@ static object? CreateConfigToken(object effect, Type effectType, Assembly effect
 
 static Assembly LoadPdnAssembly(string paintNetDirectory, string name) =>
     AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.Combine(paintNetDirectory, $"{name}.dll"));
+
+static int InheritanceDepth(Type? type)
+{
+    var depth = 0;
+    for (; type is not null; type = type.BaseType) depth++;
+    return depth;
+}
+
+static IEnumerable<Type> BaseTypes(Type type)
+{
+    for (var current = type; current is not null; current = current.BaseType) yield return current;
+}
+
+static void ConfigureEffectServices(object effect, Type effectType, string paintNetDirectory)
+{
+    var appAssembly = LoadPdnAssembly(paintNetDirectory, "paintdotnet");
+    LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Resources");
+    var factoryType = appAssembly.GetType("PaintDotNet.AppModel.EnumLocalizerFactory", throwOnError: true)!;
+    Func<Type, bool> allowedEnumType = _ => true;
+    var enumLocalizerFactory = Activator.CreateInstance(factoryType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, [allowedEnumType], null)!;
+    var servicesField = BaseTypes(effectType)
+        .SelectMany(type => type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+        .Single(field => field.FieldType == typeof(IServiceProvider) && field.Name == "services");
+    servicesField.SetValue(effect, new EffectServiceProvider(enumLocalizerFactory));
+}
 
 static object CreateSelectionInfo(Assembly effectsCoreAssembly, Assembly coreAssembly, Assembly primitiveAssembly, Roi roi)
 {
@@ -161,3 +194,9 @@ static void UnpackBgra(uint bgra, byte[] rgba, int offset)
 sealed record Roi(int X, int Y, int Width, int Height);
 sealed record Request(int ProtocolVersion, string TypeName, int Width, int Height, Roi Roi, Dictionary<string, double> Properties, string Pixels);
 sealed record Response(int ProtocolVersion, int Width, int Height, string Pixels);
+
+sealed class EffectServiceProvider(object enumLocalizerFactory) : IServiceProvider
+{
+    public object? GetService(Type serviceType) =>
+        serviceType.IsInstanceOfType(enumLocalizerFactory) ? enumLocalizerFactory : null;
+}

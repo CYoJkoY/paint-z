@@ -11,8 +11,9 @@ ICC 基础、逐采样笔压与修复/涂抹、图层组与偏移、后台可取
 本轮还补上图章采样活动图层或合成图像的选项、独立 .NET 效果宿主原型，以及
 可拖动四角的透视变形。透视操作使用逆单应映射，同步变换像素和选区蒙版；
 四边形必须有限、凸且非退化。另有 .NET 8 自定义 `IPaintZEffect` 宿主，以及
-已用真实 Paint.NET 5.2.1 `Flip.dll` 逐字节验证的 .NET 11 经典 Effect 宿主；
-后者证明经典 Effect 像素兼容，但属性 UI、FileType、GPU API 等仍未覆盖。
+已用真实 Paint.NET 5.2.1 `Flip.dll` 逐字节验证、并用属性型 `GaussianBlurPlus.dll`
+验证属性像素结果的 .NET 11 经典 Effect 宿主；后者证明经典与属性型经典 Effect
+的像素兼容，但属性 UI、FileType、GPU API 等仍未覆盖。
 剩余缺口包括完整 Paint.NET API/FileType/GPU
 插件兼容、原生 GUI、原生中文/系统字体渲染与大图性能验证。
 
@@ -55,7 +56,7 @@ Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不�
 | 文字 | 浏览器支持可编辑的字体族选择、粗体/斜体、对齐与样式持久化；原文和渲染像素同时保存；CLI 内置 ASCII 位图字体 | 原生渲染仍不支持系统字体及中文，浏览器字体依赖本机安装 | P1 |
 | 文件 | Zig PNG/BMP/TGA/PPM 与 JPEG 导入/导出；CRC 工程 PZDOC001–005；OpenRaster `.ora` 图层导入/导出；Paint.NET `.pdn` 图层导入/导出，导出使用 gzip 分块；PSD v1 分层 RGB 8-bit 导入/导出，支持嵌套组、raw/PackBits、`luni` 名称、偏移、不透明度和可映射混合模式 | PSD 导入/导出有本项目往返及 psd-tools 1.28.0 独立读取证据；尚未在 Photoshop/GIMP/Krita GUI 验证。图层蒙版、剪切、混合范围和未知混合模式仍拒绝；不支持 PSB/16-bit/CMYK；JPEG 原生解码支持 8-bit Huffman 基线、渐进扫描、DRI 重启标记及 Adobe CMYK，12-bit 和 Adobe YCCK 仍不支持；WebP/GIF/AVIF 依赖浏览器；PDN 导出不支持图层组且仅支持 Paint.NET 4 的 14 种混合模式；`.ora` 不保留文字可编辑性、选区、锁定、组与偏移 | P1 |
 | 性能 | 稀疏存储及 COW 快照；后台可取消预览；`tests/benchmark.mjs` 记录 composite/编码基线 | composite/多数算法仍扫描全画布；无局部重绘、GPU 或已证实大图性能 | P1 |
-| 插件 | .NET 8 自定义 `IPaintZEffect` 宿主；.NET 11 真实 Paint.NET 5.2.1 经典 `Flip.dll` 逐字节通过测试；Zig CLI `pdn-effect` 可对活动图层运行外部宿主，提供全程截止时间、响应校验与失败事务回滚，把选择边界框作为 ROI 传给宿主，按名传递效果属性（宿主经 `PropertyCollection` 与 `SetRenderInfo` 应用），并在宿主返回后按文档选择（硬边与羽化覆盖率）把插件输出合成回原图；空选区不启动宿主 | 真实属性型插件的像素证据待 .NET 11 环境；插件仍渲染整层画布，ROI 只是边界框（不含逐像素覆盖率），尚无属性设置 UI；未覆盖 `EffectConfigDialog`、FileType、GPU API、插件依赖、非 Windows；进程边界不是安全沙箱；paint.c C API 与 paintdotjs JS API 也未实现 | P0 |
+| 插件 | .NET 8 自定义 `IPaintZEffect` 宿主；.NET 11 真实 Paint.NET 5.2.1 经典 `Flip.dll` 逐字节通过测试，属性型 `GaussianBlurPlus.dll` 也在注入运行时服务后通过属性像素测试；Zig CLI `pdn-effect` 可对活动图层运行外部宿主，提供全程截止时间、响应校验与失败事务回滚，把选择边界框作为 ROI 传给宿主，按名传递效果属性（宿主经 `PropertyCollection` 与 `SetRenderInfo` 应用），并在宿主返回后按文档选择（硬边与羽化覆盖率）把插件输出合成回原图；空选区不启动宿主 | 插件仍渲染整层画布，ROI 只是边界框（不含逐像素覆盖率），尚无属性设置 UI；未覆盖 `EffectConfigDialog`、FileType、GPU API、插件依赖、非 Windows；进程边界不是安全沙箱；paint.c C API 与 paintdotjs JS API 也未实现 | P0 |
 | 交互/交付 | 暗色 Web 多文档标签、标尺/网格/缩放、CLI | 无原生 GUI、安装包、离线/自动恢复、偏好持久化；文档快照目前只驻留内存；paintdotjs 是有价值的 Web 工作流参照 | P2 |
 
 ## 本轮选择及架构理由

@@ -47,7 +47,9 @@ node web/serve.mjs 8080
   `Effect` assembly against the installed Paint.NET API assemblies, builds
   `Surface`/`RenderArgs`, supplies `EffectEnvironmentParameters` and calls
   `Render`. `node tests/pdn-real.mjs` flips a 3x2 RGBA image with Paint.NET's
-  real `Flip.dll` and checks every output byte plus malformed-input failure.
+  real `Flip.dll`, checks every output byte plus malformed-input failure, then
+  runs the property-based `GaussianBlurPlus.dll` with a radius property and
+  checks that red and blue blend across the row.
   It requires `PAINTNET_DIR` (a Paint.NET 5.x install), a .NET 11 SDK
   (`PAINTZ_DOTNET` or `dotnet` on `PATH`) and is skipped otherwise; it runs the
   host with `DOTNET_ReadyToRun=0` because Paint.NET's ReadyToRun assemblies are
@@ -55,8 +57,8 @@ node web/serve.mjs 8080
 
 The Zig CLI can invoke the real classic effect host with `pdn-effect`, passing
 named effect properties as trailing `name=value` arguments. This is
-not full Paint.NET plugin compatibility: property UI (IndirectUI),
-`EffectConfigDialog`, FileType and GPU effects, plug-in dependencies,
+  not full Paint.NET plugin compatibility: property UI (IndirectUI),
+  `EffectConfigDialog`, FileType and GPU effects, plug-in dependencies,
 per-pixel selection coverage and region-limited rendering, and non-Windows
 platforms remain unsupported. The process
 boundary manages lifecycle and timeouts but is not a security sandbox. See
