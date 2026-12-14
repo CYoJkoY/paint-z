@@ -240,15 +240,21 @@ command({ op: 'add_group', name: 'Negative offset group' });
 const negativeGroup = state().layers[1].id;
 command({ op: 'layer', index: 1, offset_x: -16 });
 command({ op: 'add_layer', name: 'Visible pixel' });
+command({ op: 'rectangle', horizontal: 32, vertical: 0, right: 33, bottom: 1, filled: true, color: '#e64628' });
 command({ op: 'layer', index: 2, parent: negativeGroup, offset_x: -16 });
-command({ op: 'rectangle', horizontal: 32, vertical: 2, right: 33, bottom: 3, filled: true, color: '#e64628' });
 command({ op: 'text', as_layer: true, content: 'Visible', horizontal: 32, vertical: 1, size: 7, font_family: 'monospace', bold: true });
 command({ op: 'layer', index: 3, parent: negativeGroup, offset_x: -16 });
+const sourceComposite = render();
+assert.deepEqual([...sourceComposite.slice(0, 4)], [230, 70, 40, 255], 'the reference pixel sits above the text');
+assert.deepEqual([...sourceComposite.slice(40 * 4, 41 * 4)], [32, 32, 32, 255], 'the first glyph is visible');
 check(wasm.pz_encode(0));
 const negativelyOffset = result();
 command({ op: 'new', width: 8, height: 6 });
 input(negativelyOffset, (pointer, length) => check(wasm.pz_import_layers(pointer, length)));
-assert.deepEqual([...render().slice((2 * 8) * 4, (2 * 8) * 4 + 4)], [230, 70, 40, 255], 'negative layer offsets retain pixels that shift into the target canvas');
+const importedComposite = render();
+for (let row = 0; row < 6; row++) {
+  assert.deepEqual(importedComposite.slice(row * 32, (row + 1) * 32), sourceComposite.slice(row * 160, row * 160 + 32), `visible row ${row} after import`);
+}
 assert.equal(state().layers[2].group, true);
 assert.equal(state().layers[3].offset_x, 16);
 assert.equal(state().layers[4].offset_x, 16);
@@ -256,6 +262,8 @@ assert.equal(state().layers[4].text.horizontal, 0, 'editable text anchor follows
 assert.equal(state().undo, 1);
 command({ op: 'undo' });
 assert.equal(state().layers.length, 1, 'negative offset import is one undoable transaction');
+command({ op: 'redo' });
+assert.deepEqual(render(), importedComposite, 'redo restores all imported pixels and group offsets');
 wasm.pz_dispose();
 assert.equal(wasm.pz_length(), 0);
 console.log('PASS: WebAssembly ABI, layered import/rollback, OpenRaster rendering, rasterized text, preview, histogram, levels, clipboard, project, codecs, JPEG/GIF round trips and disposal');
