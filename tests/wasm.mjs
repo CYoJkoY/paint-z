@@ -241,7 +241,7 @@ const negativeGroup = state().layers[1].id;
 command({ op: 'layer', index: 1, offset_x: -16 });
 command({ op: 'add_layer', name: 'Visible pixel' });
 command({ op: 'layer', index: 2, parent: negativeGroup, offset_x: -16 });
-command({ op: 'rectangle', horizontal: 0, vertical: 2, right: 1, bottom: 3, filled: true, color: '#e64628' });
+command({ op: 'rectangle', horizontal: 32, vertical: 2, right: 33, bottom: 3, filled: true, color: '#e64628' });
 command({ op: 'text', as_layer: true, content: 'Visible', horizontal: 32, vertical: 1, size: 7, font_family: 'monospace', bold: true });
 command({ op: 'layer', index: 3, parent: negativeGroup, offset_x: -16 });
 check(wasm.pz_encode(0));
