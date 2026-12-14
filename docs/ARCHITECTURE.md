@@ -142,7 +142,9 @@ parent/child; `seek(id)` jumps to any node by its stable id (used by the
 `history-id` CLI command and the clickable history panel); `jump(position)`
 moves along the current path. `labels()` returns the current path
 oldest-to-newest, and `branches()` reports every node with its parent, label
-and tile count. `materializedDocument(id)` rebuilds a node's full state so the
+and tile count. Each node exposes its own canvas dimensions so thumbnails
+keep the correct aspect ratio across crops, resizes and tab switches.
+`materializedDocument(id)` rebuilds a node's full state so the
 history panel can render a small thumbnail per entry through the
 `pz_history_thumbnail` Wasm export. Dropping an uncommitted `Edit` deinitializes the working copy,
 which is the rollback path.
@@ -172,7 +174,9 @@ which is the rollback path.
   radius property and checks the red/blue blend. It needs `PAINTNET_DIR`, a
   .NET 11 SDK (`PAINTZ_DOTNET` or `dotnet`), and sets `DOTNET_ReadyToRun=0`;
   without them it is skipped. CI installs .NET 11 and the pinned, hash-checked
-  Paint.NET 5.2.1 portable archive and runs it, so the evidence is reproducible.
+  Paint.NET 5.2.1 portable archive. For CLI coverage, `CLASSIC_PDN_DIR` points
+  to the pinned 5.1.12 compile references. Only the newer installation supplies
+  runtime API assemblies, including when loading the classic sample DLL.
   This covers only the classic `Effect` API; the Paint.NET 5 SDK's
   `BitmapEffect`/`GpuEffect` APIs have no adapter here yet.
 

@@ -19,7 +19,6 @@ let documentName = '未命名';
 const documentMessages = { full: '已达到文档数量上限，请先关闭一个标签', empty: '文件内容为空', changed: '当前文档已切换，请重新导入图层' };
 let documents = [{ name: '未命名', dirty: false, slot: 0, live: true }];
 let activeDocument = 0;
-let documentKey = '';
 let sessionDatabase = null;
 let sessionSaveTimer = 0;
 let sessionRevision = 0;
@@ -104,11 +103,6 @@ function command(command, rgba, message) {
 function refresh() {
   check(wasm.pz_state());
   state = JSON.parse(decoder.decode(resultBytes()));
-  const nextDocumentKey = `${activeDocument}\u0000${documentName}`;
-  if (nextDocumentKey !== documentKey) {
-    documentKey = nextDocumentKey;
-    if (element('sample-layer').value.startsWith('layer:')) element('sample-layer').value = '';
-  }
   check(wasm.pz_render());
   imageBytes = resultBytes();
   check(wasm.pz_mask());
@@ -166,7 +160,7 @@ function updateHistory() {
     const row = document.createElement('button');
     let depth = 0;
     for (let id = node.parent; id != null && byId.has(id); id = byId.get(id).parent) depth += 1;
-    const preview = historyPreview(node.id);
+    const preview = historyPreview(node);
     if (preview) row.append(preview);
     const caption = document.createElement('span');
     caption.textContent = `${'· '.repeat(depth)}${node.label}${path.has(node.id) ? '' : ' ⑂'}`;
@@ -183,16 +177,18 @@ function updateHistory() {
 
 const historyPreviews = new Map();
 
-function historyPreview(id) {
+function historyPreview(node) {
   if (!wasm.pz_history_thumbnail) return null;
+  const { id } = node;
   let bytes = historyPreviews.get(id);
   if (!bytes) {
     if (wasm.pz_history_thumbnail(id) !== 1) return null;
     bytes = resultBytes();
     historyPreviews.set(id, bytes);
   }
-  const width = Math.max(1, Math.round(24 * state.width / Math.max(state.width, state.height)));
-  const height = Math.max(1, Math.round(24 * state.height / Math.max(state.width, state.height)));
+  const longest = Math.max(node.width, node.height);
+  const width = Math.max(1, Math.round(24 * node.width / longest));
+  const height = Math.max(1, Math.round(24 * node.height / longest));
   if (bytes.length !== width * height * 4) throw new Error(`历史缩略图尺寸不匹配：${bytes.length} bytes, ${width}×${height}`);
   const buffer = document.createElement('canvas');
   buffer.width = width; buffer.height = height;
@@ -806,7 +802,7 @@ function showDocument(index) {
   activeDocument = index;
   documentName = documents[index].name;
   dirty = documents[index].dirty;
-  documentKey = '';
+  if (element('sample-layer').value.startsWith('layer:')) element('sample-layer').value = '';
   historyPreviews.clear();
   cloneSource = cloneOffset = null;
   refresh();

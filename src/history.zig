@@ -16,7 +16,7 @@ const Node = struct {
     id: usize = 0,
 };
 
-pub const Branch = struct { id: usize, parent: ?usize, label: []const u8, tiles: usize };
+pub const Branch = struct { id: usize, parent: ?usize, label: []const u8, tiles: usize, width: u32, height: u32 };
 
 pub const Editor = struct {
     document: Document,
@@ -196,7 +196,14 @@ pub const Editor = struct {
         for (self.nodes.items, result) |node, *branch| {
             var tiles: usize = 0;
             for (node.patches) |patches| tiles += patches.len;
-            branch.* = .{ .id = node.id, .parent = if (node.parent) |parent| self.nodes.items[parent].id else null, .label = node.label, .tiles = tiles };
+            branch.* = .{
+                .id = node.id,
+                .parent = if (node.parent) |parent| self.nodes.items[parent].id else null,
+                .label = node.label,
+                .tiles = tiles,
+                .width = node.document.width,
+                .height = node.document.height,
+            };
         }
         return result;
     }

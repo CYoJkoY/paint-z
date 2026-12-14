@@ -353,6 +353,13 @@ try {
   await command({ op: 'select_rectangle', horizontal: 0, vertical: 0, right: 160, bottom: 180 });
   await page.locator('#crop').click();
   assert.equal((await state()).width, 160);
+  const croppedHistory = (await state()).history_nodes;
+  assert.equal(croppedHistory[0].width, 320);
+  assert.equal(croppedHistory.at(-1).width, 160);
+  await page.locator('#tabs [role="tab"]').first().click();
+  await page.locator('#tabs [role="tab"]').last().click();
+  assert.deepEqual((await state()).history_nodes, croppedHistory);
+  assert.equal(await page.locator('#history-list .history-preview').count(), croppedHistory.length);
   await page.locator('#zoom').selectOption('2');
   await page.locator('#grid').check();
   await page.locator('#fit').click();
