@@ -9,6 +9,7 @@ pub const Editor = @import("history.zig").Editor;
 pub const tools = @import("tools.zig");
 pub const codec = @import("codec.zig");
 pub const jpeg = @import("jpeg.zig");
+pub const gif = @import("gif.zig");
 pub const project = @import("project.zig");
 pub const openraster = @import("openraster.zig");
 pub const formats = @import("formats.zig");

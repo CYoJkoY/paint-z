@@ -794,6 +794,41 @@ test "PDN export round trips supported layer properties pixels and offsets" {
     try std.testing.expect(decoded.layers.items[1].pixels.get(3, 2).eql(.transparent));
 }
 
+test "PDN export round trips every Paint.NET 4 blend mode" {
+    const modes = [_]blend.Mode{
+        .normal,
+        .multiply,
+        .additive,
+        .color_burn,
+        .color_dodge,
+        .reflect,
+        .glow,
+        .overlay,
+        .difference,
+        .negation,
+        .lighten,
+        .darken,
+        .screen,
+        .xor,
+    };
+    var document = try Document.init(std.testing.allocator, 1, 1);
+    defer document.deinit();
+    for (modes[1..], 1..) |mode, index| {
+        const name = try std.fmt.allocPrint(std.testing.allocator, "Mode {d}", .{index});
+        defer std.testing.allocator.free(name);
+        try document.addLayer(name);
+        document.layers.items[index].mode = mode;
+    }
+
+    const bytes = try encode(std.testing.allocator, document);
+    defer std.testing.allocator.free(bytes);
+    var decoded = try decode(std.testing.allocator, bytes);
+    defer decoded.deinit();
+    try std.testing.expectEqual(modes.len, decoded.layers.items.len);
+    for (modes, decoded.layers.items) |expected, layer|
+        try std.testing.expectEqual(expected, layer.mode);
+}
+
 test "PDN export rejects unrepresentable groups and blend modes" {
     var document = try Document.init(std.testing.allocator, 2, 2);
     defer document.deinit();

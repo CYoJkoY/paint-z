@@ -2,6 +2,7 @@ const std = @import("std");
 const Surface = @import("surface.zig").Surface;
 const Color = @import("color.zig").Color;
 const jpeg = @import("jpeg.zig");
+const gif = @import("gif.zig");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const signature = "\x89PNG\r\n\x1a\n";
@@ -389,6 +390,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
     if (std.mem.startsWith(u8, bytes, "P6") or std.mem.startsWith(u8, bytes, "P3")) return decodePpm(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, "BM")) return decodeBmp(allocator, bytes);
     if (bytes.len >= 2 and bytes[0] == 0xff and bytes[1] == 0xd8) return jpeg.decode(allocator, bytes);
+    if (gif.isGif(bytes)) return gif.decode(allocator, bytes);
     return decodeTga(allocator, bytes);
 }
 
@@ -399,6 +401,7 @@ pub fn encode(allocator: Allocator, source: Surface, format: Format) ![]u8 {
         .bmp => encodeBmp(allocator, source),
         .tga => encodeTga(allocator, source),
         .jpeg => jpeg.encode(allocator, source, 92),
+        .gif => gif.encode(allocator, source),
     };
 }
 
@@ -408,6 +411,7 @@ pub const Format = enum {
     bmp,
     tga,
     jpeg,
+    gif,
 
     pub fn fromPath(path: []const u8) ?Format {
         const extension = std.fs.path.extension(path);
@@ -416,6 +420,7 @@ pub const Format = enum {
         if (std.ascii.eqlIgnoreCase(extension, ".bmp")) return .bmp;
         if (std.ascii.eqlIgnoreCase(extension, ".tga")) return .tga;
         if (std.ascii.eqlIgnoreCase(extension, ".jpg") or std.ascii.eqlIgnoreCase(extension, ".jpeg")) return .jpeg;
+        if (std.ascii.eqlIgnoreCase(extension, ".gif")) return .gif;
         return null;
     }
 };
@@ -481,4 +486,21 @@ test "JPEG round trips through the codec and reports unsupported variants" {
     try std.testing.expectError(error.TruncatedJpeg, decode(std.testing.allocator, bytes[0 .. bytes.len - 40]));
     try std.testing.expectEqual(Format.jpeg, Format.fromPath("painting.JPG").?);
     try std.testing.expectEqual(Format.jpeg, Format.fromPath("painting.jpeg").?);
+}
+
+test "GIF round trips through the codec" {
+    var image = try Surface.init(std.testing.allocator, 6, 3);
+    defer image.deinit();
+    try image.fill(Color.rgba(10, 20, 30, 255));
+    try image.set(5, 2, Color.rgba(250, 120, 0, 255));
+    const bytes = try encode(std.testing.allocator, image, .gif);
+    defer std.testing.allocator.free(bytes);
+    try std.testing.expect(gif.isGif(bytes));
+    var decoded = try decode(std.testing.allocator, bytes);
+    defer decoded.deinit();
+    try std.testing.expectEqual(6, decoded.width);
+    try std.testing.expectEqual(3, decoded.height);
+    try std.testing.expect(decoded.get(0, 0).eql(image.get(0, 0)));
+    try std.testing.expect(decoded.get(5, 2).eql(image.get(5, 2)));
+    try std.testing.expectEqual(Format.gif, Format.fromPath("painting.GIF").?);
 }

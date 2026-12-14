@@ -254,6 +254,9 @@ inverse DCT and nearest-neighbour chroma upsampling to opaque RGB. Restart
 intervals are decoded with sequence-checked RST markers and reset DC predictors.
 Adobe transform 0 CMYK is converted to RGB; Adobe YCCK and 12-bit precision remain
 unsupported.
+`src/gif.zig` decodes GIF87a/GIF89a stills and animations (global and local
+colour tables, transparency, interlacing, frame disposal, delays) and encodes a
+single-frame GIF89a with a 256-entry palette and variant-LZW compression.
 The decode test compares against a Pillow-decoded fixture with a per-channel
 tolerance, so encoder and decoder cannot share the same mistake unnoticed.
 `src/project.zig` defines the native `PZDOC001`-`PZDOC005` formats with
@@ -283,7 +286,7 @@ LayerList members, and decodes each layer's `MemoryBlock` surface: gzip or raw
 chunks with big-endian chunk headers, possibly out of order, into BGRA rows.
 Member lookup accepts both the metadata spelling (`Layer+properties`) and
 pypdn's `_` spelling. Layer name, visibility, opacity and blend mode map to
-`Document`; unsupported blend modes fail with `UnsupportedPdnBlendMode`
+`Document`; all 14 Paint.NET 4 modes are mapped, and unsupported blend modes fail with `UnsupportedPdnBlendMode`
 instead of silently changing the image, and a partially built document is
 freed before the error propagates. `src/pdn_42_fixture.pdn`, an 800×600
 Paint.NET 4.21 sample, is embedded in the unit tests and its flat composite was

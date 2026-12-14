@@ -68,11 +68,11 @@ for the verified scope and remaining compatibility gaps.
 ## CLI
 
 ```
-paint-z info <file.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg>
-paint-z export <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg> <output.pzdoc|ora|pdn|png|ppm|bmp|tga|jpg|jpeg>
+paint-z info <file.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg|gif>
+paint-z export <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg|gif> <output.pzdoc|ora|pdn|png|ppm|bmp|tga|jpg|jpeg|gif>
 paint-z script <commands.txt> [output.png]
 paint-z demo [output.png]
-paint-z convert <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg> <output.pzdoc|ora|pdn|png|ppm|bmp|tga|jpg|jpeg>
+paint-z convert <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg|gif> <output.pzdoc|ora|pdn|png|ppm|bmp|tga|jpg|jpeg|gif>
 paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value ...]
 paint-z effects
 ```
@@ -96,7 +96,9 @@ matching .NET 11 SDK/runtime and a built `PaintZ.RealPdnHost.dll`; build it with
 `dotnet build pdn-host/PaintZ.RealPdnHost/PaintZ.RealPdnHost.csproj`. Set
 `DOTNET_ReadyToRun=0` in the CLI process environment for Paint.NET's ReadyToRun
 assemblies. The command processes the full active layer before clipping to the
-document selection; effect properties are not passed to the host yet.
+document selection; named numeric properties are passed to classic
+`PropertyBasedEffect` plugins. IndirectUI settings dialogs, file type plugins,
+GPU plugins and plugin-dependency isolation are not implemented.
 
 ## Scripting
 
@@ -288,7 +290,9 @@ python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
 - JPEG import and export are native in the Zig core: export is baseline 4:4:4,
   quality 92, transparency composited over white; import decodes baseline
   Huffman streams (any sampling factors), including restart intervals; progressive
-  scans and 12-bit precision remain unsupported. WebP, GIF and AVIF remain browser-side.
+  scans and 12-bit precision remain unsupported. GIF import/export is native in the Zig core
+  (single-frame export with a 256-colour palette; animated GIFs import their frames).
+  WebP and AVIF remain browser-side.
 - The browser editor and the CLI share the same core, but the UI is intentionally
   a single document with no plugin system.
 

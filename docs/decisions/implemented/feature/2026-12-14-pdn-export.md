@@ -27,7 +27,8 @@ PDN 导入已实现后，`docs/COMPARISON.md` 仍把“PDN 只能读不能写”
 - 图层名称、可见性、不透明度、混合模式与偏移写入 `Layer+properties`；
   偏移烘焙进整幅文档尺寸的 surface（源坐标 = 目标坐标 − offset，越界为
   透明），因此 Paint.NET 打开时位置正确。
-- 混合模式映射到 Paint.NET 4 的 0–13 编码。图层组或任何有父级的图层返回
+- 混合模式映射到 Paint.NET 4 的 0–13 编码，覆盖其 14 种 `LayerBlendMode`。
+  图层组或任何有父级的图层返回
   `UnsupportedPdnGroups`；PDN 4 无法表达的混合模式返回
   `UnsupportedPdnBlendMode`。文字层按当前栅格像素导出。每层像素按 1 MiB
   分块使用 gzip 压缩，保留 PDN3 的分块边界与 Paint.NET 可读格式。
@@ -40,6 +41,9 @@ PDN 导入已实现后，`docs/COMPARISON.md` 仍把“PDN 只能读不能写”
 - `src/pdn_format.zig` 单元测试：8×6 文档导出后由本项目的导入器读回，
   图层数、名称、混合模式、可见性、不透明度与像素坐标一致；偏移 (2,1)
   的图层源像素 (3,2) 解码后在 (5,3)，原位置透明。
+- 单独的完整枚举往返测试验证 14 种 Paint.NET 4 混合模式全部保留；Paint.NET
+  自身 `LayerBlendMode` 只有值 0–13，因此 paint-z 的 `hard_light`、`soft_light`、
+  `exclusion`、`subtract`、`divide` 与 `linear_burn` 无对应 PDN 编码，会拒绝写出。
 - 同一测试确认导出分块含 gzip 数据，组层与 `soft_light` 被显式拒绝。
 - `src/formats.zig` 测试按扩展名（大小写不敏感）导出并读回 2 层文档。
 - `zig build test` 全部通过。
@@ -55,7 +59,7 @@ PDN 导入已实现后，`docs/COMPARISON.md` 仍把“PDN 只能读不能写”
 
 ## Consequences
 
-- 导出目前不支持图层组，且受 Paint.NET 4 混合模式集合限制；文字层不再
+- 导出目前不支持图层组，且只能表达 Paint.NET 4 定义的 14 种混合模式；文字层不再
   可编辑。
 - 压缩逐块进行，减少峰值临时内存；随机噪声图像压缩收益较低，gzip 头部会有少量开销。
 - PSD 文件格式仍是未覆盖的互操作缺口。
