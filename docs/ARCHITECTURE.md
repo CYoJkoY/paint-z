@@ -178,14 +178,14 @@ result before committing it.
 - `retouch` implements both the healing brush (`healing = true`, sampling an
   offset source and matching local colour) and the smudge tool (dragging
   colour along the stroke); both act only inside the painted coverage mask.
-- `dodgeBurn` powers the dedicated left-toolbox Brightness brush. Left mouse
-  input lightens and right mouse input darkens; a mode selector supports touch
-  input. Brush size, hardness, opacity and per-sample pen pressure
-  control coverage; adjustable strength defaults to all tones and can use a
-  smooth HSL-lightness mask for shadows, midtones, or highlights. A
-  lightness-based chroma rescale preserves HSL hue and saturation, including
-  when crossing the lightness midpoint; alpha is unchanged. Right mouse input
-  temporarily reverses the selected tonal tool.
+- `dodgeBurn` powers the two left-toolbox tonal tools, 变亮 (O, `dodge`) and
+  变暗 (U, `burn`); the selected tool paints its own direction with the left
+  mouse button, so touch and pen input need no modifier. Brush size, hardness,
+  opacity and per-sample pen pressure control coverage; adjustable strength
+  defaults to all tones and can use a smooth HSL-lightness mask for shadows,
+  midtones, or highlights. A lightness-based chroma rescale preserves HSL hue
+  and saturation, including when crossing the lightness midpoint; alpha is
+  unchanged.
 - Editable text keeps its content and browser-rendered pixels alongside a
   persisted font-family choice, bold/italic flags and alignment. Browser
   rendering uses the chosen system font; the portable native rasterizer remains

@@ -142,14 +142,13 @@ Paint.NET-flavoured dark UI (`index.html`, `style.css`, `app.js`) and a small
 static server. The UI exposes brush, pencil, eraser, colour picker, bucket,
 gradient, line, rectangle, ellipse, rectangular/elliptical/lasso/magic-wand
 selection, text, clone stamp (active layer or visible composite sampling),
-healing brush, and smudge. The left toolbox has one dedicated **明暗笔刷**:
-left-drag brightens and right-drag darkens existing pixels, following
-PixiEditor's two-button brightness-tool interaction. A mode selector also
-makes the tool usable on touch screens; O selects brighten mode and U selects
-darken mode. The brush retains HSL hue and saturation and preserves alpha,
-defaults to all tones (with optional shadow/midtone/highlight targeting), and
-uses adjustable strength, brush opacity and per-sample pen pressure. Hovering
-shows the current brush diameter. The adjacent `液化` brush can push, pinch,
+healing brush, and smudge. The left toolbox's **明暗** section has two
+independent tools, **变亮** (O) and **变暗** (U), modelled on PixiEditor's
+dodge and burn: the selected tool brightens or darkens existing pixels as you
+drag, with no hidden mouse-button mode. Both retain HSL hue and saturation and
+preserve alpha, default to all tones (with optional shadow/midtone/highlight
+targeting), and use adjustable strength, brush opacity and per-sample pen
+pressure. Hovering shows the current brush diameter. The adjacent `液化` brush can push, pinch,
 bloat, twirl or smooth pixels under the brush; move-pixels,
 move-selection, four-corner perspective and hand tools; layer visibility, name, blend mode, opacity,
 lock and grouping (nest/unnest into groups); ruler, pixel grid, zoom and pan;

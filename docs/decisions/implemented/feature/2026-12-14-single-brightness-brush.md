@@ -2,6 +2,8 @@
 
 Status: implemented
 
+Superseded by [变亮与变暗作为独立工具](2026-12-14-separate-dodge-burn-tools.md): the UI now exposes Dodge and Burn as two separate left-sidebar tools.
+
 Supersedes the toolbox choice in [明暗笔刷的亮度模型与右键反向](2026-12-14-tonal-brush-lightness.md); the HSL pixel model and its test evidence remain in force.
 
 ## Problem
