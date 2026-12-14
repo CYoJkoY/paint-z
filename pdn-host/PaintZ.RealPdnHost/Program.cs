@@ -131,7 +131,7 @@ static void Validate(Request request)
     if (request.Action == "describe") return;
     if (request.Width is < 1 or > maximumDimension || request.Height is < 1 or > maximumDimension) throw new InvalidDataException("Invalid image dimensions.");
     if (request.Roi.X < 0 || request.Roi.Y < 0 || request.Roi.Width < 1 || request.Roi.Height < 1 || request.Roi.X > request.Width - request.Roi.Width || request.Roi.Y > request.Height - request.Roi.Height) throw new InvalidDataException("Invalid region of interest.");
-    if (request.Properties.Count > 128 || request.Properties.Any(property => property.Key.Length is < 1 or > 128 || !double.IsFinite(property.Value))) throw new InvalidDataException("Invalid effect properties.");
+    if (request.Properties.Count > 128 || request.Properties.Any(property => property.Key.Length is < 1 or > 128 || property.Value.ValueKind is not (JsonValueKind.Number or JsonValueKind.String or JsonValueKind.True or JsonValueKind.False))) throw new InvalidDataException("Invalid effect properties.");
     var expectedBytes = checked((long)request.Width * request.Height * 4);
     if (expectedBytes > maximumBytes || Convert.FromBase64String(request.Pixels).LongLength != expectedBytes) throw new InvalidDataException("Invalid RGBA buffer length.");
 }
@@ -159,14 +159,25 @@ static PropertyDescriptor[] DescribeProperties(object effect, Type effectType)
             .Where(candidate => candidate.Name == "Value" && candidate.GetIndexParameters().Length == 0 && candidate.GetMethod is not null)
             .OrderByDescending(candidate => InheritanceDepth(candidate.DeclaringType))
             .FirstOrDefault() ?? throw new InvalidDataException($"Effect property has no readable value: {name}");
-        var valueType = valueProperty.PropertyType;
+        var (valueType, choices) = PropertySchema(property, valueProperty);
         var value = valueProperty.GetValue(property);
         var kind = valueType.IsEnum ? "enum" : valueType == typeof(bool) ? "boolean"
             : IsNumeric(valueType) ? "number" : "unsupported";
-        var choices = valueType.IsEnum ? Enum.GetNames(valueType) : [];
         descriptors.Add(new PropertyDescriptor(name, kind, value?.ToString() ?? string.Empty, choices));
     }
     return descriptors.ToArray();
+}
+
+static (Type Type, string[] Choices) PropertySchema(object property, PropertyInfo accessor)
+{
+    var type = accessor.PropertyType;
+    if (type == typeof(object) && accessor.GetValue(property) is Enum current &&
+        property.GetType().GetProperty("ValueChoices")?.GetValue(property) is object[] options &&
+        options.Length > 0 && options.All(option => option?.GetType() == current.GetType()))
+    {
+        return (current.GetType(), options.Select(option => option.ToString()!).ToArray());
+    }
+    return (type, type.IsEnum ? Enum.GetNames(type) : []);
 }
 
 static object? CreatePropertyCollection(object effect, Type effectType)
@@ -180,7 +191,7 @@ static bool IsNumeric(Type type) => Type.GetTypeCode(type) is
     TypeCode.Byte or TypeCode.SByte or TypeCode.Int16 or TypeCode.UInt16 or TypeCode.Int32 or TypeCode.UInt32 or
     TypeCode.Int64 or TypeCode.UInt64 or TypeCode.Single or TypeCode.Double or TypeCode.Decimal;
 
-static object? CreateConfigToken(object effect, Type effectType, Assembly effectsCoreAssembly, Dictionary<string, double> values)
+static object? CreateConfigToken(object effect, Type effectType, Assembly effectsCoreAssembly, Dictionary<string, JsonElement> values)
 {
     var properties = CreatePropertyCollection(effect, effectType);
     if (properties is null)
@@ -203,8 +214,10 @@ static object? CreateConfigToken(object effect, Type effectType, Assembly effect
             .Where(candidate => candidate.Name == "Value" && candidate.GetIndexParameters().Length == 0 && candidate.SetMethod is not null)
             .OrderByDescending(candidate => InheritanceDepth(candidate.DeclaringType))
             .First();
-        var valueType = valueProperty.PropertyType;
+        var (valueType, choices) = PropertySchema(property, valueProperty);
         var converted = ConvertPropertyValue(name, value, valueType);
+        if (valueType.IsEnum && !choices.Contains(converted.ToString()!))
+            throw new InvalidDataException($"Unavailable option for '{name}'.");
         valueProperty.SetValue(property, converted);
     }
 
@@ -214,24 +227,48 @@ static object? CreateConfigToken(object effect, Type effectType, Assembly effect
     return constructor.Invoke([properties]);
 }
 
-static object ConvertPropertyValue(string name, double value, Type valueType)
+static object ConvertPropertyValue(string name, JsonElement value, Type valueType)
 {
     if (valueType == typeof(bool))
     {
-        if (value is not (0 or 1)) throw new InvalidDataException($"Boolean property '{name}' accepts only 0 or 1.");
-        return value == 1;
+        return value.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.Number when value.TryGetDouble(out var flag) && flag is 0 or 1 => flag == 1,
+            _ => throw new InvalidDataException($"Boolean property '{name}' accepts true, false, 0 or 1."),
+        };
     }
 
     if (!IsNumeric(valueType) && !valueType.IsEnum)
         throw new InvalidDataException($"Property '{name}' has unsupported type {valueType.Name}.");
+
+    if (valueType.IsEnum)
+    {
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            var text = value.GetString()!;
+            if (!Enum.IsDefined(valueType, text))
+                throw new InvalidDataException($"Property '{name}' is not a defined {valueType.Name} member: {text}");
+            return Enum.Parse(valueType, text);
+        }
+        if (value.ValueKind != JsonValueKind.Number) throw new InvalidDataException($"Enum property '{name}' requires a member name or an integer value.");
+    }
+    else if (value.ValueKind != JsonValueKind.Number)
+    {
+        throw new InvalidDataException($"Numeric property '{name}' requires a number.");
+    }
+
+    var numeric = value.GetDouble();
+    if (!double.IsFinite(numeric)) throw new InvalidDataException($"Property '{name}' requires a finite value.");
     var targetType = valueType.IsEnum ? Enum.GetUnderlyingType(valueType) : valueType;
-    if (IsInteger(targetType) && value != Math.Truncate(value))
+    if (IsInteger(targetType) && numeric != Math.Truncate(numeric))
         throw new InvalidDataException($"Integer property '{name}' requires a whole number.");
 
     object converted;
     try
     {
-        converted = Convert.ChangeType(value, targetType, System.Globalization.CultureInfo.InvariantCulture);
+        converted = Convert.ChangeType(numeric, targetType, System.Globalization.CultureInfo.InvariantCulture);
     }
     catch (Exception error) when (error is OverflowException or InvalidCastException or FormatException)
     {
@@ -303,7 +340,7 @@ static void UnpackBgra(uint bgra, byte[] rgba, int offset)
 }
 
 sealed record Roi(int X, int Y, int Width, int Height);
-sealed record Request(int ProtocolVersion, string TypeName, int Width, int Height, Roi Roi, Dictionary<string, double> Properties, string Pixels, string Action = "render");
+sealed record Request(int ProtocolVersion, string TypeName, int Width, int Height, Roi Roi, Dictionary<string, JsonElement> Properties, string Pixels, string Action = "render");
 sealed record Response(int ProtocolVersion, int Width, int Height, string Pixels);
 sealed record PropertyDescriptor(string Name, string Kind, string DefaultValue, string[] Choices);
 sealed record DescribeResponse(int ProtocolVersion, string TypeName, PropertyDescriptor[] Properties);

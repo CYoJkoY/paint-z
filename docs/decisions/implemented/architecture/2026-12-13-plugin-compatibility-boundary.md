@@ -29,6 +29,8 @@ Paint.NET 5.2.1 便携包的 `Effects` 目录为空。两个经典插件均来�
 
 12. 属性值转换保持严格：布尔属性只接受 `0` 或 `1`；整数类型要求整数值；溢出、非法转换、非有限浮点与未定义的枚举成员都在渲染前失败，宿主返回非零退出码且不产生部分输出。`PaintZ.ClassicSample` 的 `TypedPropertyProbe`（`Int32Property` + `BooleanProperty`）在 `tests/pdn-real.mjs` 中覆盖 describe、布尔 `0/1` 的像素差异、整数 `1.5` 与 `1e100` 的拒绝、布尔 `2` 的拒绝，并额外断言 `GaussianBlurPlus` 的 `Amount1: 1e300` 失败。
 
+13. 经典效果属性按类型传递。布尔接受 JSON 布尔值及 0/1，数值属性保留原有校验。Paint.NET 的 `StaticListChoiceProperty.CreateForEnum` 返回 `Property<object>` 的子类，单看声明类型会漏掉枚举。因此发现与赋值共用当前值和同类型 `ValueChoices`，只接受列表中的成员名或底层整数。`TypedPropertyProbe` 故意使用不连续的值，CLI 集成测试验证 `Tint=Blue` 与 `Tint=9` 得到相同像素，拒绝下标 `2` 并保留已有输出。自定义 `IPaintZEffect` 仍使用数值协议。
+
 ## Alternatives considered
 
 - 直接把 `PaintDotNet.*` 替代类型嵌入 Zig 核心：会让 CLR 生命周期和兼容代码污染平台无关核心，浏览器与 Wasm 也无法承载任意 .NET 程序集，因此保留为隔离宿主。
@@ -37,7 +39,7 @@ Paint.NET 5.2.1 便携包的 `Effects` 目录为空。两个经典插件均来�
 
 ## Consequences
 
-分离宿主隔离 CLR 生命周期和兼容代码；Zig CLI 当前可以调用经典 Effect 并在失败时丢弃事务。插件专用 ALC 避免依赖进入默认上下文，但不隔离文件、网络、进程或原生代码权限。代价是跨进程复制完整图像、需要管理独立运行时，并且不能覆盖依赖 Windows 专属设施的插件。describe 元数据为后续设置 UI 提供输入，但当前不构造控件、不暴露未验证范围，也不持久化设置。JSON/base64 协议有内存复制开销，也没有进程权限收缩或区域更新机制；该进程边界不是安全沙箱。当前 CLI 把选择边界框作为 ROI 交给宿主，并在宿主返回后按文档选择（含羽化覆盖率）合成插件输出；宿主仍渲染整层画布。协议版本 3 可按属性名为经典 `PropertyBasedEffect` 赋有限浮点值并运行 `SetRenderInfo`；枚举值设置、属性编辑器、IndirectUI 和 `EffectConfigDialog` 仍未实现。将 CLR 直接嵌入 Wasm 不可行，因此浏览器要么使用不同的受限 ABI，要么明确标记不支持原生 PDN DLL。
+分离宿主隔离 CLR 生命周期和兼容代码。Zig CLI 当前可以调用经典 Effect 并在失败时丢弃事务。插件专用 ALC 避免依赖进入默认上下文，但不隔离文件、网络、进程或原生代码权限。代价是跨进程复制完整图像、需要管理独立运行时，并且不能覆盖依赖 Windows 专属设施的插件。describe 元数据为后续设置 UI 提供输入，但当前不构造控件、不暴露未验证范围，也不持久化设置。JSON/base64 协议有内存复制开销，也没有进程权限收缩或区域更新机制。该进程边界不是安全沙箱。当前 CLI 把选择边界框作为 ROI 交给宿主，并在宿主返回后按文档选择（含羽化覆盖率）合成插件输出。宿主仍渲染整层画布。协议版本 3 可按属性名为经典 `PropertyBasedEffect` 赋类型化值并运行 `SetRenderInfo`。属性编辑器、IndirectUI 和 `EffectConfigDialog` 仍未实现。将 CLR 直接嵌入 Wasm 不可行，因此浏览器要么使用不同的受限 ABI，要么明确标记不支持原生 PDN DLL。
 
 ## Risks
 
@@ -48,10 +50,10 @@ Paint.NET 5.2.1 便携包的 `Effects` 目录为空。两个经典插件均来�
 ## 未完成事项
 
 - PDNv5 `BitmapEffect` 的公开 SDK 调查结论：效果通过受保护的 `Environment` 访问 `IBitmapEffectEnvironment`，但该接口在公开 SDK 参考程序集中没有实现；`IEffectInfo2.CreateInstance` 只接收经典 `IEffectEnvironment`。因此当前无法在公开 API 下证明 `BitmapEffect` 端到端可运行，需要官方文档或可用的运行时环境实现后再适配，不能以“能编译”代替兼容。
-- 基于 describe 元数据实现类型安全的数值/布尔/枚举设置界面，并持久化用户设置；对照 Paint.NET IndirectUI 展示规则而非仅依赖 `Value` 类型。
+- 基于 describe 元数据实现类型安全的数值/布尔/枚举设置界面，并持久化用户设置。枚举赋值已完成，界面与持久化仍缺；对照 Paint.NET IndirectUI 展示规则而非仅依赖 `Value` 类型。
 - 属性编辑器、IndirectUI 与持久化 UI，以及记录每个插件版本、API 能力与像素差异的版本化兼容矩阵。
 - ROI 只表达选择边界框。Zig 客户端持有逐像素覆盖率，回写时与内置效果共用预乘 Alpha 插值。覆盖率为零时还原原像素（包括选区空洞），满覆盖时直接使用插件结果，避免半透明像素重复叠加。属性 UI（IndirectUI）仍未实现，属性只能通过请求映射设置。
-- 实现设置属性枚举与持久化，再评估 WinForms 窗口和 FileType/GPU API 的可行范围。
+- 实现设置持久化，再评估 WinForms 窗口和 FileType/GPU API 的可行范围。
 - 加入更多公开插件样本与版本化兼容矩阵。目前样本为 BoltBait 的经典 `Flip.dll` 与属性型 `GaussianBlurPlus.dll`。
 - 已加入 CI：GitHub Actions 通过 `actions/setup-dotnet` 安装 .NET 11，下载并校验 Paint.NET 5.2.1 官方便携版 x64 包后设置 `PAINTNET_DIR`，再运行 `tests/pdn-host.mjs` 与 `tests/pdn-real.mjs`。CI 使用 `PAINTZ_REQUIRE_PDN_SAMPLES=1` 强制 GaussianBlurPlus 样本存在，防止真实属性插件用例意外静默跳过。该样本只覆盖经典 `Effect` API；PDNv5 `BitmapEffect`/`GpuEffect`、IndirectUI、FileType 和第三方插件依赖仍缺真实样本与适配器。
 
