@@ -21,7 +21,7 @@ Paint.NET 5.2.1 便携包的 `Effects` 目录为空。两个经典插件均来�
 5. `pdn-host/` 同时包含 .NET 8 自定义效果协议与反相样本，以及 .NET 11 的真实 Paint.NET 经典 Effect 宿主。Zig CLI 的 `pdn-effect` 命令以隔离事务渲染活动图层，并支持外部宿主超时与失败回滚；自定义宿主与真实宿主的像素验证分别由 `tests/pdn-host.mjs`、`tests/pdn-real.mjs` 覆盖。`IPaintZEffect` 仍是 paint-z 自定义接口。PDN/PSD 文件格式解析是另一个互操作任务，不能由插件宿主替代。
 6. 协议版本 2 把选择边界框作为 ROI 传入宿主：宿主用该矩形构造 `EffectSelectionInfo`、`PdnRegion` 与六参数 `Render` 的 ROI 列表，因此插件可以查询真实选择边界。坐标仍是整层画布坐标，宿主仍渲染整层；CLI 在宿主成功返回后，将输出按 paint-z 的选择蒙版覆盖率合成回原图层，因此硬选择与羽化选择都限制最终改动。空选区不启动宿主并原样返回。失败仍不污染文档与历史。
 7. 已达成：隔离宿主可加载真实 Paint.NET 经典 Effect DLL 并通过像素兼容测试（`tests/pdn-real.mjs`，Paint.NET 5.2.1 `Flip.dll`，3×2 RGBA 逐字节断言，含越界 ROI 拒绝）；Zig CLI 能管理宿主进程，覆盖活动图层像素往返、硬超时、异常回滚与进程退出；兼容层不在 Zig 核心中引入 `PaintDotNet.*` 类型。`src/pdn.zig` 的进程夹具测试断言协议版本、ROI 字段、不透明与半透明选择的结果裁切，以及空选区不调用宿主。
-8. 协议版本 3 携带效果属性：请求的 `properties` 是以 Paint.NET 属性名为键的有限浮点数映射。宿主对 `PropertyBasedEffect` 调用其公开 `CreatePropertyCollection`，用 `PropertyCollection.TryGetProperty` 按名查找，以最具体的可写 `Property.Value` 赋值（按声明的值类型转换为布尔、整数、浮点或枚举），再构造 `PropertyBasedEffectConfigToken` 并先调用 `SetRenderInfo(token, destination, source)`，最后把同一 token 传给六参数 `Render`。未知属性名或非有限值在渲染前失败，不返回部分结果。属性型插件需要的运行时服务由宿主注入；在 `.NET 11` 下 `GaussianBlurPlus.dll` 已通过真实像素测试，属性值经自定义宿主协议另有端到端测试。
+8. 协议版本 3 携带效果属性：请求的 `properties` 是以 Paint.NET 属性名为键的 JSON 基本值映射。宿主对 `PropertyBasedEffect` 调用其公开 `CreatePropertyCollection`，用 `PropertyCollection.TryGetProperty` 按名查找，以最具体的可写 `Property.Value` 赋值（按声明类型严格转换），再构造 `PropertyBasedEffectConfigToken` 并先调用 `SetRenderInfo(token, destination, source)`，最后把同一 token 传给六参数 `Render`。未知属性名或非法类型值在渲染前失败，不返回部分结果。属性型插件需要的运行时服务由宿主注入；在 `.NET 11` 下 `GaussianBlurPlus.dll` 已通过真实像素测试，属性值经自定义宿主协议另有端到端测试。
 9. 真实宿主增加协议级 `action: "describe"`：实例化效果并创建属性集合，通过 `PropertyNames` 与 `TryGetProperty` 返回属性名、`Value` 的类型类别、默认值及枚举成员。它不声称可构造 IndirectUI。数值属性只有在 Paint.NET 对象公开 `MinValue`/`MaxValue` 时才报告这些范围；赋值前按相同元数据拒绝越界值。真实插件测试覆盖 0..10 范围描述及上下界拒绝。Zig 客户端以 `pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>` 复用 `render` 的进程截止时间、退出码与响应大小限制，并在打印前校验协议版本、回显类型名、属性类别与范围元数据；自定义 .NET 8 宿主通过 `IPaintZEffectWithProperties` 为样本插件提供同样的发现路径。属性编辑 UI 与设置持久化仍未实现。
 10. 真实经典宿主为每个插件建立可回收 `AssemblyLoadContext`，通过 `AssemblyDependencyResolver` 在插件目录解析托管与原生依赖；`PaintDotNet.*` 与 `paintdotnet` 始终复用默认上下文中由 Paint.NET 安装目录加载的程序集，以免插件与宿主持有不同的 API 类型身份。非 Paint.NET 依赖不再进入默认上下文。CLI 将文档选择蒙版按活动图层累计偏移采样到局部坐标，再交给插件 ROI 和选区混合流程，使偏移图层上选择的位置与渲染像素一致。两者不改变协议版本；此 ALC 是依赖与类型身份边界，不是安全沙箱，每次调用仍以独立进程运行。
 
@@ -30,6 +30,7 @@ Paint.NET 5.2.1 便携包的 `Effects` 目录为空。两个经典插件均来�
 12. 属性值转换保持严格：布尔属性只接受 `0` 或 `1`；整数类型要求整数值；溢出、非法转换、非有限浮点与未定义的枚举成员都在渲染前失败，宿主返回非零退出码且不产生部分输出。`PaintZ.ClassicSample` 的 `TypedPropertyProbe`（`Int32Property` + `BooleanProperty`）在 `tests/pdn-real.mjs` 中覆盖 describe、布尔 `0/1` 的像素差异、整数 `1.5` 与 `1e100` 的拒绝、布尔 `2` 的拒绝，并额外断言 `GaussianBlurPlus` 的 `Amount1: 1e300` 失败。
 
 13. 经典效果属性按类型传递。布尔接受 JSON 布尔值及 0/1，数值属性保留原有校验。Paint.NET 的 `StaticListChoiceProperty.CreateForEnum` 返回 `Property<object>` 的子类，单看声明类型会漏掉枚举。因此发现与赋值共用当前值和同类型 `ValueChoices`，只接受列表中的成员名或底层整数。`TypedPropertyProbe` 故意使用不连续的值，CLI 集成测试验证 `Tint=Blue` 与 `Tint=9` 得到相同像素，拒绝下标 `2` 并保留已有输出。自定义 `IPaintZEffect` 仍使用数值协议。
+14. 经典宿主把声明为 `string` 的属性作为 `string` 元数据报告，并只接受 JSON 字符串赋值；空字符串也可通过 Zig 客户端协议。真实 `TypedPropertyProbe` 的 `Channel` 属性改变选中的颜色通道，CI 验证配置后的像素与非字符串输入拒绝。其他自定义引用类型仍描述为 `unsupported` 并且不能被赋值，避免把 Paint.NET 的复合类型猜测转换成字符串。
 
 ## Alternatives considered
 
@@ -50,8 +51,8 @@ Paint.NET 5.2.1 便携包的 `Effects` 目录为空。两个经典插件均来�
 ## 未完成事项
 
 - PDNv5 `BitmapEffect` 的公开 SDK 调查结论：效果通过受保护的 `Environment` 访问 `IBitmapEffectEnvironment`，但该接口在公开 SDK 参考程序集中没有实现；`IEffectInfo2.CreateInstance` 只接收经典 `IEffectEnvironment`。因此当前无法在公开 API 下证明 `BitmapEffect` 端到端可运行，需要官方文档或可用的运行时环境实现后再适配，不能以“能编译”代替兼容。
-- 基于 describe 元数据实现类型安全的数值/布尔/枚举设置界面，并持久化用户设置。枚举赋值已完成，界面与持久化仍缺；对照 Paint.NET IndirectUI 展示规则而非仅依赖 `Value` 类型。
-- 属性编辑器、IndirectUI 与持久化 UI，以及记录每个插件版本、API 能力与像素差异的版本化兼容矩阵。
+- 基于 describe 元数据实现类型安全的数值/布尔/字符串/枚举设置界面，并持久化用户设置。CLI 属性赋值已覆盖这四类；界面与持久化仍缺，对照 Paint.NET IndirectUI 展示规则而非仅依赖 `Value` 类型。
+- 属性编辑器、IndirectUI 与持久化 UI，以及记录每个插件版本、API 能力与像素差异的版本化兼容矩阵。当前 CLI 接受数值、布尔、字符串和枚举；更复杂的 Paint.NET 属性对象仍不支持。
 - ROI 只表达选择边界框。Zig 客户端持有逐像素覆盖率，回写时与内置效果共用预乘 Alpha 插值。覆盖率为零时还原原像素（包括选区空洞），满覆盖时直接使用插件结果，避免半透明像素重复叠加。属性 UI（IndirectUI）仍未实现，属性只能通过请求映射设置。
 - 实现设置持久化，再评估 WinForms 窗口和 FileType/GPU API 的可行范围。
 - 加入更多公开插件样本与版本化兼容矩阵。目前样本为 BoltBait 的经典 `Flip.dll` 与属性型 `GaussianBlurPlus.dll`。

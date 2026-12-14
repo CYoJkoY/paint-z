@@ -162,7 +162,7 @@ static PropertyDescriptor[] DescribeProperties(object effect, Type effectType)
         var (valueType, choices) = PropertySchema(property, valueProperty);
         var value = valueProperty.GetValue(property);
         var kind = valueType.IsEnum ? "enum" : valueType == typeof(bool) ? "boolean"
-            : IsNumeric(valueType) ? "number" : "unsupported";
+            : IsNumeric(valueType) ? "number" : valueType == typeof(string) ? "string" : "unsupported";
         var minimumValue = kind == "number" ? ReadNumericBound(property, "MinValue") : null;
         var maximumValue = kind == "number" ? ReadNumericBound(property, "MaxValue") : null;
         descriptors.Add(new PropertyDescriptor(name, kind, value?.ToString() ?? string.Empty, choices, minimumValue, maximumValue));
@@ -261,6 +261,12 @@ static object ConvertPropertyValue(string name, JsonElement value, Type valueTyp
             JsonValueKind.Number when value.TryGetDouble(out var flag) && flag is 0 or 1 => flag == 1,
             _ => throw new InvalidDataException($"Boolean property '{name}' accepts true, false, 0 or 1."),
         };
+    }
+
+    if (valueType == typeof(string))
+    {
+        if (value.ValueKind != JsonValueKind.String) throw new InvalidDataException($"String property '{name}' requires a string.");
+        return value.GetString()!;
     }
 
     if (!IsNumeric(valueType) && !valueType.IsEnum)

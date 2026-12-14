@@ -59,7 +59,7 @@ fn validPropertyValue(value: std.json.Value) bool {
     return switch (value) {
         .float => |number| std.math.isFinite(number),
         .integer => true,
-        .string => |text| text.len != 0,
+        .string => true,
         .bool => true,
         else => false,
     };
@@ -211,7 +211,7 @@ test "classic effect catalog requires unique CLI-compatible names and a known pr
 }
 
 fn validPropertyKind(kind: []const u8) bool {
-    inline for (.{ "number", "boolean", "enum", "unsupported" }) |candidate| {
+    inline for (.{ "number", "boolean", "enum", "string", "unsupported" }) |candidate| {
         if (std.mem.eql(u8, kind, candidate)) return true;
     }
     return false;
@@ -364,6 +364,7 @@ test "typed properties forward booleans, enum member names and integers" {
         .{ .name = "Enabled", .value = .{ .bool = true } },
         .{ .name = "Mode", .value = .{ .string = "Screen" } },
         .{ .name = "Steps", .value = .{ .integer = 3 } },
+        .{ .name = "Label", .value = .{ .string = "" } },
     };
     const json = try encodeRequest(std.testing.allocator, "Sample.Effect", surface, &rgba, .{ .x = 0, .y = 0, .width = 1, .height = 1 }, &properties);
     defer std.testing.allocator.free(json);
@@ -372,6 +373,7 @@ test "typed properties forward booleans, enum member names and integers" {
     const encoded = parsed.value.object.get("properties").?.object;
     try std.testing.expectEqual(true, encoded.get("Enabled").?.bool);
     try std.testing.expectEqualStrings("Screen", encoded.get("Mode").?.string);
+    try std.testing.expectEqualStrings("", encoded.get("Label").?.string);
     try std.testing.expectEqual(@as(i64, 3), encoded.get("Steps").?.integer);
 }
 
@@ -381,7 +383,6 @@ test "invalid property values are rejected before a host starts" {
     const options: Options = .{ .dotnet = "missing-dotnet", .host = "missing-host", .paint_net_directory = "unused", .plugin = "unused", .type_name = "Fixture" };
     const invalid_values = [_]std.json.Value{
         .null,
-        .{ .string = "" },
         .{ .float = std.math.nan(f64) },
         .{ .array = .init(std.testing.allocator) },
         .{ .number_string = "0x10" },
