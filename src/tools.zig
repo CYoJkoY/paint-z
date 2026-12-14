@@ -272,9 +272,9 @@ pub fn cloneStamp(destination: *Surface, source: Surface, points: []const Point,
 pub const DodgeBurn = enum { dodge, burn };
 pub const DodgeBurnRange = enum { highlights, midtones, shadows };
 
-/// Lighten (`dodge`) or darken (`burn`) the painted pixels toward white or
-/// black without moving their hue, keeping alpha untouched. `strength`
-/// (0..1) is the maximum lightness change at full brush coverage.
+/// Lighten (`dodge`) or darken (`burn`) the painted pixels while preserving
+/// their HSV hue and saturation, keeping alpha untouched. `strength` (0..1) is
+/// the maximum value change at full brush coverage.
 pub fn dodgeBurn(destination: *Surface, points: []const Point, mode: DodgeBurn, range: DodgeBurnRange, strength: f64, brush: Brush) !void {
     try brush.validate();
     if (!std.math.isFinite(strength) or strength < 0 or strength > 1) return error.InvalidStrength;
@@ -301,11 +301,13 @@ pub fn dodgeBurn(destination: *Surface, points: []const Point, mode: DodgeBurn, 
             .highlights => smoothstep(0.45, 0.82, lightness),
         };
         const amount = strength * @as(f64, @floatFromInt(weight)) / 255 * tonal_weight;
+        const value = @as(f64, @floatFromInt(@max(original.red, @max(original.green, original.blue))));
+        const target = if (mode == .dodge) value + (255 - value) * amount else value * (1 - amount);
         var shaded = original;
         inline for (.{ "red", "green", "blue" }) |field| {
-            const value = @as(f64, @floatFromInt(@field(original, field)));
-            const target: f64 = if (mode == .dodge) 255 else 0;
-            @field(shaded, field) = @intFromFloat(@round(std.math.clamp(value + (target - value) * amount, 0, 255)));
+            const channel = @as(f64, @floatFromInt(@field(original, field)));
+            const adjusted = if (value == 0) target else channel * target / value;
+            @field(shaded, field) = @intFromFloat(@round(std.math.clamp(adjusted, 0, 255)));
         }
         try destination.set(horizontal, vertical, shaded);
     };
@@ -555,6 +557,20 @@ test "dodge and burn respond to brush opacity and per-sample pressure" {
     try std.testing.expectEqual(base.alpha, low_opacity.get(2, 0).alpha);
 }
 
+test "dodge and burn scale RGB channels together and preserve alpha" {
+    var surface = try Surface.init(std.testing.allocator, 3, 1);
+    defer surface.deinit();
+    const base = Color.rgba(80, 40, 20, 192);
+    try surface.set(1, 0, base);
+    const point = [_]Point{.{ .horizontal = 1.5, .vertical = 0.5 }};
+    try dodgeBurn(&surface, &point, .dodge, .midtones, 1, .{ .diameter = 3, .hardness = 1 });
+    const lightened = surface.get(1, 0);
+    try std.testing.expect(lightened.red > base.red);
+    try std.testing.expect(@abs(@as(i16, lightened.red) - 2 * @as(i16, lightened.green)) <= 1);
+    try std.testing.expect(@abs(@as(i16, lightened.red) - 4 * @as(i16, lightened.blue)) <= 2);
+    try std.testing.expectEqual(base.alpha, lightened.alpha);
+}
+
 test "dodge tonal ranges follow HSL lightness, not luminance" {
     var shadows = try Surface.init(std.testing.allocator, 3, 1);
     defer shadows.deinit();
@@ -564,7 +580,7 @@ test "dodge tonal ranges follow HSL lightness, not luminance" {
     try shadows.set(1, 0, Color.rgba(0, 0, 255, 255));
     try midtones.set(1, 0, Color.rgba(0, 0, 255, 255));
     const point = [_]Point{.{ .horizontal = 1.5, .vertical = 0.5 }};
-    try dodgeBurn(&shadows, &point, .dodge, .shadows, 1, .{ .diameter = 3, .hardness = 1 });
-    try dodgeBurn(&midtones, &point, .dodge, .midtones, 1, .{ .diameter = 3, .hardness = 1 });
-    try std.testing.expect(midtones.get(1, 0).red > shadows.get(1, 0).red);
+    try dodgeBurn(&shadows, &point, .burn, .shadows, 1, .{ .diameter = 3, .hardness = 1 });
+    try dodgeBurn(&midtones, &point, .burn, .midtones, 1, .{ .diameter = 3, .hardness = 1 });
+    try std.testing.expect(midtones.get(1, 0).blue < shadows.get(1, 0).blue);
 }
