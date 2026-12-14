@@ -61,7 +61,19 @@ combine mode). They restore on load and never enter the document or its
 history; storage failures are ignored so painting keeps working with storage
 disabled.
 
-The browser's `paint-z-session` IndexedDB database stores a debounced snapshot
+Each open tab owns a stable slot in the Wasm session table. Tab order and
+filenames cannot identify an editor, since closing a neighbor shifts indices
+and names can repeat. `pz_select` moves the clipboard to the selected session
+and leaves both history trees intact. It accepts project bytes only for an
+unused slot. The UI opens files in a new slot and rolls back to the previous
+one on decode failure. `pz_close` requires a different active slot, so closing
+the current tab first selects its successor. Closing the last tab replaces its
+document with a blank one. Retaining up to 32 live histories costs more memory
+than reopening a serialized project on each switch.
+
+`pz_snapshot` encodes a slot without changing the active editor. The browser
+invalidates its cached snapshot on edits and loads inactive recovered tabs on
+first use. The `paint-z-session` IndexedDB database stores a debounced snapshot
 of every open document and the active tab under one `latest` session record.
 Each snapshot uses the regular PZDOC encoder, so document content, layers,
 selection, and text recover after reload, while undo history does not. Writes

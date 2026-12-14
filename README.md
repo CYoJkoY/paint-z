@@ -38,9 +38,10 @@ node web/serve.mjs 8080
 Zoom, the pixel grid, grid-warp subdivision, foreground/background colours,
 the selected tool and the shared tool options are kept in `localStorage` and
 restored on reload; named
-brush presets are stored separately. The browser also keeps debounced PZDOC
-snapshots of all open documents in IndexedDB and restores the session on the
-next launch (undo history is not included).
+brush presets are stored separately. Open up to 32 tabs. Each keeps its own
+undo branches, current history position and selection. Copy or cut in one
+tab and paste in another. Closing a document releases its history. IndexedDB
+snapshots restore open documents on reload, without history or clipboard.
 
 ## .NET effect hosts
 
