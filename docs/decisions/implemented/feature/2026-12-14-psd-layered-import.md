@@ -21,7 +21,8 @@ PSD 是 paint.rs 与 paintdotjs 列出的重要互操作格式。此前 paint-z 
   difference/darken/lighten/hard-light/soft-light/color-burn/color-dodge。
 - 对 PSB、非 RGB、非 8-bit、组、图层蒙版、剪切图层、混合范围和未支持的
   混合模式返回明确错误；导入文档全部成功构建后才返回。
-- PSD 目前只支持导入；导出后续单独实现并需要 Photoshop/兼容读取器验证。
+- 当时的范围只有导入；分层导出随后在同一模块补上（见
+  `2026-12-14-psd-layered-export.md`）。
 
 ## Evidence
 

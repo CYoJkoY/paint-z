@@ -175,11 +175,13 @@ fn readChannel(reader: *Reader, surface: anytype, info: LayerInfo, channel: Chan
     } else return error.UnsupportedPsdCompression;
     if (channel_reader.offset != data.len) return error.InvalidPsdChannel;
     if (channel.id != -1 and (channel.id < 0 or channel.id > 2)) return error.UnsupportedPsdChannel;
+    // Layer pixels are stored in the layer's own coordinates; the layer
+    // rectangle (left/top) is the document-space offset applied at composite
+    // time.  The channel data is already local to that rectangle, so only the
+    // document-sized surface bounds matter here.
     for (0..height) |row| for (0..width) |column| {
-        const x = @as(i64, info.left) + @as(i64, @intCast(column));
-        const y = @as(i64, info.top) + @as(i64, @intCast(row));
-        if (x < 0 or y < 0 or x >= document_width or y >= document_height) continue;
-        const old = surface.get(@intCast(x), @intCast(y));
+        if (column >= document_width or row >= document_height) continue;
+        const old = surface.get(@intCast(column), @intCast(row));
         const value = pixels[row * width + column];
         const color: Color = switch (channel.id) {
             -1 => .{ .red = old.red, .green = old.green, .blue = old.blue, .alpha = value },
@@ -188,7 +190,7 @@ fn readChannel(reader: *Reader, surface: anytype, info: LayerInfo, channel: Chan
             2 => .{ .red = old.red, .green = old.green, .blue = value, .alpha = old.alpha },
             else => unreachable,
         };
-        try surface.set(@intCast(x), @intCast(y), color);
+        try surface.set(@intCast(column), @intCast(row), color);
     };
 }
 
@@ -263,6 +265,11 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
         layer.visible = info.visible;
         layer.mode = info.mode;
         for (0..height) |row| for (0..width) |column| try layer.pixels.set(@intCast(column), @intCast(row), .{ .alpha = 255 });
+    }
+    // Channel data follows the file's layer records (topmost first), while the
+    // document stores layers bottom-up, so map each record back to its layer.
+    for (layer_infos, 0..) |info, file_index| {
+        const layer = &document.layers.items[count - 1 - file_index];
         for (info.channels) |channel| try readChannel(&reader, &layer.pixels, info, channel, width, height, depth);
     }
     document.active = 0;
@@ -273,6 +280,153 @@ fn appendInteger(bytes: *std.ArrayList(u8), allocator: Allocator, comptime T: ty
     var encoded: [@sizeOf(T)]u8 = undefined;
     std.mem.writeInt(T, &encoded, value, .big);
     try bytes.appendSlice(allocator, &encoded);
+}
+
+fn modeKey(mode: blend.Mode) ![]const u8 {
+    return switch (mode) {
+        .normal => "norm",
+        .multiply => "mul ",
+        .screen => "scrn",
+        .overlay => "over",
+        .difference => "diff",
+        .darken => "dark",
+        .lighten => "lite",
+        .hard_light => "hLit",
+        .soft_light => "sLit",
+        .color_burn => "idiv",
+        .color_dodge => "div ",
+        .additive => "lddg",
+        .linear_burn => "lbrn",
+        .subtract => "fsub",
+        .divide => "fdiv",
+        .exclusion => "smud",
+        else => error.UnsupportedPsdBlendMode,
+    };
+}
+
+fn utf8ToUtf16(allocator: Allocator, text: []const u8) ![]u16 {
+    var units: std.ArrayList(u16) = .empty;
+    errdefer units.deinit(allocator);
+    var iterator = (try std.unicode.Utf8View.init(text)).iterator();
+    while (iterator.nextCodepoint()) |codepoint| {
+        if (codepoint <= 0xffff) {
+            try units.append(allocator, @intCast(codepoint));
+        } else {
+            const adjusted = codepoint - 0x10000;
+            try units.append(allocator, @intCast(0xd800 + (adjusted >> 10)));
+            try units.append(allocator, @intCast(0xdc00 + (adjusted & 0x3ff)));
+        }
+    }
+    return units.toOwnedSlice(allocator);
+}
+
+fn appendLayerInfo(bytes: *std.ArrayList(u8), allocator: Allocator, layer: @import("document.zig").Layer, document_width: u32, document_height: u32) !void {
+    const right = @as(i64, layer.offset_x) + document_width;
+    const bottom = @as(i64, layer.offset_y) + document_height;
+    if (right < std.math.minInt(i32) or right > std.math.maxInt(i32) or bottom < std.math.minInt(i32) or bottom > std.math.maxInt(i32)) return error.InvalidPsdLayerBounds;
+    try appendInteger(bytes, allocator, i32, layer.offset_x);
+    try appendInteger(bytes, allocator, i32, layer.offset_y);
+    try appendInteger(bytes, allocator, i32, @intCast(right));
+    try appendInteger(bytes, allocator, i32, @intCast(bottom));
+    try appendInteger(bytes, allocator, u16, 4);
+    const channel_length: u32 = @intCast(2 + (std.math.mul(usize, document_width, document_height) catch return error.PsdTooLarge));
+    for ([_]i16{ 0, 1, 2, -1 }) |channel_id| {
+        try appendInteger(bytes, allocator, i16, channel_id);
+        try appendInteger(bytes, allocator, u32, channel_length);
+    }
+    try bytes.appendSlice(allocator, "8BIM");
+    try bytes.appendSlice(allocator, try modeKey(layer.mode));
+    try appendInteger(bytes, allocator, u8, layer.opacity);
+    try appendInteger(bytes, allocator, u8, 0);
+    try appendInteger(bytes, allocator, u8, if (layer.visible) 0 else 2);
+    try appendInteger(bytes, allocator, u8, 0);
+    const unicode_name = try utf8ToUtf16(allocator, layer.name);
+    defer allocator.free(unicode_name);
+    const legacy_name = layer.name[0..@min(layer.name.len, 255)];
+    const padded_name = (1 + legacy_name.len + 3) & ~@as(usize, 3);
+    const unicode_length = 12 + 4 + unicode_name.len * 2;
+    try appendInteger(bytes, allocator, u32, @intCast(4 + 4 + padded_name + unicode_length));
+    try appendInteger(bytes, allocator, u32, 0);
+    try appendInteger(bytes, allocator, u32, 0);
+    try bytes.append(allocator, @intCast(legacy_name.len));
+    try bytes.appendSlice(allocator, legacy_name);
+    for (0..padded_name - 1 - legacy_name.len) |_| try bytes.append(allocator, 0);
+    try bytes.appendSlice(allocator, "8BIMluni");
+    try appendInteger(bytes, allocator, u32, @intCast(4 + unicode_name.len * 2));
+    try appendInteger(bytes, allocator, u32, @intCast(unicode_name.len));
+    for (unicode_name) |unit| try appendInteger(bytes, allocator, u16, unit);
+}
+
+pub fn encode(allocator: Allocator, document: Document) ![]u8 {
+    if (document.width == 0 or document.height == 0 or document.layers.items.len == 0 or document.layers.items.len > 256) return error.InvalidPsdLayers;
+    for (document.layers.items) |layer| {
+        if (layer.group) return error.UnsupportedPsdGroup;
+        if (layer.parent != null) return error.UnsupportedPsdGroup;
+    }
+    var layer_info: std.ArrayList(u8) = .empty;
+    defer layer_info.deinit(allocator);
+    try appendInteger(&layer_info, allocator, i16, @intCast(document.layers.items.len));
+    var order = document.layers.items.len;
+    while (order > 0) {
+        order -= 1;
+        try appendLayerInfo(&layer_info, allocator, document.layers.items[order], document.width, document.height);
+    }
+    while (layer_info.items.len % 2 != 0) try layer_info.append(allocator, 0);
+    order = document.layers.items.len;
+    while (order > 0) {
+        order -= 1;
+        const layer = document.layers.items[order];
+        inline for ([_]u8{ 0, 1, 2 }) |channel| {
+            try appendInteger(&layer_info, allocator, u16, 0);
+            for (0..document.height) |row| for (0..document.width) |column| {
+                const pixel = layer.pixels.get(@intCast(column), @intCast(row));
+                try layer_info.append(allocator, switch (channel) {
+                    0 => pixel.red,
+                    1 => pixel.green,
+                    else => pixel.blue,
+                });
+            };
+        }
+        try appendInteger(&layer_info, allocator, u16, 0);
+        for (0..document.height) |row| for (0..document.width) |column| {
+            try layer_info.append(allocator, layer.pixels.get(@intCast(column), @intCast(row)).alpha);
+        };
+    }
+
+    var composite = try document.composite();
+    defer composite.deinit();
+
+    var psd: std.ArrayList(u8) = .empty;
+    errdefer psd.deinit(allocator);
+    try psd.appendSlice(allocator, "8BPS");
+    try appendInteger(&psd, allocator, u16, 1);
+    try psd.appendNTimes(allocator, 0, 6);
+    try appendInteger(&psd, allocator, u16, 4);
+    try appendInteger(&psd, allocator, u32, document.height);
+    try appendInteger(&psd, allocator, u32, document.width);
+    try appendInteger(&psd, allocator, u16, 8);
+    try appendInteger(&psd, allocator, u16, 3);
+    try appendInteger(&psd, allocator, u32, 0);
+    try appendInteger(&psd, allocator, u32, 0);
+    try appendInteger(&psd, allocator, u32, @intCast(4 + layer_info.items.len + 4));
+    try appendInteger(&psd, allocator, u32, @intCast(layer_info.items.len));
+    try psd.appendSlice(allocator, layer_info.items);
+    try appendInteger(&psd, allocator, u32, 0);
+    try appendInteger(&psd, allocator, u16, 0);
+    inline for ([_]u8{ 0, 1, 2 }) |channel| {
+        for (0..document.height) |row| for (0..document.width) |column| {
+            const pixel = composite.get(@intCast(column), @intCast(row));
+            try psd.append(allocator, switch (channel) {
+                0 => pixel.red,
+                1 => pixel.green,
+                else => pixel.blue,
+            });
+        };
+    }
+    for (0..document.height) |row| for (0..document.width) |column| {
+        try psd.append(allocator, composite.get(@intCast(column), @intCast(row)).alpha);
+    };
+    return psd.toOwnedSlice(allocator);
 }
 
 fn appendLayerRecord(bytes: *std.ArrayList(u8), allocator: Allocator, name: []const u8, unicode_name: ?[]const u16) !void {
@@ -417,4 +571,42 @@ test "PSD rejects truncated files and unsupported channel formats" {
     defer std.testing.allocator.free(unsupported);
     unsupported[25] = 1;
     try std.testing.expectError(error.UnsupportedPsdColorMode, decode(std.testing.allocator, unsupported));
+}
+
+test "PSD layered export round-trips offsets, names, opacity and blend modes" {
+    var document = try Document.init(std.testing.allocator, 4, 3);
+    defer document.deinit();
+    try document.activePixels().set(1, 1, .{ .red = 200, .green = 30, .blue = 90, .alpha = 128 });
+    try document.addLayer("墨层");
+    document.layers.items[1].offset_x = 2;
+    document.layers.items[1].offset_y = 1;
+    document.layers.items[1].opacity = 173;
+    document.layers.items[1].mode = .multiply;
+    document.layers.items[1].visible = false;
+    try document.activePixels().set(1, 1, .{ .red = 10, .green = 220, .blue = 40, .alpha = 255 });
+    const bytes = try encode(std.testing.allocator, document);
+    defer std.testing.allocator.free(bytes);
+    var decoded = try decode(std.testing.allocator, bytes);
+    defer decoded.deinit();
+    try std.testing.expectEqual(@as(u32, 4), decoded.width);
+    try std.testing.expectEqual(@as(u32, 3), decoded.height);
+    try std.testing.expectEqual(@as(usize, 2), decoded.layers.items.len);
+    try std.testing.expectEqualStrings("墨层", decoded.layers.items[1].name);
+    try std.testing.expectEqual(@as(i32, 2), decoded.layers.items[1].offset_x);
+    try std.testing.expectEqual(@as(i32, 1), decoded.layers.items[1].offset_y);
+    try std.testing.expectEqual(@as(u8, 173), decoded.layers.items[1].opacity);
+    try std.testing.expectEqual(blend.Mode.multiply, decoded.layers.items[1].mode);
+    try std.testing.expect(!decoded.layers.items[1].visible);
+    try std.testing.expect(decoded.layers.items[1].pixels.get(1, 1).eql(.{ .red = 10, .green = 220, .blue = 40, .alpha = 255 }));
+    try std.testing.expect(decoded.layers.items[0].pixels.get(1, 1).eql(.{ .red = 200, .green = 30, .blue = 90, .alpha = 128 }));
+}
+
+test "PSD export rejects groups and unmapped blend modes" {
+    var document = try Document.init(std.testing.allocator, 2, 2);
+    defer document.deinit();
+    document.layers.items[0].group = true;
+    try std.testing.expectError(error.UnsupportedPsdGroup, encode(std.testing.allocator, document));
+    document.layers.items[0].group = false;
+    document.layers.items[0].mode = .reflect;
+    try std.testing.expectError(error.UnsupportedPsdBlendMode, encode(std.testing.allocator, document));
 }

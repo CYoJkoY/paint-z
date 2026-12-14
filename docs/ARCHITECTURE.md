@@ -280,7 +280,11 @@ blend keys, prefers the `luni` Unicode layer name over the Pascal name, and
 decodes raw or PackBits channel payloads (including row-length
 tables). It rejects PSB, other color modes/depths, groups, masks, clipping,
 blending ranges and unsupported blend keys rather than silently changing the
-render. The PSD exporter is not implemented.
+render. Layer channel data is stored in layer-local coordinates and the layer
+rectangle becomes the document offset. The same file also writes PSD v1: raw
+R/G/B/A channels per layer, `luni` names, opacity, visibility, offsets and the
+blend modes that have a Photoshop key, plus a flattened composite; groups and
+blend modes without a key are rejected explicitly.
 
 The same file exports Paint.NET 4 documents. It writes the `PDN3` header with
 the versioned XML metadata, a minimal NRBF stream (`SerializedStreamHeader`,
