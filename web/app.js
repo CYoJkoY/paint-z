@@ -448,6 +448,7 @@ function selectTool(tool) {
   overlay.style.cursor = tool === 'hand' ? 'grab' : tool === 'text' ? 'text' : 'crosshair';
   status(tool === 'clone_stamp' ? 'Alt+点击设置图章采样源' : tool === 'dodge' ? '变亮 · 拖动画布绘制高光' : tool === 'burn' ? '变暗 · 拖动画布绘制暗部' : tool === 'perspective' ? '拖动角点进行四点透视变形 · 释放应用' : tool === 'grid_warp' ? `拖动 ${gridSubdivision}×${gridSubdivision} 网格控制点变形 · 释放应用` : tool === 'liquify' ? '液化 · 拖动画布推挤像素，可切换收缩/膨胀/旋转/平滑' : `${element('tool-name').textContent} · 拖动画布使用工具`);
   drawOverlay();
+  savePreferences();
 }
 
 function selectionHandles({ left, top, right, bottom }) {
@@ -845,6 +846,43 @@ function setZoom(value) {
   if (![...select.options].some((option) => +option.value === zoom)) select.add(new Option(`${Math.round(zoom * 100)}%`, zoom));
   select.value = zoom;
   layoutCanvas(); drawOverlay();
+  savePreferences();
+}
+
+const preferenceKey = 'paint-z.preferences';
+const preferenceFields = ['color', 'secondary', 'diameter', 'hardness', 'brush-opacity', 'tolerance', 'filled', 'contiguous', 'sample-merged', 'clone-aligned', 'strength', 'tone-range', 'liquify-mode', 'combine'];
+
+function readPreferences() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(preferenceKey));
+    return stored && typeof stored === 'object' ? stored : {};
+  } catch { return {}; }
+}
+
+function savePreferences() {
+  if (!wasm) return;
+  const fields = {};
+  for (const id of preferenceFields) {
+    const input = element(id);
+    fields[id] = input.type === 'checkbox' ? input.checked : input.value;
+  }
+  try {
+    localStorage.setItem(preferenceKey, JSON.stringify({ fields, tool: currentTool, zoom, grid: element('grid').checked }));
+  } catch { /* Storage can be disabled or full; painting must keep working. */ }
+}
+
+function applyPreferences() {
+  const stored = readPreferences();
+  for (const [id, value] of Object.entries(stored.fields ?? {})) {
+    const input = element(id);
+    if (!input) continue;
+    if (input.type === 'checkbox') input.checked = Boolean(value);
+    else if (value != null) input.value = String(value);
+  }
+  element('grid').checked = Boolean(stored.grid);
+  if (Number.isFinite(stored.zoom)) setZoom(stored.zoom);
+  const tool = tools.find(([value]) => value === stored.tool);
+  selectTool(tool ? tool[0] : 'stroke');
 }
 
 function addToolButton(parent, [tool, name, shortcut, icon], tonal = false) {
@@ -988,8 +1026,12 @@ element('effects-dialog').addEventListener('close', () => {
   clearTimeout(previewTimer); previewWorker?.terminate(); previewWorker = null; restoreImage();
   if (element('effects-dialog').returnValue === 'ok') command(effectCommand());
 });
-element('swap').onclick = () => { const previous = element('color').value; element('color').value = element('secondary').value; element('secondary').value = previous; };
+element('swap').onclick = () => { const previous = element('color').value; element('color').value = element('secondary').value; element('secondary').value = previous; savePreferences(); };
 element('zoom').onchange = () => setZoom(+element('zoom').value);
+for (const id of preferenceFields) {
+  element(id).addEventListener('input', savePreferences);
+  element(id).addEventListener('change', savePreferences);
+}
 const brushPresetKey = 'paint-z.brush-presets';
 function brushPresets() {
   try { return JSON.parse(localStorage.getItem(brushPresetKey)) ?? []; } catch { return []; }
@@ -1010,6 +1052,7 @@ element('brush-preset').onchange = () => {
   element('brush-opacity').value = preset.opacity;
   element('brush-preset-name').value = preset.name;
   status(`已载入笔刷预设「${preset.name}」`);
+  savePreferences();
 };
 element('brush-preset-save').onclick = () => {
   const name = element('brush-preset-name').value.trim();
@@ -1030,7 +1073,7 @@ element('brush-preset-delete').onclick = () => {
   status(`已删除笔刷预设「${name}」`);
 };
 renderBrushPresets();
-element('grid').onchange = drawOverlay;
+element('grid').onchange = () => { drawOverlay(); savePreferences(); };
 element('fit').onclick = () => setZoom(Math.min((viewport.clientWidth - 120) / state.width, (viewport.clientHeight - 120) / state.height, 1));
 viewport.addEventListener('wheel', (event) => { if (event.ctrlKey && state) { event.preventDefault(); setZoom(zoom * (event.deltaY < 0 ? 1.25 : 0.8)); } }, { passive: false });
 viewport.addEventListener('dragover', (event) => event.preventDefault());
@@ -1049,7 +1092,7 @@ window.addEventListener('keydown', (event) => {
   }
   if (key === 'delete' || key === 'backspace') { event.preventDefault(); command({ op: 'clear' }); }
   else if (key === 'x') element('swap').click();
-  else if (key === '[' || key === ']') element('diameter').value = Math.min(1024, Math.max(1, +element('diameter').value + (key === '[' ? -1 : 1)));
+  else if (key === '[' || key === ']') { element('diameter').value = Math.min(1024, Math.max(1, +element('diameter').value + (key === '[' ? -1 : 1))); savePreferences(); }
   else { const tool = tools.find((entry) => entry[2].toLowerCase() === key); if (tool) selectTool(tool[0]); }
 });
 window.addEventListener('keyup', (event) => { if (event.code === 'Space') spaceDown = false; });
@@ -1060,6 +1103,6 @@ try {
   const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
   wasm = instance.exports;
   documents[0].project = captureDocument();
-  refresh(); renderTabs(); selectTool('stroke');
+  refresh(); renderTabs(); applyPreferences();
   window.paintZ = { command, getState: () => structuredClone(state), getTool: () => currentTool };
 } catch (error) { status(`${error.message} · 请通过 HTTP 打开，而不是双击 HTML`, true); }

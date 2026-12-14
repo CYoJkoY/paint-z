@@ -323,6 +323,17 @@ try {
   await page.locator('#brush-preset').selectOption('细节笔');
   await page.locator('#brush-preset-delete').click();
   assert.equal(await count(), 0);
+  await page.locator('[data-tool="burn"]').click();
+  await page.locator('#tone-range').selectOption('highlights');
+  await page.locator('#color').fill('#123456');
+  await page.locator('#zoom').selectOption('4');
+  await page.reload();
+  await page.waitForFunction(() => !!window.paintZ);
+  assert.equal(await page.locator('#zoom').inputValue(), '4', 'zoom survives a reload');
+  assert.ok(await page.locator('#grid').isChecked(), 'pixel grid survives a reload');
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'burn', 'selected tool survives a reload');
+  assert.equal(await page.locator('#tone-range').inputValue(), 'highlights');
+  assert.equal(await page.locator('#color').inputValue(), '#123456');
   if (process.env.PAINTZ_SCREENSHOT) await page.screenshot({ path: process.env.PAINTZ_SCREENSHOT });
   assert.deepEqual(errors, []);
   console.log('PASS: browser OpenRaster export/import/rendering/error rollback, brush, selection, clipboard, layers, Chinese text, project, histogram, levels preview/cancel, effects, crop and zoom');

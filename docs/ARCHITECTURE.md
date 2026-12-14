@@ -53,6 +53,13 @@ Named brush presets (diameter, hardness, opacity) live in browser
 `localStorage` under `paint-z.brush-presets`; they configure the tool options
 only and never enter the document or its history.
 
+Session preferences live under `paint-z.preferences`: zoom, pixel grid, the
+foreground/background colours, the selected tool, and the shared tool options
+(diameter, hardness, opacity, tolerance, fill mode, sample mode, dodge/burn
+strength and tonal range, liquify mode, selection combine mode). They restore
+on load and never enter the document or its history; storage failures are
+ignored so painting keeps working with storage disabled.
+
 ## Selection
 
 `Selection` (`src/selection.zig`) wraps an 8-bit coverage mask. Rectangles,
