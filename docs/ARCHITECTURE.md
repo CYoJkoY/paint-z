@@ -178,8 +178,9 @@ result before committing it.
 - `retouch` implements both the healing brush (`healing = true`, sampling an
   offset source and matching local colour) and the smudge tool (dragging
   colour along the stroke); both act only inside the painted coverage mask.
-- `dodgeBurn` powers two dedicated left-toolbox brushes, Dodge (lighten) and
-  Burn (darken). Brush size, hardness, opacity and per-sample pen pressure
+- `dodgeBurn` powers the dedicated left-toolbox Brightness brush. Left mouse
+  input lightens and right mouse input darkens; a mode selector supports touch
+  input. Brush size, hardness, opacity and per-sample pen pressure
   control coverage; adjustable strength defaults to all tones and can use a
   smooth HSL-lightness mask for shadows, midtones, or highlights. A
   lightness-based chroma rescale preserves HSL hue and saturation, including

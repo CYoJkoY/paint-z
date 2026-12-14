@@ -34,7 +34,7 @@ const tools = [
   ['stroke', '画笔', 'B', '●'], ['pencil', '铅笔', 'P', '✎'], ['erase', '橡皮', 'E', '▰'], ['picker', '取色', 'K', '◉'],
   ['flood', '油漆桶', 'F', '▾'], ['gradient', '渐变', 'G', '◧'], ['line', '直线', '', '╱'], ['rectangle', '矩形', '', '□'],
   ['ellipse', '椭圆', '', '○'], ['select_rectangle', '矩形选区', 'S', '▧'], ['select_ellipse', '椭圆选区', '', '◌'], ['select_lasso', '套索', 'L', '⌁'],
-  ['select_wand', '魔棒', 'W', '✧'], ['text', '文字', 'T', 'T'], ['clone_stamp', '仿制图章', 'C', '♟'], ['heal', '修复画笔', '', '✚'], ['smudge', '涂抹', '', '≈'], ['dodge', '变亮', 'O', '☼'], ['burn', '变暗', 'U', '☾'], ['liquify', '液化', 'Q', '◈'], ['move_pixels', '移动像素', 'M', '↔'], ['move_selection', '移动选区', 'V', '⬚'], ['perspective', '透视变形', '', '◇'], ['grid_warp', '网格变形', '', '▦'], ['hand', '抓手', 'H', '✋'],
+  ['select_wand', '魔棒', 'W', '✧'], ['text', '文字', 'T', 'T'], ['clone_stamp', '仿制图章', 'C', '♟'], ['heal', '修复画笔', '', '✚'], ['smudge', '涂抹', '', '≈'], ['brightness', '明暗笔刷', 'O', '☼'], ['liquify', '液化', 'Q', '◈'], ['move_pixels', '移动像素', 'M', '↔'], ['move_selection', '移动选区', 'V', '⬚'], ['perspective', '透视变形', '', '◇'], ['grid_warp', '网格变形', '', '▦'], ['hand', '抓手', 'H', '✋'],
 ];
 const blendNames = {
   normal: '正常', multiply: '正片叠底', additive: '相加', color_burn: '颜色加深', color_dodge: '颜色减淡', reflect: '反射', glow: '发光', overlay: '叠加',
@@ -354,7 +354,7 @@ function drawOverlay() {
     overlayContext.lineTo(cloneSource.horizontal, cloneSource.vertical + 6 / zoom);
     overlayContext.stroke();
   }
-  if (hoverPosition && !gesture && ['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify'].includes(currentTool)) {
+  if (hoverPosition && !gesture && ['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'brightness', 'liquify'].includes(currentTool)) {
     const radius = Math.max(0.5, +element('diameter').value / 2);
     overlayContext.beginPath();
     overlayContext.arc(hoverPosition.horizontal, hoverPosition.vertical, radius, 0, Math.PI * 2);
@@ -440,13 +440,14 @@ function selectTool(tool) {
   }
   element('sample-merged-label').hidden = tool !== 'clone_stamp';
   element('clone-aligned-label').hidden = tool !== 'clone_stamp';
-  element('strength-label').hidden = !['dodge', 'burn', 'liquify'].includes(tool);
-  element('tone-range-label').hidden = !['dodge', 'burn'].includes(tool);
+  element('strength-label').hidden = !['brightness', 'liquify'].includes(tool);
+  element('tonal-mode-label').hidden = tool !== 'brightness';
+  element('tone-range-label').hidden = tool !== 'brightness';
   element('liquify-mode-label').hidden = tool !== 'liquify';
   element('grid-controls').hidden = tool !== 'grid_warp';
   element('tool-name').textContent = tools.find(([value]) => value === tool)[1];
   overlay.style.cursor = tool === 'hand' ? 'grab' : tool === 'text' ? 'text' : 'crosshair';
-  status(tool === 'clone_stamp' ? 'Alt+点击设置图章采样源' : tool === 'dodge' ? '变亮 · 左键提亮，右键临时压暗 · 可限定目标色调' : tool === 'burn' ? '变暗 · 左键压暗，右键临时提亮 · 可限定目标色调' : tool === 'perspective' ? '拖动角点进行四点透视变形 · 释放应用' : tool === 'grid_warp' ? `拖动 ${gridSubdivision}×${gridSubdivision} 网格控制点变形 · 释放应用` : tool === 'liquify' ? '液化 · 拖动画布推挤像素，可切换收缩/膨胀/旋转/平滑' : `${element('tool-name').textContent} · 拖动画布使用工具`);
+  status(tool === 'clone_stamp' ? 'Alt+点击设置图章采样源' : tool === 'brightness' ? '明暗笔刷 · 左键提亮，右键压暗；触屏可选明暗模式' : tool === 'perspective' ? '拖动角点进行四点透视变形 · 释放应用' : tool === 'grid_warp' ? `拖动 ${gridSubdivision}×${gridSubdivision} 网格控制点变形 · 释放应用` : tool === 'liquify' ? '液化 · 拖动画布推挤像素，可切换收缩/膨胀/旋转/平滑' : `${element('tool-name').textContent} · 拖动画布使用工具`);
   drawOverlay();
 }
 
@@ -496,7 +497,7 @@ function brushSettings() {
 function gestureCommand() {
   const start = gesture.points[0];
   const end = gesture.points.at(-1);
-  const operation = { ...gesture.settings, op: gesture.tool, points: gesture.points, combine: gesture.combine, pressure: 1 };
+  const operation = { ...gesture.settings, op: gesture.tool === 'brightness' ? gesture.tonalMode : gesture.tool, points: gesture.points, combine: gesture.combine, pressure: 1 };
   if (gesture.tool === 'gradient') Object.assign(operation, { horizontal: Math.round(start.horizontal), vertical: Math.round(start.vertical), right: Math.round(end.horizontal), bottom: Math.round(end.vertical) });
   else if (gesture.tool === 'move_pixels' || gesture.tool === 'move_selection') {
     Object.assign(operation, { horizontal: Math.round(end.horizontal - start.horizontal), vertical: Math.round(end.vertical - start.vertical) });
@@ -526,7 +527,8 @@ function queuePreview() {
 }
 
 overlay.addEventListener('pointerdown', (event) => {
-  const reverseTone = event.button === 2 && ['dodge', 'burn'].includes(currentTool) && !spaceDown;
+  const tonalButton = currentTool === 'brightness' && !spaceDown;
+  const reverseTone = tonalButton && event.button === 2;
   if (!wasm || (event.button !== 0 && !reverseTone) || gesture) return;
   if (reverseTone) event.preventDefault();
   const start = point(event);
@@ -578,12 +580,13 @@ overlay.addEventListener('pointerdown', (event) => {
   }
   overlay.setPointerCapture(event.pointerId);
   start.pressure = event.pointerType === 'pen' ? event.pressure : 1;
-  gesture = { pointer: event.pointerId, tool: reverseTone ? (currentTool === 'dodge' ? 'burn' : 'dodge') : currentTool, points: [start], settings: brushSettings(), bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, gridColumns: gridSubdivision, gridRows: gridSubdivision, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey ? 'subtract' : event.shiftKey ? 'add' : element('combine').value };
+  const selectedTone = element('tonal-mode').value;
+  gesture = { pointer: event.pointerId, tool: currentTool, tonalMode: tonalButton ? (reverseTone ? (selectedTone === 'dodge' ? 'burn' : 'dodge') : selectedTone) : null, points: [start], settings: brushSettings(), bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, gridColumns: gridSubdivision, gridRows: gridSubdivision, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey ? 'subtract' : event.shiftKey ? 'add' : element('combine').value };
   queuePreview();
 });
 
 overlay.addEventListener('contextmenu', (event) => {
-  if (['dodge', 'burn'].includes(currentTool)) event.preventDefault();
+  if (currentTool === 'brightness') event.preventDefault();
 });
 
 overlay.addEventListener('pointermove', (event) => {
@@ -603,7 +606,7 @@ overlay.addEventListener('pointermove', (event) => {
     next.pressure = sample.pointerType === 'pen' ? sample.pressure : 1;
     const previous = gesture.points.at(-1);
     if (Math.hypot(next.horizontal - previous.horizontal, next.vertical - previous.vertical) < 0.5) continue;
-    if (['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify', 'select_lasso'].includes(gesture.tool)) gesture.points.push(next);
+    if (['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'brightness', 'liquify', 'select_lasso'].includes(gesture.tool)) gesture.points.push(next);
     else gesture.points = [gesture.points[0], next];
   }
   queuePreview();
@@ -856,7 +859,7 @@ function setZoom(value) {
 function addToolButton(parent, [tool, name, shortcut, icon], tonal = false) {
   const button = document.createElement('button');
   button.dataset.tool = tool;
-  button.title = `${name}${shortcut ? ` (${shortcut})` : ''}${tool === 'dodge' ? ' · 左键提亮 / 右键压暗' : tool === 'burn' ? ' · 左键压暗 / 右键提亮' : ''}`;
+  button.title = `${name}${shortcut ? ` (${shortcut})` : ''}${tool === 'brightness' ? ' · 左键提亮 / 右键压暗' : ''}`;
   button.setAttribute('aria-label', name);
   if (tonal) {
     const symbol = document.createElement('span');
@@ -879,9 +882,9 @@ tonalTools.setAttribute('aria-label', '明暗工具');
 const tonalHeading = document.createElement('h2');
 tonalHeading.textContent = '明暗';
 tonalTools.append(tonalHeading);
-for (const entry of tools.filter(([tool]) => tool === 'dodge' || tool === 'burn')) addToolButton(tonalTools, entry, true);
+for (const entry of tools.filter(([tool]) => tool === 'brightness')) addToolButton(tonalTools, entry, true);
 for (const entry of tools) {
-  if (entry[0] === 'dodge' || entry[0] === 'burn') continue;
+  if (entry[0] === 'brightness') continue;
   if (entry[0] === 'move_pixels') toolsElement.append(tonalTools);
   addToolButton(toolsElement, entry);
   if (entry[0] === 'grid_warp') {
@@ -1056,7 +1059,8 @@ window.addEventListener('keydown', (event) => {
   if (key === 'delete' || key === 'backspace') { event.preventDefault(); command({ op: 'clear' }); }
   else if (key === 'x') element('swap').click();
   else if (key === '[' || key === ']') element('diameter').value = Math.min(1024, Math.max(1, +element('diameter').value + (key === '[' ? -1 : 1)));
-  else { const tool = tools.find((entry) => entry[2].toLowerCase() === key); if (tool) selectTool(tool[0]); }
+  else if (key === 'u') { element('tonal-mode').value = 'burn'; selectTool('brightness'); }
+  else { const tool = tools.find((entry) => entry[2].toLowerCase() === key); if (tool) { if (key === 'o') element('tonal-mode').value = 'dodge'; selectTool(tool[0]); } }
 });
 window.addEventListener('keyup', (event) => { if (event.code === 'Space') spaceDown = false; });
 
