@@ -855,9 +855,6 @@ tonalTools.setAttribute('aria-label', '明暗工具');
 const tonalHeading = document.createElement('h2');
 tonalHeading.textContent = '明暗';
 tonalTools.append(tonalHeading);
-const tonalDescription = document.createElement('p');
-tonalDescription.textContent = '涂抹高光与阴影';
-tonalTools.append(tonalDescription);
 for (const entry of tools.filter(([tool]) => tool === 'dodge' || tool === 'burn')) addToolButton(tonalTools, entry, true);
 for (const entry of tools) {
   if (entry[0] === 'dodge' || entry[0] === 'burn') continue;
