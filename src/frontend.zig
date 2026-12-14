@@ -153,6 +153,67 @@ pub const Session = struct {
         try self.editor.replaceDocument(replacement);
     }
 
+    pub fn importLayers(self: *Session, bytes: []const u8) !void {
+        if (bytes.len > core.project.max_file_size) return error.FileTooLarge;
+        var source = try core.formats.decode(self.editor.document.allocator, bytes);
+        defer source.deinit();
+        const target = &self.editor.document;
+        if (source.layers.items.len > 256 - target.layers.items.len) return error.TooManyLayers;
+
+        var edit = try self.editor.begin("Import layers");
+        defer edit.deinit();
+        const document = &edit.document;
+        const allocator = document.allocator;
+        const imported_ids = try allocator.alloc(u32, source.layers.items.len);
+        defer allocator.free(imported_ids);
+
+        for (source.layers.items, 0..) |source_layer, index| {
+            try document.addLayer(source_layer.name);
+            const destination_index = document.active;
+            imported_ids[index] = document.layers.items[destination_index].id;
+            var destination = &document.layers.items[destination_index];
+            destination.pixels.clearTiles();
+            for (source_layer.pixels.tiles, 0..) |tile, tile_index| {
+                if (tile == null) continue;
+                const tile_column = tile_index % source_layer.pixels.columns;
+                const tile_row = tile_index / source_layer.pixels.columns;
+                const left = tile_column * core.surface.tile_side;
+                const top = tile_row * core.surface.tile_side;
+                const tile_width = @min(core.surface.tile_side, @as(usize, source_layer.pixels.width) - left);
+                const tile_height = @min(core.surface.tile_side, @as(usize, source_layer.pixels.height) - top);
+                for (0..tile_height) |row| for (0..tile_width) |column| {
+                    const horizontal = left + column;
+                    const vertical = top + row;
+                    if (horizontal >= document.width or vertical >= document.height) continue;
+                    try destination.pixels.set(@intCast(horizontal), @intCast(vertical), source_layer.pixels.get(@intCast(horizontal), @intCast(vertical)));
+                };
+            }
+            destination.visible = source_layer.visible;
+            destination.opacity = source_layer.opacity;
+            destination.mode = source_layer.mode;
+            destination.locked = source_layer.locked;
+            destination.group = source_layer.group;
+            destination.offset_x = source_layer.offset_x;
+            destination.offset_y = source_layer.offset_y;
+            if (source_layer.text) |text| destination.text = try text.clone(allocator);
+        }
+
+        for (source.layers.items, 0..) |source_layer, index| {
+            if (source_layer.parent) |parent_id| {
+                var parent_index: ?usize = null;
+                for (source.layers.items, 0..) |candidate, candidate_index| {
+                    if (candidate.id == parent_id) {
+                        parent_index = candidate_index;
+                        break;
+                    }
+                }
+                try document.setParent(target.layers.items.len + index, imported_ids[parent_index orelse return error.InvalidParent]);
+            }
+        }
+        document.active = target.layers.items.len + source.active;
+        try edit.commit();
+    }
+
     pub fn apply(self: *Session, incoming: Command, rgba: []const u8) !void {
         var command = incoming;
         const allocator = self.editor.document.allocator;
@@ -614,6 +675,75 @@ test "editable text, selection and lock survive project round trip" {
     try std.testing.expectEqual(0, session.editor.undoCount());
     try std.testing.expectError(error.InvalidProject, session.open("PZDOCinvalid"));
     try std.testing.expect(session.editor.document.layers.items[0].locked);
+}
+
+test "layer import preserves hierarchy and appearance in one atomic clipped edit" {
+    var source = try core.Document.init(std.testing.allocator, 4, 3);
+    defer source.deinit();
+    source.layers.items[0].group = true;
+    source.layers.items[0].offset_x = 1;
+    source.layers.items[0].opacity = 220;
+    try source.addLayer("Imported ink");
+    const group_id = source.layers.items[0].id;
+    try source.setParent(source.active, group_id);
+    source.layers.items[source.active].offset_x = -1;
+    source.layers.items[source.active].mode = .multiply;
+    source.layers.items[source.active].visible = false;
+    try source.activePixels().set(1, 1, .{ .red = 210, .green = 80, .alpha = 255 });
+    const bytes = try core.project.encode(std.testing.allocator, source);
+    defer std.testing.allocator.free(bytes);
+
+    var session = try Session.init(std.testing.allocator, 2, 2);
+    defer session.deinit();
+    try session.editor.document.activePixels().set(0, 0, .{ .blue = 90, .alpha = 255 });
+    var selection = try core.Selection.init(std.testing.allocator, 2, 2);
+    defer selection.deinit();
+    try selection.mask.set(1, 1, .white);
+    try session.editor.document.setSelection(selection);
+    session.editor.document.profile = .display_p3;
+    const history_before = session.editor.nodes.items.len;
+
+    try session.importLayers(bytes);
+    const document = &session.editor.document;
+    try std.testing.expectEqual(@as(usize, 3), document.layers.items.len);
+    try std.testing.expect(document.layers.items[1].group);
+    try std.testing.expectEqual(@as(u8, 220), document.layers.items[1].opacity);
+    try std.testing.expectEqualStrings("Imported ink", document.layers.items[2].name);
+    try std.testing.expectEqual(document.layers.items[1].id, document.layers.items[2].parent.?);
+    try std.testing.expectEqual(@as(i32, -1), document.layers.items[2].offset_x);
+    try std.testing.expectEqual(core.blend.Mode.multiply, document.layers.items[2].mode);
+    try std.testing.expect(!document.layers.items[2].visible);
+    try std.testing.expectEqual(@as(u8, 210), document.layers.items[2].pixels.get(1, 1).red);
+    try std.testing.expectEqual(@as(u8, 90), document.layers.items[0].pixels.get(0, 0).blue);
+    try std.testing.expectEqual(@as(u8, 255), document.selection.?.coverage(1, 1));
+    try std.testing.expectEqual(core.profile.Profile.display_p3, document.profile);
+    try std.testing.expectEqual(history_before + 1, session.editor.nodes.items.len);
+    const current_layers = document.layers.items.len;
+    const current_history = session.editor.nodes.items.len;
+    try std.testing.expectError(error.ProjectChecksumMismatch, session.importLayers(bytes[0 .. bytes.len - 1]));
+    try std.testing.expectEqual(current_layers, session.editor.document.layers.items.len);
+    try std.testing.expectEqual(current_history, session.editor.nodes.items.len);
+}
+
+test "layer import shares the document decoders for project exchange formats" {
+    var source = try core.Document.init(std.testing.allocator, 3, 2);
+    defer source.deinit();
+    try source.activePixels().set(0, 0, .{ .red = 180, .alpha = 255 });
+    try source.addLayer("Top layer");
+    try source.activePixels().set(1, 1, .{ .green = 170, .alpha = 255 });
+
+    for ([_][]const u8{ "source.pzdoc", "source.pdn", "source.psd", "source.ora" }) |path| {
+        const bytes = try core.formats.encode(std.testing.allocator, source, path);
+        defer std.testing.allocator.free(bytes);
+        var session = try Session.init(std.testing.allocator, 2, 2);
+        defer session.deinit();
+        try session.importLayers(bytes);
+        try std.testing.expectEqual(@as(usize, 3), session.editor.document.layers.items.len);
+        try std.testing.expectEqualStrings("Top layer", session.editor.document.layers.items[2].name);
+        try std.testing.expectEqual(@as(u8, 170), session.editor.document.layers.items[2].pixels.get(1, 1).green);
+        try std.testing.expectEqual(@as(u8, 0), session.editor.document.layers.items[2].pixels.get(2, 1).alpha);
+        try std.testing.expectEqual(@as(usize, 1), session.editor.undoCount());
+    }
 }
 
 test "move overlapping pixels uses snapshot and selection follows crop" {

@@ -22,6 +22,7 @@ const usage =
     \\Script commands (one per line, a line starting with '#' is a comment):
     \\  new <width> <height>
     \\  open <input>
+    \\  import-layers <input-project> <layers-file> <output-project>
     \\  save <file.pzdoc|ora|pdn|psd>
     \\  add-layer <name>
     \\  duplicate-layer <index>
@@ -242,6 +243,17 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
         var document = try openProject(init, arguments[1]);
         errdefer document.deinit();
         try editor.replaceDocument(document);
+        return;
+    }
+    if (std.mem.eql(u8, command, "layers")) {
+        try requireArguments(1, count);
+        const bytes = try readFile(init, arguments[1], paintz.project.max_file_size);
+        defer init.gpa.free(bytes);
+        var session: frontend.Session = .{ .editor = editor.* };
+        defer editor.* = session.editor;
+        try session.importLayers(bytes);
+        if (session.clipboard) |*clipboard| clipboard.deinit();
+        session.clipboard = null;
         return;
     }
     if (std.mem.eql(u8, command, "save")) {
@@ -611,6 +623,17 @@ pub fn main(init: std.process.Init) !void {
             defer document.deinit();
             exportDocument(init, arguments[3], document) catch |err| break :result err;
             break :result {};
+        } else if (std.mem.eql(u8, command, "import-layers")) {
+            if (arguments.len != 5) break :result error.InvalidArguments;
+            var editor = editorFromProject(init, arguments[2]) catch |err| break :result err;
+            defer editor.deinit();
+            const bytes = readFile(init, arguments[3], paintz.project.max_file_size) catch |err| break :result err;
+            defer init.gpa.free(bytes);
+            var session: frontend.Session = .{ .editor = editor };
+            session.importLayers(bytes) catch |err| break :result err;
+            editor = session.editor;
+            exportDocument(init, arguments[4], editor.document) catch |err| break :result err;
+            break :result {};
         } else if (std.mem.eql(u8, command, "pdn-effect")) {
             if (arguments.len < 9) break :result error.InvalidArguments;
             var editor = editorFromProject(init, arguments[2]) catch |err| break :result err;
@@ -667,7 +690,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 test "usage text lists every implemented subcommand" {
-    inline for (.{ "info", "export", "script", "demo", "pdn-effect", "pdn-list", "pdn-describe" }) |command| {
+    inline for (.{ "info", "export", "script", "demo", "import-layers", "pdn-effect", "pdn-list", "pdn-describe" }) |command| {
         try std.testing.expect(std.mem.indexOf(u8, usage, command) != null);
     }
 }

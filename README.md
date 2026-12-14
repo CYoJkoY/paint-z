@@ -97,6 +97,7 @@ paint-z export <input> <output>
 paint-z script <commands.txt> [output.png]
 paint-z demo [output.png]
 paint-z convert <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg|gif> <output.pzdoc|ora|pdn|png|ppm|bmp|tga|jpg|jpeg|gif>
+paint-z import-layers <input-project> <layers-file> <output-project>
 paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value ...]
 paint-z pdn-list <dotnet> <host.dll> <paint.net-dir> <plugin.dll>
 paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
@@ -108,6 +109,14 @@ the document for single-image outputs (PNG RGBA, PPM opaque over white, BMP,
 TGA or JPEG) and keeps the layer stack for `.pzdoc`, OpenRaster `.ora` and
 Paint.NET `.pdn` outputs.
 `convert` decodes any supported input into a layered document first.
+`import-layers` appends layers from a `.pzdoc`, `.pdn`, `.psd`, `.ora` or
+supported raster file to an existing project and saves the result. The browser's
+Import button and Shift-drop use the same transactional core for layered formats;
+they retain layer order, groups, names, visibility, opacity, blend mode and
+offsets, copy pixel data within the target-sized layer surfaces, and keep the
+target selection/profile. Composition clips the result to the target canvas.
+One import is one undo step, and a decode or capacity failure leaves the document
+unchanged. Raster-only formats import as a single layer.
 `pdn-effect` applies a Paint.NET classic `Effect` to the active layer and saves
 the result. It commits the change as one editor history transaction, clips the
 result through the active selection (including feathered coverage), and accepts
@@ -152,6 +161,7 @@ committed to the undo history. See `examples/poster.txt`.
 | --- | --- |
 | `new <w> <h>` | Replace the document with a blank one |
 | `open <file.pzdoc\|ora\|pdn\|png\|ppm\|bmp\|tga>` / `save <file.pzdoc\|ora\|pdn>` | Load any supported file / store a project, OpenRaster or Paint.NET document |
+| `layers <file>` | Append a supported image or layered document as one undoable layer import |
 | `add-layer <name>`, `duplicate-layer <i>`, `remove-layer <i>`, `move-layer <from> <to>`, `select-layer <i>` | Layer stack editing |
 | `rename-layer <i> <name>`, `layer-opacity <i> <0-255>`, `layer-blend <i> <mode>`, `layer-visible <i> <true\|false>` | Layer properties |
 | `fill <color>` | Fill the active layer |
@@ -342,7 +352,8 @@ python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
   (single-frame export with a 256-colour palette; animated GIFs import one layer per frame, named with its delay).
 - The CLI and browser editor read and write still lossless WebP (`.webp`),
   including transparency. The browser uses its image decoder for lossy and
-  animated WebP, AVIF, SVG and import-as-layer. Animated WebP opens as a still.
+  animated WebP, AVIF and SVG. Layered import (PZDOC, PDN, PSD and ORA) and
+  raster-only import-as-layer are supported. Animated WebP opens as a still.
 - The Paint.NET effect bridge is available through the Windows CLI.
 
 ## License

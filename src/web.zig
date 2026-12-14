@@ -87,6 +87,12 @@ export fn pz_open(pointer: usize, length: usize) u32 {
     return 1;
 }
 
+export fn pz_import_layers(pointer: usize, length: usize) u32 {
+    const active = current() catch |err| return failure(err);
+    active.importLayers(input(pointer, length)) catch |err| return failure(err);
+    return 1;
+}
+
 export fn pz_open_preview_snapshot(pointer: usize, length: usize) u32 {
     const active = current() catch |err| return failure(err);
     active.open(input(pointer, length)) catch |err| return failure(err);
