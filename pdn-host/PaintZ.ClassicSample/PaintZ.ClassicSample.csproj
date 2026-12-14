@@ -2,10 +2,16 @@
   <PropertyGroup>
     <TargetFramework>net11.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../PaintZ.SampleChannels/PaintZ.SampleChannels.csproj" />
-    <Reference Include="$(PAINTNET_DIR)/PaintDotNet.Base.dll;$(PAINTNET_DIR)/PaintDotNet.Core.dll;$(PAINTNET_DIR)/PaintDotNet.Effects.Core.dll;$(PAINTNET_DIR)/PaintDotNet.Primitives.dll;$(PAINTNET_DIR)/PaintDotNet.Framework.dll" Private="false" />
+    <Reference Include="$(PAINTNET_DIR)/PaintDotNet.Base.dll" Private="false" />
+    <Reference Include="$(PAINTNET_DIR)/PaintDotNet.ComponentModel.dll" Private="false" />
+    <Reference Include="$(PAINTNET_DIR)/PaintDotNet.Core.dll" Private="false" />
+    <Reference Include="$(PAINTNET_DIR)/PaintDotNet.Effects.Core.dll" Private="false" />
+    <Reference Include="$(PAINTNET_DIR)/PaintDotNet.Primitives.dll" Private="false" />
+    <Reference Include="$(PAINTNET_DIR)/PaintDotNet.Framework.dll" Private="false" />
   </ItemGroup>
 </Project>
