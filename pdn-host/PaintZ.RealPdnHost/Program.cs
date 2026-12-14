@@ -18,9 +18,6 @@ try
     if (!File.Exists(Path.Combine(paintNetDirectory, "PaintDotNet.Core.dll"))) throw new FileNotFoundException("Paint.NET API assemblies were not found.");
     if (!File.Exists(pluginPath)) throw new FileNotFoundException("Plugin assembly was not found.", pluginPath);
 
-    // Paint.NET API assemblies may depend on each other (for example
-    // PaintDotNet.ComponentModel), so the default context resolves only those names
-    // from the Paint.NET directory. Plugin helper assemblies stay in the plugin context.
     AssemblyLoadContext.Default.Resolving += (_, name) =>
     {
         if (name.Name is null || !PluginLoadContext.IsPaintNetAssemblyName(name.Name)) return null;
@@ -33,7 +30,6 @@ try
     var effectsCoreAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Effects.Core");
     var primitiveAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Primitives");
     var pluginLoadContext = new PluginLoadContext(pluginPath, paintNetDirectory);
-    // The context is collectible, not disposable: unload it once the effect has rendered.
     try
     {
         var pluginAssembly = pluginLoadContext.LoadFromAssemblyPath(pluginPath);

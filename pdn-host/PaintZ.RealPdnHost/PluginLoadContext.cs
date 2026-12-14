@@ -1,19 +1,20 @@
 using System.Reflection;
 using System.Runtime.Loader;
 
-/// <summary>
-/// Loads one Paint.NET plugin and its managed dependencies without polluting the
-/// default context. PaintDotNet API assemblies always resolve to the copies the
-/// host already loaded from the Paint.NET directory so CLR types keep one identity.
-/// </summary>
 sealed class PluginLoadContext(string pluginPath, string paintNetDirectory) : AssemblyLoadContext(isCollectible: true)
 {
+    private static readonly HashSet<string> PlatformAssemblies =
+        ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? string.Empty)
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Select(path => Path.GetFileNameWithoutExtension(path))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
     private readonly AssemblyDependencyResolver resolver = new(pluginPath);
     private readonly string pluginDirectory = Path.GetDirectoryName(pluginPath)!;
 
     protected override Assembly? Load(AssemblyName assemblyName)
     {
-        if (assemblyName.Name is null) return null;
+        if (assemblyName.Name is null || PlatformAssemblies.Contains(assemblyName.Name)) return null;
         if (IsPaintNetAssemblyName(assemblyName.Name))
         {
             var shared = Default.Assemblies.FirstOrDefault(candidate =>
@@ -35,6 +36,6 @@ sealed class PluginLoadContext(string pluginPath, string paintNetDirectory) : As
     }
 
     internal static bool IsPaintNetAssemblyName(string name) =>
-        name.StartsWith("PaintDotNet", StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith("PaintDotNet.", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(name, "paintdotnet", StringComparison.OrdinalIgnoreCase);
 }
