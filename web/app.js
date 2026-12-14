@@ -18,6 +18,9 @@ let dirty = false;
 let documentName = '未命名';
 let documents = [{ name: '未命名', dirty: false, project: null }];
 let activeDocument = 0;
+let sessionDatabase = null;
+let sessionSaveTimer = 0;
+let sessionRevision = 0;
 let importAsLayer = false;
 let cloneSource = null;
 let cloneOffset = null;
@@ -87,6 +90,7 @@ function command(command, rgba, message) {
     cloneOffset = ['clone_stamp', 'heal'].includes(command.op) ? cloneOffset : null;
     refresh();
     status(message || '就绪 · 拖动画布使用工具');
+    scheduleSessionSave();
     return true;
   } catch (error) {
     status(error.message, true);
@@ -687,6 +691,7 @@ function save() {
     download(resultBytes(), `${documentName}.pzdoc`);
     dirty = false; documents[activeDocument].dirty = false; element('filename').textContent = `${documentName}.pzdoc`;
     renderTabs();
+    scheduleSessionSave();
     status('工程已下载 · 图层、文字和选区已保存（不含撤销历史）');
   } catch (error) { status(error.message, true); }
 }
@@ -694,6 +699,76 @@ function save() {
 function captureDocument() {
   check(wasm.pz_encode(0));
   return resultBytes();
+}
+
+function openSessionDatabase() {
+  if (!('indexedDB' in window)) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const request = indexedDB.open('paint-z-session', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('sessions');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => resolve(null);
+    request.onblocked = () => resolve(null);
+  });
+}
+
+function readSession() {
+  if (!sessionDatabase) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const request = sessionDatabase.transaction('sessions', 'readonly').objectStore('sessions').get('latest');
+    request.onsuccess = () => resolve(request.result ?? null);
+    request.onerror = () => resolve(null);
+  });
+}
+
+function writeSession(session) {
+  if (!sessionDatabase) return Promise.resolve();
+  return new Promise((resolve) => {
+    const transaction = sessionDatabase.transaction('sessions', 'readwrite');
+    transaction.objectStore('sessions').put(session, 'latest');
+    transaction.oncomplete = resolve;
+    transaction.onerror = resolve;
+    transaction.onabort = resolve;
+  });
+}
+
+async function persistSession() {
+  if (!wasm || !sessionDatabase) return;
+  const revision = ++sessionRevision;
+  try {
+    const activeSnapshot = captureDocument();
+    const sessionDocuments = documents.map((item, index) => ({
+      name: index === activeDocument ? documentName : item.name,
+      dirty: index === activeDocument ? dirty : item.dirty,
+      project: index === activeDocument ? activeSnapshot : item.project,
+    }));
+    if (sessionDocuments.some((item) => !item.project)) return;
+    const session = { version: 1, savedAt: Date.now(), activeDocument, documents: sessionDocuments };
+    await writeSession(session);
+    if (revision !== sessionRevision) scheduleSessionSave();
+  } catch { /* Recovery is best-effort and must never interrupt editing. */ }
+}
+
+function scheduleSessionSave() {
+  if (!sessionDatabase) return;
+  clearTimeout(sessionSaveTimer);
+  sessionSaveTimer = setTimeout(persistSession, 350);
+}
+
+async function restoreSession() {
+  const session = await readSession();
+  if (!session || session.version !== 1 || !Array.isArray(session.documents) || !session.documents.length || session.documents.length > 32) return false;
+  if (!Number.isInteger(session.activeDocument) || session.activeDocument < 0 || session.activeDocument >= session.documents.length) return false;
+  if (session.documents.some((item) => typeof item.name !== 'string' || !(item.project instanceof Uint8Array || item.project instanceof ArrayBuffer))) return false;
+  const restored = session.documents.map((item) => ({ name: item.name, dirty: Boolean(item.dirty), project: item.project instanceof Uint8Array ? item.project : new Uint8Array(item.project) }));
+  const active = restored[session.activeDocument];
+  try { restoreDocument(active.project); } catch { return false; }
+  documents = restored;
+  activeDocument = session.activeDocument;
+  documentName = active.name;
+  dirty = active.dirty;
+  renderTabs();
+  return true;
 }
 
 function restoreDocument(bytes) {
@@ -742,6 +817,7 @@ function switchDocument(index) {
   dirty = documents[index].dirty;
   try { restoreDocument(documents[index].project); } catch (error) { status(error.message, true); return; }
   renderTabs();
+  scheduleSessionSave();
 }
 
 function closeDocument(index) {
@@ -764,6 +840,7 @@ function closeDocument(index) {
     }
   }
   renderTabs();
+  scheduleSessionSave();
 }
 
 function newDocument(width, height) {
@@ -783,6 +860,7 @@ function newDocument(width, height) {
     restoreDocument(documents[activeDocument].project);
   } else documents[activeDocument].project = captureDocument();
   renderTabs();
+  scheduleSessionSave();
 }
 
 async function exportImage() {
@@ -825,7 +903,7 @@ async function openFile(file) {
     if (!importAsLayer) { documentName = file.name.replace(/\.[^.]+$/, ''); dirty = false; }
     else dirty = true;
     historyPreviews.clear();
-    refresh(); renderTabs(); status(`已${importAsLayer ? '导入图层' : '打开'} ${file.name}`);
+    refresh(); renderTabs(); scheduleSessionSave(); status(`已${importAsLayer ? '导入图层' : '打开'} ${file.name}`);
   } catch (error) { status(error.message, true); }
 }
 
@@ -1079,6 +1157,7 @@ viewport.addEventListener('wheel', (event) => { if (event.ctrlKey && state) { ev
 viewport.addEventListener('dragover', (event) => event.preventDefault());
 viewport.addEventListener('drop', (event) => { event.preventDefault(); importAsLayer = event.shiftKey; openFile(event.dataTransfer.files[0]); });
 window.addEventListener('beforeunload', (event) => { if (dirty || documents.some((item) => item.dirty)) { event.preventDefault(); event.returnValue = ''; } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') persistSession(); });
 window.addEventListener('blur', () => { spaceDown = false; endGesture(null, true); });
 window.addEventListener('keydown', (event) => {
   if (!wasm || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName) || document.querySelector('dialog[open]')) return;
@@ -1102,7 +1181,9 @@ try {
   if (!response.ok) throw new Error(`无法加载 paint-z.wasm (${response.status})；先运行 zig build web`);
   const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
   wasm = instance.exports;
-  documents[0].project = captureDocument();
+  sessionDatabase = await openSessionDatabase();
   refresh(); renderTabs(); applyPreferences();
+  if (await restoreSession()) status('已恢复上次编辑会话');
+  else { documents[0].project = captureDocument(); scheduleSessionSave(); }
   window.paintZ = { command, getState: () => structuredClone(state), getTool: () => currentTool };
 } catch (error) { status(`${error.message} · 请通过 HTTP 打开，而不是双击 HTML`, true); }

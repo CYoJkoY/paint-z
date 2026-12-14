@@ -317,9 +317,11 @@ try {
   assert.equal(await page.locator('#tabs [role="tab"][aria-selected="true"] .tab-title').textContent(), '● roundtrip');
   const count = () => page.locator('#brush-preset').locator('option', { hasText: '细节笔' }).count();
   assert.equal(await count(), 1);
+  const openDocumentCount = await page.locator('#tabs [role="tab"]').count();
   await page.reload();
   await page.waitForFunction(() => !!window.paintZ);
   assert.equal(await count(), 1, 'brush presets survive a reload');
+  assert.equal(await page.locator('#tabs [role="tab"]').count(), openDocumentCount, 'all open document tabs recover after reload');
   await page.locator('#brush-preset').selectOption('细节笔');
   await page.locator('#brush-preset-delete').click();
   assert.equal(await count(), 0);
@@ -334,6 +336,15 @@ try {
   assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'burn', 'selected tool survives a reload');
   assert.equal(await page.locator('#tone-range').inputValue(), 'highlights');
   assert.equal(await page.locator('#color').inputValue(), '#123456');
+  await command({ op: 'new', width: 24, height: 20 });
+  await command({ op: 'rectangle', horizontal: 3, vertical: 4, right: 9, bottom: 10, filled: true, color: '#27a45c' });
+  await page.waitForTimeout(500);
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.reload();
+  await page.waitForFunction(() => !!window.paintZ && window.paintZ.getState().width === 24);
+  assert.equal((await state()).height, 20, 'active document recovers after reload');
+  const recoveredPixel = await page.evaluate(() => [...document.querySelector('#canvas').getContext('2d').getImageData(5, 6, 1, 1).data]);
+  assert.deepEqual(recoveredPixel, [39, 164, 92, 255], 'unsaved pixels recover from IndexedDB session snapshot');
   if (process.env.PAINTZ_SCREENSHOT) await page.screenshot({ path: process.env.PAINTZ_SCREENSHOT });
   assert.deepEqual(errors, []);
   console.log('PASS: browser OpenRaster export/import/rendering/error rollback, brush, selection, clipboard, layers, Chinese text, project, histogram, levels preview/cancel, effects, crop and zoom');

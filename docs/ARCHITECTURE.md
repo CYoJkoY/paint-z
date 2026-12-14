@@ -60,6 +60,13 @@ strength and tonal range, liquify mode, selection combine mode). They restore
 on load and never enter the document or its history; storage failures are
 ignored so painting keeps working with storage disabled.
 
+The browser's `paint-z-session` IndexedDB database stores a debounced snapshot
+of every open document and the active tab under one `latest` session record.
+Each snapshot uses the regular PZDOC encoder, so document content, layers,
+selection, and text recover after reload, while undo history does not. Writes
+run after edits and tab changes and on page visibility loss. Recovery is
+best-effort and does not block editing when IndexedDB is unavailable or full.
+
 ## Selection
 
 `Selection` (`src/selection.zig`) wraps an 8-bit coverage mask. Rectangles,
