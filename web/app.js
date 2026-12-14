@@ -903,6 +903,16 @@ async function openFile(file) {
     if (!file.size) throw new Error(documentMessages.empty);
     if (file.size > 256 * 1024 * 1024) throw new Error('文件超过 256 MB 限制');
     if (target) {
+      if (/\.(pzdoc|pdn|psd|ora)$/i.test(file.name)) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (target !== documents[activeDocument]) throw new Error(documentMessages.changed);
+        withInput(bytes, (pointer, length) => check(wasm.pz_import_layers(pointer, length)));
+        markEdited();
+        refresh();
+        scheduleSessionSave();
+        status(`已从 ${file.name} 导入图层`);
+        return;
+      }
       const { image, pixels } = await browserImage(file);
       if (target !== documents[activeDocument]) throw new Error(documentMessages.changed);
       if (!command({ ...image, as_layer: true }, pixels)) return;

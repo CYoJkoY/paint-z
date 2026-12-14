@@ -393,13 +393,19 @@ outside the Paint.NET 4 set are rejected rather than flattened.
 
 ## Front ends
 
-- `src/main.zig` is the scriptable CLI: `info`, `export`, `convert`, `demo`,
+- `src/main.zig` is the scriptable CLI: `info`, `export`, `convert`,
+  `import-layers`, `demo`,
   `effects` and a line-oriented `script` language, each editing command run as
   a history transaction.
 - `src/frontend.zig` turns a JSON `Command` into an `Operation` on a `Session`
   (editor plus clipboard), which keeps the browser and tests on the same code
-  paths as the CLI.
+  paths as the CLI. `Session.importLayers(bytes)` decodes through the shared
+  format registry, appends copied layer metadata and sparse pixel tiles bounded
+  by the target-sized layer surfaces
+  inside one editor transaction, remaps group IDs, and commits only after every
+  layer succeeds. The target canvas, selection and profile remain authoritative.
 - `src/web.zig` exports a small C ABI (`pz_alloc`, `pz_apply`, `pz_open`,
+  `pz_import_layers`,
   `pz_open_preview_snapshot`, `pz_preview`, `pz_state`, `pz_render`, `pz_mask`,
   `pz_histogram`, `pz_encode`, ...) built for `wasm32-freestanding`;
   `web/app.js` drives it from a Canvas UI. Live previews (strokes, effect

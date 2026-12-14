@@ -308,12 +308,20 @@ try {
   assert.equal((await state()).layers[1].name, '剪贴图层');
   assert.equal((await state()).layers[1].mode, 'soft_light');
   assert.deepEqual(await page.evaluate(() => [...document.getElementById('canvas').getContext('2d').getImageData(0, 0, 320, 240).data]), beforeOraPixels);
+  await page.locator('#import').click();
+  await page.locator('#file-input').setInputFiles({ name: 'layer-source.ora', mimeType: 'image/openraster', buffer: ora });
+  await page.waitForFunction(() => window.paintZ.getState().layers.length === 6);
+  assert.equal((await state()).layers[4].name, '剪贴图层');
+  assert.equal((await state()).undo, 1, 'importing a layered file is one undoable operation');
+  await command({ op: 'undo' });
+  assert.equal((await state()).layers.length, 3);
   const beforeFailedOpen = await page.locator('#tabs [role="tab"]').count();
   await page.locator('#file-input').setInputFiles({ name: 'broken.ora', mimeType: 'image/openraster', buffer: ora.subarray(0, ora.length - 1) });
   await page.waitForFunction(() => document.getElementById('status').textContent.includes('InvalidOraZip'));
   assert.equal(await page.locator('#tabs [role="tab"]').count(), beforeFailedOpen);
-  assert.equal(await page.locator('#tabs [aria-selected="true"]').textContent(), 'layer-exchange');
+  assert.match(await page.locator('#tabs [aria-selected="true"]').textContent(), /layer-exchange/);
   assert.equal((await state()).layers.length, 3);
+  await page.locator('#open').click();
   await page.locator('#file-input').setInputFiles({ name: 'roundtrip.pzdoc', mimeType: 'application/octet-stream', buffer: project });
   await page.waitForFunction(() => window.paintZ.getState().layers[2].text !== null);
   await command({ op: 'rasterize' });
@@ -379,13 +387,13 @@ try {
   await command({ op: 'copy' });
   const tabs = page.locator('#tabs [role="tab"]');
   assert.ok(await tabs.count() >= 2, 'opened documents stay available as tabs');
-  await page.locator('#tabs [role="tab"]', { has: page.locator('.tab-title', { hasText: /^layer-exchange$/ }) }).click();
+  await page.locator('#tabs [role="tab"]', { has: page.locator('.tab-title', { hasText: /layer-exchange/ }) }).click();
   await page.waitForFunction(() => window.paintZ.getState().layers.length === 3);
   assert.equal((await state()).layers[1].name, '剪贴图层');
-  assert.equal(await page.locator('#tabs [role="tab"][aria-selected="true"] .tab-title').textContent(), 'layer-exchange');
-  await page.locator('#tabs [role="tab"]', { has: page.locator('.tab-title', { hasText: /^roundtrip$/ }) }).first().click();
+  assert.match(await page.locator('#tabs [role="tab"][aria-selected="true"] .tab-title').textContent(), /layer-exchange$/);
+  await page.locator('#tabs [role="tab"]', { has: page.locator('.tab-title', { hasText: /roundtrip/ }) }).first().click();
   await page.waitForFunction(() => window.paintZ.getState().width === 320);
-  assert.equal(await page.locator('#tabs [role="tab"][aria-selected="true"] .tab-title').textContent(), 'roundtrip');
+  assert.match(await page.locator('#tabs [role="tab"][aria-selected="true"] .tab-title').textContent(), /roundtrip$/);
   assert.equal((await state()).undo, 0);
   await command({ op: 'paste' });
   assert.equal((await state()).layers.length, 4);
@@ -400,7 +408,15 @@ try {
   await tabs.nth(1).click();
   await page.locator('#redo').click();
   assert.equal((await state()).layers.length, 4, 'redo survives tab changes and closing a neighbor');
-  await tabs.nth(2).click();
+  let warpTabFound = false;
+  for (let index = 0; index < await tabs.count(); index += 1) {
+    await tabs.nth(index).click();
+    if (JSON.stringify((await state()).history_nodes) === JSON.stringify(warpHistory)) {
+      warpTabFound = true;
+      break;
+    }
+  }
+  assert.ok(warpTabFound, 'grid-warp document remains open after closing a neighboring tab');
   await page.locator('#undo').click();
   assert.equal((await state()).undo, 1);
   await page.locator('#redo').click();
@@ -416,7 +432,15 @@ try {
   assert.equal((await state()).undo, 0, 'reload restores content without undo history');
   await tabs.nth(1).click();
   assert.equal((await state()).layers.length, 4, 'inactive tab snapshot includes its last edit');
-  await tabs.nth(2).click();
+  let smallDocumentFound = false;
+  for (let index = 0; index < await tabs.count(); index += 1) {
+    await tabs.nth(index).click();
+    if ((await state()).width === 32) {
+      smallDocumentFound = true;
+      break;
+    }
+  }
+  assert.ok(smallDocumentFound, '32×32 document is restored after reload');
   assert.equal((await state()).width, 32);
   await page.locator('#brush-preset').selectOption('细节笔');
   await page.locator('#brush-preset-delete').click();
