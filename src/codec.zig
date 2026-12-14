@@ -18,14 +18,61 @@ fn chunk(writer: *Writer, kind: *const [4]u8, bytes: []const u8) !void {
 }
 
 pub fn encodePng(allocator: Allocator, source: Surface) ![]u8 {
+    const row_bytes = @as(usize, source.width) * 4;
+    const previous_row = try allocator.alloc(u8, row_bytes);
+    defer allocator.free(previous_row);
+    @memset(previous_row, 0);
+    const current_row = try allocator.alloc(u8, row_bytes);
+    defer allocator.free(current_row);
+    const best_row = try allocator.alloc(u8, row_bytes);
+    defer allocator.free(best_row);
     var raw: Writer.Allocating = .init(allocator);
     defer raw.deinit();
     for (0..source.height) |row| {
-        try raw.writer.writeByte(0);
         for (0..source.width) |column| {
             const value = source.get(@intCast(column), @intCast(row));
-            try raw.writer.writeAll(&.{ value.red, value.green, value.blue, value.alpha });
+            current_row[column * 4 ..][0..4].* = .{ value.red, value.green, value.blue, value.alpha };
         }
+        var best_filter: u8 = 0;
+        var best_score: u64 = std.math.maxInt(u64);
+        for ([_]u8{ 0, 1, 2, 3, 4 }) |filter| {
+            var score: u64 = 0;
+            for (0..row_bytes) |index| {
+                const left: u8 = if (index >= 4) current_row[index - 4] else 0;
+                const above: u8 = previous_row[index];
+                const corner: u8 = if (index >= 4) previous_row[index - 4] else 0;
+                const predicted: u8 = switch (filter) {
+                    0 => 0,
+                    1 => left,
+                    2 => above,
+                    3 => @intCast((@as(u16, left) + above) / 2),
+                    else => paeth(left, above, corner),
+                };
+                const residual: u8 = current_row[index] -% predicted;
+                const signed: i16 = if (residual > 127) @as(i16, residual) - 256 else residual;
+                score += @intCast(@abs(signed));
+            }
+            if (score < best_score) {
+                best_filter = filter;
+                best_score = score;
+                for (0..row_bytes) |index| {
+                    const left: u8 = if (index >= 4) current_row[index - 4] else 0;
+                    const above: u8 = previous_row[index];
+                    const corner: u8 = if (index >= 4) previous_row[index - 4] else 0;
+                    const predicted: u8 = switch (filter) {
+                        0 => 0,
+                        1 => left,
+                        2 => above,
+                        3 => @intCast((@as(u16, left) + above) / 2),
+                        else => paeth(left, above, corner),
+                    };
+                    best_row[index] = current_row[index] -% predicted;
+                }
+            }
+        }
+        try raw.writer.writeByte(best_filter);
+        try raw.writer.writeAll(best_row);
+        @memcpy(previous_row, current_row);
     }
     var compressed: Writer.Allocating = try .initCapacity(allocator, 4096);
     defer compressed.deinit();
