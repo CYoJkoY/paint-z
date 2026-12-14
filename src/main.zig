@@ -481,7 +481,9 @@ fn applyPdnEffect(init: std.process.Init, editor: *paintz.Editor, options: paint
     defer edit.deinit();
     const layer = &edit.document.layers.items[edit.document.active];
     if (layer.locked) return error.LayerLocked;
-    const replacement = try paintz.pdn.render(init.gpa, init.io, options, layer.pixels);
+    var effect_options = options;
+    effect_options.selection = if (edit.document.selection) |*selection| selection else null;
+    const replacement = try paintz.pdn.render(init.gpa, init.io, effect_options, layer.pixels);
     if (layer.text) |*text| text.deinit(edit.document.allocator);
     layer.text = null;
     layer.pixels.deinit();

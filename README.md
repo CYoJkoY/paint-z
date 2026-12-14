@@ -79,14 +79,18 @@ TGA) and keeps the layer stack for `.pzdoc`, OpenRaster `.ora` and Paint.NET
 `.pdn` outputs.
 `convert` decodes any supported input into a layered document first.
 `pdn-effect` applies a Paint.NET classic `Effect` to the active layer and saves
-the result. It commits the change as one editor history transaction and accepts
-paths with spaces through normal process argument quoting. For example, pass
+the result. It commits the change as one editor history transaction, clips the
+result through the active selection (including feathered coverage), and accepts
+paths with spaces through normal process argument quoting. The plugin still
+receives a full-surface render with an all-canvas Paint.NET selection object;
+selection-sensitive plugins are not yet equivalent to Paint.NET's interactive
+host. For example, pass
 `Flip.FlipHEffect` with Paint.NET's `Effects/Flip.dll`. The host requires the
 matching .NET 11 SDK/runtime and a built `PaintZ.RealPdnHost.dll`; build it with
 `dotnet build pdn-host/PaintZ.RealPdnHost/PaintZ.RealPdnHost.csproj`. Set
 `DOTNET_ReadyToRun=0` in the CLI process environment for Paint.NET's ReadyToRun
-assemblies. The command processes the full active layer; document selections
-and effect properties are not passed to the host yet.
+assemblies. The command processes the full active layer before clipping to the
+document selection; effect properties are not passed to the host yet.
 
 ## Scripting
 

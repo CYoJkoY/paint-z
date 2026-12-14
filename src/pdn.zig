@@ -1,5 +1,7 @@
 const std = @import("std");
 const Surface = @import("surface.zig").Surface;
+const Selection = @import("selection.zig").Selection;
+const blend = @import("blend.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -27,10 +29,15 @@ pub const Options = struct {
     timeout: Io.Timeout = default_timeout,
     /// Replaces the child environment when provided.
     environment: ?*const std.process.Environ.Map = null,
+    /// Applies the full-surface result through the active, possibly feathered selection.
+    selection: ?*const Selection = null,
 };
 
 fn validate(options: Options, surface: Surface) !void {
     if (surface.width == 0 or surface.height == 0 or surface.width > maximum_dimension or surface.height > maximum_dimension) return error.InvalidDimensions;
+    if (options.selection) |selection| {
+        if (selection.mask.width != surface.width or selection.mask.height != surface.height) return error.SelectionSizeMismatch;
+    }
     if (options.type_name.len == 0 or options.type_name.len > maximum_type_name) return error.InvalidTypeName;
     if (options.dotnet.len == 0 or options.host.len == 0 or options.plugin.len == 0 or options.paint_net_directory.len == 0) return error.InvalidHostPath;
 }
@@ -128,7 +135,18 @@ pub fn render(allocator: Allocator, io: Io, options: Options, source: Surface) !
         .response => |result| {
             const stdout = try result;
             defer allocator.free(stdout);
-            return decodeResponse(allocator, source.width, source.height, stdout);
+            var rendered = try decodeResponse(allocator, source.width, source.height, stdout);
+            errdefer rendered.deinit();
+            if (options.selection) |selection| {
+                for (0..source.height) |row| for (0..source.width) |column| {
+                    const x: i32 = @intCast(column);
+                    const y: i32 = @intCast(row);
+                    const coverage = selection.coverage(x, y);
+                    if (coverage == 0) continue;
+                    try rendered.set(x, y, blend.composite(source.get(x, y), rendered.get(x, y), .normal, coverage));
+                };
+            }
+            return rendered;
         },
     }
 }
@@ -228,6 +246,29 @@ test "process client validates success and rejects failed or malformed hosts" {
         failure_options.plugin = mode;
         try std.testing.expectError(expected, render(std.testing.allocator, std.testing.io, failure_options, source));
     }
+}
+
+test "process client clips plugin output through feathered document selection" {
+    var source = try Surface.init(std.testing.allocator, 2, 1);
+    defer source.deinit();
+    try source.set(0, 0, .{ .red = 20, .green = 40, .blue = 60, .alpha = 255 });
+    try source.set(1, 0, .{ .red = 80, .green = 100, .blue = 120, .alpha = 255 });
+    var selection = try Selection.init(std.testing.allocator, 2, 1);
+    defer selection.deinit();
+    try selection.mask.set(0, 0, .{ .alpha = 255 });
+    try selection.mask.set(1, 0, .{ .alpha = 128 });
+    const options: Options = .{
+        .dotnet = "node",
+        .host = "tests/pdn-fixture.mjs",
+        .paint_net_directory = "unused",
+        .plugin = "invert-selection",
+        .type_name = "Fixture",
+        .selection = &selection,
+    };
+    var result = try render(std.testing.allocator, std.testing.io, options, source);
+    defer result.deinit();
+    try std.testing.expect(result.get(0, 0).eql(.{ .red = 235, .green = 215, .blue = 195, .alpha = 255 }));
+    try std.testing.expect(result.get(1, 0).eql(.{ .red = 127, .green = 127, .blue = 127, .alpha = 255 }));
 }
 
 test "process deadline covers blocked input and closed output before exit" {

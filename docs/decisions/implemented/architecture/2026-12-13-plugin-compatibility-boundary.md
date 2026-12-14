@@ -17,7 +17,8 @@ paint.rs 的固定版本文档说明，它以嵌入式 CoreCLR 和自有 Paint.N
 3. 兼容验收按真实 DLL 清单分层覆盖经典 Effect、属性/IndirectUI、EffectConfigDialog、FileType、GPU API、插件依赖、取消/区域渲染及 Windows 外平台。每个条目记录插件版本、API 能力和像素差异，不以“加载成功”代替行为兼容。
 4. 宿主权限按网络、文件、子进程、原生库分别隔离；无法形成硬隔离的平台不把权限提示宣传为安全沙箱。Web 侧只允许受限插件格式，不因 .NET 桌面宿主而开放浏览器任意代码执行。
 5. `pdn-host/` 同时包含 .NET 8 自定义效果协议与反相样本，以及 .NET 11 的真实 Paint.NET 经典 Effect 宿主。Zig CLI 的 `pdn-effect` 命令以隔离事务渲染活动图层，并支持外部宿主超时与失败回滚；自定义宿主与真实宿主的像素验证分别由 `tests/pdn-host.mjs`、`tests/pdn-real.mjs` 覆盖。`IPaintZEffect` 仍是 paint-z 自定义接口。PDN/PSD 文件格式解析是另一个互操作任务，不能由插件宿主替代。
-6. 已达成：隔离宿主可加载真实 Paint.NET 经典 Effect DLL 并通过像素兼容测试（`tests/pdn-real.mjs`，Paint.NET 5.2.1 `Flip.dll`，3×2 RGBA 逐字节断言）；Zig CLI 能管理宿主进程，覆盖活动图层像素往返、硬超时、异常回滚与进程退出；兼容层不在 Zig 核心中引入 `PaintDotNet.*` 类型，失败时不污染文档与历史。
+6. 当前真实宿主会为插件构造全画布选择信息。CLI 在宿主成功返回后，将输出按 paint-z 的选择蒙版覆盖率合成回原图层，因此硬选择与羽化选择都限制最终改动；效果仍会先计算整张活动图层，不能读取 Paint.NET 的选择边界，也不能依赖其选择几何或 ROI 语义。失败仍不污染文档与历史。
+7. 已达成：隔离宿主可加载真实 Paint.NET 经典 Effect DLL 并通过像素兼容测试（`tests/pdn-real.mjs`，Paint.NET 5.2.1 `Flip.dll`，3×2 RGBA 逐字节断言）；Zig CLI 能管理宿主进程，覆盖活动图层像素往返、硬超时、异常回滚与进程退出；兼容层不在 Zig 核心中引入 `PaintDotNet.*` 类型。`src/pdn.zig` 的进程夹具测试覆盖不透明与半透明选择的结果裁切。
 
 ## Alternatives considered
 
@@ -27,7 +28,7 @@ paint.rs 的固定版本文档说明，它以嵌入式 CoreCLR 和自有 Paint.N
 
 ## Consequences
 
-分离宿主隔离 CLR 生命周期和兼容代码；Zig CLI 当前可以调用经典 Effect 并在失败时丢弃事务。代价是跨进程复制完整图像、需要管理独立运行时，并且不能覆盖依赖 Windows 专属设施的插件。JSON/base64 协议有内存复制开销，也没有进程权限收缩或区域更新机制；该进程边界不是安全沙箱。当前 CLI 还未传递文档选择或效果属性。将 CLR 直接嵌入 Wasm 不可行，因此浏览器要么使用不同的受限 ABI，要么明确标记不支持原生 PDN DLL。
+分离宿主隔离 CLR 生命周期和兼容代码；Zig CLI 当前可以调用经典 Effect 并在失败时丢弃事务。代价是跨进程复制完整图像、需要管理独立运行时，并且不能覆盖依赖 Windows 专属设施的插件。JSON/base64 协议有内存复制开销，也没有进程权限收缩或区域更新机制；该进程边界不是安全沙箱。当前 CLI 在宿主返回后按文档选择（含羽化覆盖率）合成插件输出，但插件自身仍收到全画布渲染与全画布选择信息，效果属性尚未传递。将 CLR 直接嵌入 Wasm 不可行，因此浏览器要么使用不同的受限 ABI，要么明确标记不支持原生 PDN DLL。
 
 ## Risks
 
@@ -38,7 +39,7 @@ paint.rs 的固定版本文档说明，它以嵌入式 CoreCLR 和自有 Paint.N
 ## 未完成事项
 
 - 属性枚举与持久化，以及记录每个插件版本、API 能力与像素差异的版本化兼容矩阵。
-- 传递文档选区与效果属性，增加相应插件设置 UI 和真实插件行为测试。
+- 把选择区域几何与 ROI 传入插件，并传递效果属性，增加相应插件设置 UI 和真实插件行为测试。当前仅在 Zig 侧限制最终写回。
 - 实现设置属性枚举与持久化，再评估 WinForms 窗口和 FileType/GPU API 的可行范围。
 - 加入更多公开插件样本与版本化兼容矩阵；目前自动化证据只覆盖 Paint.NET 5.2.1 中无属性 UI 的经典 `Flip.dll`。
 - 记录 .NET 11 SDK 与 Paint.NET 5.x 的测试环境要求，并让 CI 在具备这些依赖时有条件运行 `tests/pdn-real.mjs`。

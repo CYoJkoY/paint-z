@@ -17,5 +17,13 @@ if (mode === 'no-input') {
     process.exitCode = 1;
   } else if (mode === 'malformed') process.stdout.write('{not-json');
   else if (mode === 'oversized') process.stdout.write('x'.repeat(128 * 1024));
-  else process.stdout.write(JSON.stringify(request));
+  else if (mode === 'invert-selection') {
+    const pixels = Buffer.from(request.pixels, 'base64');
+    for (let index = 0; index < pixels.length; index += 4) {
+      pixels[index] = 255 - pixels[index];
+      pixels[index + 1] = 255 - pixels[index + 1];
+      pixels[index + 2] = 255 - pixels[index + 2];
+    }
+    process.stdout.write(JSON.stringify({ ...request, pixels: pixels.toString('base64') }));
+  } else process.stdout.write(JSON.stringify(request));
 }
