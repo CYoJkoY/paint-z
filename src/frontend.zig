@@ -582,14 +582,21 @@ test "clone stamp samples a hidden reference layer instead of the active layer" 
     defer session.deinit();
     const reference = session.editor.document.layers.items[0].id;
     try session.editor.document.activePixels().set(0, 0, .{ .green = 200, .alpha = 255 });
-    try session.apply(.{ .op = .rectangle, .right = 8, .bottom = 2, .filled = true, .color = "#ff0000" }, &.{});
+    try session.apply(.{ .op = .layer, .index = 0, .visible = false, .locked = true }, &.{});
     try session.apply(.{ .op = .add_layer }, &.{});
-    try session.apply(.{ .op = .layer, .index = 1, .visible = false }, &.{});
-    try session.apply(.{ .op = .clone_stamp, .sample_layer_id = reference, .points = &.{.{ .horizontal = 4.5, .vertical = 1 }}, .horizontal = -4, .vertical = -1, .diameter = 1 }, &.{});
-    const stamped = session.editor.document.activePixels().get(4, 1);
-    try std.testing.expect(stamped.green > 150 and stamped.red == 0);
+    try session.apply(.{ .op = .clone_stamp, .sample_layer_id = reference, .points = &.{.{ .horizontal = 0.5, .vertical = 0.5 }}, .horizontal = 0, .vertical = 0, .diameter = 1 }, &.{});
+    const stamped = session.editor.document.activePixels().get(0, 0);
+    try std.testing.expectEqual(200, stamped.green);
+    try std.testing.expectEqual(0, stamped.red);
+    try std.testing.expectEqual(0, session.editor.document.activePixels().get(1, 0).alpha);
+    const history = session.editor.undoCount();
     try std.testing.expectError(error.ConflictingSampleSources, session.apply(.{ .op = .clone_stamp, .sample_layer_id = reference, .sample_merged = true, .points = &.{.{ .horizontal = 1, .vertical = 1 }} }, &.{}));
     try std.testing.expectError(error.InvalidLayer, session.apply(.{ .op = .clone_stamp, .sample_layer_id = 99, .points = &.{.{ .horizontal = 1, .vertical = 1 }} }, &.{}));
+    try std.testing.expectEqual(history, session.editor.undoCount());
+    try session.apply(.{ .op = .add_group }, &.{});
+    const group = session.editor.document.layers.items[session.editor.document.active].id;
+    try session.apply(.{ .op = .layer, .index = 1 }, &.{});
+    try std.testing.expectError(error.GroupHasNoPixels, session.apply(.{ .op = .clone_stamp, .sample_layer_id = group, .points = &.{.{ .horizontal = 1, .vertical = 1 }} }, &.{}));
 }
 
 test "editable text, selection and lock survive project round trip" {

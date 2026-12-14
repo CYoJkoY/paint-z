@@ -170,7 +170,7 @@ listed by `paint-z effects`.
 Paint.NET-flavoured dark UI (`index.html`, `style.css`, `app.js`) and a small
 static server. The UI exposes brush, pencil, eraser, colour picker, bucket,
 gradient, line, rectangle, ellipse, rectangular/elliptical/lasso/magic-wand
-selection, text, clone stamp (active layer or visible composite sampling),
+selection, text, clone stamp (active layer, visible composite or any reference layer by ID, hidden or not),
 healing brush, and smudge. The left toolbox's **明暗** section has one tool,
 modelled on PixiEditor's Brightness brush: the left mouse button (or pen/touch)
 brightens existing pixels and the right mouse button darkens them as you drag;

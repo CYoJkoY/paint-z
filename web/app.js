@@ -18,6 +18,7 @@ let dirty = false;
 let documentName = '未命名';
 let documents = [{ name: '未命名', dirty: false, project: null }];
 let activeDocument = 0;
+let documentKey = '';
 let sessionDatabase = null;
 let sessionSaveTimer = 0;
 let sessionRevision = 0;
@@ -102,6 +103,11 @@ function command(command, rgba, message) {
 function refresh() {
   check(wasm.pz_state());
   state = JSON.parse(decoder.decode(resultBytes()));
+  const nextDocumentKey = `${activeDocument}\u0000${documentName}`;
+  if (nextDocumentKey !== documentKey) {
+    documentKey = nextDocumentKey;
+    if (element('sample-layer').value.startsWith('layer:')) element('sample-layer').value = '';
+  }
   check(wasm.pz_render());
   imageBytes = resultBytes();
   check(wasm.pz_mask());
@@ -400,9 +406,10 @@ function updateLayers() {
   const layer = state.layers[state.active];
   element('layer-name').value = layer.name;
   const sampleLayer = element('sample-layer');
-  sampleLayer.replaceChildren(new Option('当前图层', ''));
-  for (const item of [...state.layers].reverse()) if (!item.group) sampleLayer.append(new Option(item.name, String(item.id)));
-  sampleLayer.value = state.layers.some((item) => String(item.id) === sampleLayer.value) ? sampleLayer.value : '';
+  const previousSample = sampleLayer.value;
+  sampleLayer.replaceChildren(new Option('当前图层', ''), new Option('合成图像', 'merged'));
+  for (const item of [...state.layers].reverse()) if (!item.group) sampleLayer.append(new Option(item.name, `layer:${item.id}`));
+  sampleLayer.value = [...sampleLayer.options].some((option) => option.value === previousSample) ? previousSample : '';
   element('layer-blend').value = layer.mode;
   element('layer-opacity').value = layer.opacity;
   element('layer-opacity-value').value = `${Math.round(layer.opacity / 255 * 100)}%`;
@@ -446,7 +453,6 @@ function selectTool(tool) {
     button.classList.toggle('active', selected);
     button.setAttribute('aria-pressed', String(selected));
   }
-  element('sample-merged-label').hidden = tool !== 'clone_stamp';
   element('sample-layer-label').hidden = tool !== 'clone_stamp';
   element('clone-aligned-label').hidden = tool !== 'clone_stamp';
   element('strength-label').hidden = !['dodge', 'liquify'].includes(tool);
@@ -500,7 +506,7 @@ function point(event) {
 function brushSettings() {
   return { color: element('color').value, secondary: element('secondary').value, diameter: +element('diameter').value, hardness: +element('hardness').value / 100,
     opacity: Math.round(+element('brush-opacity').value * 2.55), filled: element('filled').checked, tolerance: +element('tolerance').value, contiguous: element('contiguous').checked,
-    sample_merged: element('sample-merged').checked, sample_layer_id: element('sample-layer').value ? +element('sample-layer').value : null, strength: +element('strength').value / 100, tone_range: element('tone-range').value, liquify_mode: element('liquify-mode').value };
+    sample_merged: element('sample-layer').value === 'merged', sample_layer_id: element('sample-layer').value.startsWith('layer:') ? +element('sample-layer').value.slice(6) : null, strength: +element('strength').value / 100, tone_range: element('tone-range').value, liquify_mode: element('liquify-mode').value };
 }
 
 function gestureCommand() {
@@ -834,6 +840,7 @@ function closeDocument(index) {
   const unsaved = index === activeDocument ? dirty : item.dirty;
   if (unsaved && !confirm(`「${index === activeDocument ? documentName : item.name}」尚未保存，仍要关闭吗？`)) return;
   if (documents.length === 1) {
+    element('sample-layer').value = '';
     documents[0] = { name: '未命名', dirty: false, project: null };
     activeDocument = 0; documentName = '未命名'; dirty = false;
     command({ op: 'new', width: state?.width ?? 800, height: state?.height ?? 600 });
@@ -932,7 +939,7 @@ function setZoom(value) {
 }
 
 const preferenceKey = 'paint-z.preferences';
-const preferenceFields = ['color', 'secondary', 'diameter', 'hardness', 'brush-opacity', 'tolerance', 'filled', 'contiguous', 'sample-merged', 'clone-aligned', 'strength', 'tone-range', 'liquify-mode', 'combine'];
+const preferenceFields = ['color', 'secondary', 'diameter', 'hardness', 'brush-opacity', 'tolerance', 'filled', 'contiguous', 'clone-aligned', 'strength', 'tone-range', 'liquify-mode', 'combine'];
 
 function readPreferences() {
   try {

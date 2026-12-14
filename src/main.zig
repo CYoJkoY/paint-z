@@ -259,6 +259,10 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
         try requireArguments(1, count);
         return editor.jump(try parseNumber(usize, arguments[1]));
     }
+    if (std.mem.eql(u8, command, "clone-stamp")) {
+        try requireArguments(5, count);
+        return applyCloneStamp(editor, arguments[1..]);
+    }
     var edit = try editor.begin(line);
     defer edit.deinit();
     const document = &edit.document;
@@ -453,8 +457,6 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
         layer.text = null;
         layer.pixels.deinit();
         layer.pixels = replacement;
-    } else if (std.mem.eql(u8, command, "clone-stamp")) {
-        try applyCloneStamp(&editor, arguments[1..]);
     } else if (std.mem.eql(u8, command, "dodge") or std.mem.eql(u8, command, "burn")) {
         try applyDodgeBurn(document, if (std.mem.eql(u8, command, "dodge")) .dodge else .burn, arguments[1..]);
     } else if (std.mem.eql(u8, command, "liquify")) {
@@ -646,17 +648,16 @@ test "CLI clone-stamp image suffix samples the composite into the active layer" 
 test "CLI clone-stamp layer suffix follows the chosen layer through reordering and offsets" {
     var editor = try paintz.Editor.init(std.testing.allocator, 6, 4);
     defer editor.deinit();
-    try editor.document.activePixels().set(1, 1, Color.rgba(250, 10, 10, 255));
-    try editor.document.activePixels().set(4, 2, Color.rgba(10, 10, 250, 255));
+    try editor.document.activePixels().set(2, 2, Color.rgba(250, 10, 10, 255));
     const reference = editor.document.layers.items[0].id;
     try editor.document.addLayer("Stamp target");
     editor.document.layers.items[1].offset_x = 2;
     try editor.document.moveLayer(1, 0);
-    const arguments = [_][]const u8{ "3.5", "2.5", "0", "0", "1", try std.fmt.allocPrint(std.testing.allocator, "layer={d}", .{reference}) };
+    const arguments = [_][]const u8{ "0.5", "2.5", "0", "0", "1", try std.fmt.allocPrint(std.testing.allocator, "layer={d}", .{reference}) };
     defer std.testing.allocator.free(arguments[5]);
     try applyCloneStamp(&editor, &arguments);
-    try std.testing.expect(editor.document.activePixels().get(3, 2).eql(Color.rgba(250, 10, 10, 255)));
-    try std.testing.expect(editor.document.activePixels().get(2, 1).eql(Color.rgba(10, 10, 250, 255)));
+    try std.testing.expect(editor.document.activePixels().get(0, 2).eql(Color.rgba(250, 10, 10, 255)));
+    try std.testing.expectEqual(0, editor.document.activePixels().get(1, 2).alpha);
 }
 
 test "CLI dodge brightens and burn darkens a painted point" {
