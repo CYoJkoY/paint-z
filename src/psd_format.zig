@@ -636,7 +636,7 @@ pub fn encode(allocator: Allocator, document: Document) ![]u8 {
     return psd.toOwnedSlice(allocator);
 }
 
-fn appendLayerRecord(bytes: *std.ArrayList(u8), allocator: Allocator, name: []const u8, unicode_name: ?[]const u16, with_mask: bool, sample_bytes: u8) !void {
+fn appendLayerRecord(bytes: *std.ArrayList(u8), allocator: Allocator, name: []const u8, unicode_name: ?[]const u16, with_mask: bool, sample_bytes: u8, packbits: bool) !void {
     try appendInteger(bytes, allocator, i32, 0);
     try appendInteger(bytes, allocator, i32, 0);
     try appendInteger(bytes, allocator, i32, 2);
@@ -645,7 +645,8 @@ fn appendLayerRecord(bytes: *std.ArrayList(u8), allocator: Allocator, name: []co
     const channel_ids = if (with_mask) [_]i16{ 0, 1, 2, -1, -2 } else [_]i16{ 0, 1, 2, -1, 0 };
     for (channel_ids[0..if (with_mask) 5 else 4]) |channel_id| {
         try appendInteger(bytes, allocator, i16, channel_id);
-        try appendInteger(bytes, allocator, u32, 2 + 2 * sample_bytes);
+        const payload_size: u32 = if (packbits) 2 + 2 + 1 + 2 * sample_bytes else 2 + 2 * sample_bytes;
+        try appendInteger(bytes, allocator, u32, payload_size);
     }
     try bytes.appendSlice(allocator, "8BIMnorm");
     try bytes.appendSlice(allocator, &.{ 173, 0, 0, 0 });
@@ -708,7 +709,7 @@ fn makeGroupedPsd(allocator: Allocator) ![]u8 {
     try appendInteger(&layer_info, allocator, i16, 5);
     try appendSectionRecord(&layer_info, allocator, "Folder", 3);
     try appendSectionRecord(&layer_info, allocator, "Nested", 3);
-    try appendLayerRecord(&layer_info, allocator, "Child", null, false, 1);
+    try appendLayerRecord(&layer_info, allocator, "Child", null, false, 1, false);
     try appendSectionRecord(&layer_info, allocator, "</Layer group>", 1);
     try appendSectionRecord(&layer_info, allocator, "</Layer group>", 2);
     for ([_][]const u8{ &.{ 255, 0 }, &.{ 0, 128 }, &.{ 0, 255 }, &.{ 255, 200 } }) |channel| {
@@ -741,12 +742,21 @@ fn makeGroupedPsd(allocator: Allocator) ![]u8 {
     return psd.toOwnedSlice(allocator);
 }
 
-fn makeTestPsd(allocator: Allocator, depth: u16) ![]u8 {
+fn appendTestChannel(layer_info: *std.ArrayList(u8), allocator: Allocator, channel: []const u8, packbits: bool) !void {
+    try appendInteger(layer_info, allocator, u16, if (packbits) 1 else 0);
+    if (packbits) {
+        try appendInteger(layer_info, allocator, u16, @intCast(channel.len + 1));
+        try layer_info.append(allocator, @intCast(channel.len - 1));
+    }
+    try layer_info.appendSlice(allocator, channel);
+}
+
+fn makeTestPsd(allocator: Allocator, depth: u16, packbits: bool) ![]u8 {
     const sample_bytes: u8 = @intCast(depth / 8);
     var layer_info: std.ArrayList(u8) = .empty;
     defer layer_info.deinit(allocator);
     try appendInteger(&layer_info, allocator, i16, 1);
-    try appendLayerRecord(&layer_info, allocator, "Ink", null, true, sample_bytes);
+    try appendLayerRecord(&layer_info, allocator, "Ink", null, true, sample_bytes, packbits);
     const channel_data = if (depth == 16) [_][]const u8{
         &.{ 128, 0, 255, 255 },
         &.{ 0, 0, 64, 0 },
@@ -761,8 +771,7 @@ fn makeTestPsd(allocator: Allocator, depth: u16) ![]u8 {
         &.{ 128, 0 },
     };
     for (channel_data) |channel| {
-        try appendInteger(&layer_info, allocator, u16, 0);
-        try layer_info.appendSlice(allocator, channel);
+        try appendTestChannel(&layer_info, allocator, channel, packbits);
     }
 
     var layer_mask: std.ArrayList(u8) = .empty;
@@ -797,7 +806,7 @@ fn makeUnicodeNamedPsd(allocator: Allocator) ![]u8 {
     var layer_info: std.ArrayList(u8) = .empty;
     defer layer_info.deinit(allocator);
     try appendInteger(&layer_info, allocator, i16, 1);
-    try appendLayerRecord(&layer_info, allocator, "Layer 1", &.{ '墨', '层' }, false, 1);
+    try appendLayerRecord(&layer_info, allocator, "Layer 1", &.{ '墨', '层' }, false, 1, false);
     for ([_][]const u8{ &.{ 0, 10 }, &.{ 0, 20 }, &.{ 0, 30 }, &.{ 0, 255 } }) |channel| {
         try appendInteger(&layer_info, allocator, u16, 0);
         try layer_info.appendSlice(allocator, channel);
@@ -864,7 +873,7 @@ test "PSD section divider records import nested layer groups" {
 }
 
 test "PSD user layer mask multiplies imported layer alpha" {
-    const bytes = try makeTestPsd(std.testing.allocator, 8);
+    const bytes = try makeTestPsd(std.testing.allocator, 8, false);
     defer std.testing.allocator.free(bytes);
     var document = try decode(std.testing.allocator, bytes);
     defer document.deinit();
@@ -879,7 +888,16 @@ test "PSD user layer mask multiplies imported layer alpha" {
 }
 
 test "PSD 16-bit RGB channels and masks round to 8-bit pixels" {
-    const bytes = try makeTestPsd(std.testing.allocator, 16);
+    const bytes = try makeTestPsd(std.testing.allocator, 16, false);
+    defer std.testing.allocator.free(bytes);
+    var document = try decode(std.testing.allocator, bytes);
+    defer document.deinit();
+    try std.testing.expect(document.layers.items[0].pixels.get(0, 0).eql(.{ .red = 128, .green = 0, .blue = 255, .alpha = 128 }));
+    try std.testing.expect(document.layers.items[0].pixels.get(1, 0).eql(.{ .red = 255, .green = 64, .blue = 0, .alpha = 0 }));
+}
+
+test "PSD 16-bit PackBits RGB channels and masks round to 8-bit pixels" {
+    const bytes = try makeTestPsd(std.testing.allocator, 16, true);
     defer std.testing.allocator.free(bytes);
     var document = try decode(std.testing.allocator, bytes);
     defer document.deinit();
@@ -898,7 +916,7 @@ test "PSD PackBits channel rows decode and reject truncated runs" {
 
 test "PSD rejects truncated files and unsupported channel formats" {
     try std.testing.expectError(error.InvalidPsdData, decode(std.testing.allocator, "8BPS"));
-    const bytes = try makeTestPsd(std.testing.allocator, 8);
+    const bytes = try makeTestPsd(std.testing.allocator, 8, false);
     defer std.testing.allocator.free(bytes);
     const layer_mask_end = 38 + std.mem.readInt(u32, bytes[34..38], .big);
     try std.testing.expectError(error.InvalidPsdData, decode(std.testing.allocator, bytes[0 .. layer_mask_end - 1]));

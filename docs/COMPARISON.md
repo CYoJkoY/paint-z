@@ -1,6 +1,6 @@
 # paint-z 与成熟绘图编辑器的能力对比
 
-分析日期为 2026-12-15，目标版本为 `0.7.10`。上游对照固定到下列提交，Paint.NET v5 API 另引用官方 SDK 示例。
+分析日期为 2026-12-15，目标版本为 `0.7.12`。上游对照固定到下列提交，Paint.NET v5 API 另引用官方 SDK 示例。
 
 ## 结论
 
@@ -22,7 +22,7 @@ FileType 或硬隔离。剩余缺口包括完整 Paint.NET API/FileType/GPU
 
 0.7.10 增加标准 8-bit PSD 用户蒙版导入：蒙版默认值、相对位置、禁用与反相标志会影响图层 alpha；蒙版以像素形式烘焙，不支持后续编辑或无损往返。
 
-0.7.11 扩展 PSD 导入到 16-bit 通道：RGB、alpha 与用户蒙版按 `(sample*255+32767)/65535` 舍入为 8-bit，raw 与 PackBits 行均支持；导出仍为 8-bit。
+0.7.11 扩展 PSD 导入到 16-bit 通道：RGB、alpha 与用户蒙版按 `(sample*255+32767)/65535` 舍入为 8-bit，raw 与 PackBits 行均支持；导出仍为 8-bit。0.7.12 增加 RGB、alpha 与用户蒙版的 16-bit PackBits 端到端回归用例。
 
 ## 依据与边界
 
