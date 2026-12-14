@@ -69,7 +69,14 @@ const Roi = struct { x: u32, y: u32, width: u32, height: u32 };
 const JsonResponse = struct { protocolVersion: u32, width: u32, height: u32, pixels: []const u8 };
 const JsonDescription = struct { protocolVersion: u32, typeName: []const u8, properties: []const JsonProperty };
 const JsonCatalog = struct { protocolVersion: u32, effects: []const []const u8 };
-const JsonProperty = struct { name: []const u8, kind: []const u8, defaultValue: []const u8, choices: []const []const u8 };
+const JsonProperty = struct {
+    name: []const u8,
+    kind: []const u8,
+    defaultValue: []const u8,
+    choices: []const []const u8,
+    minimumValue: ?f64 = null,
+    maximumValue: ?f64 = null,
+};
 
 pub fn encodeRequest(allocator: Allocator, type_name: []const u8, surface: Surface, rgba: []const u8, roi: Roi, properties: []const PropertyValue) ![]u8 {
     var output: std.Io.Writer.Allocating = .init(allocator);
@@ -147,8 +154,29 @@ pub fn describe(allocator: Allocator, io: Io, options: Options) ![]u8 {
     for (parsed.value.properties) |property| {
         if (property.name.len == 0 or !validPropertyKind(property.kind)) return error.InvalidHostResponse;
         if (!std.mem.eql(u8, property.kind, "enum") and property.choices.len != 0) return error.InvalidHostResponse;
+        if (!validPropertyBounds(property)) return error.InvalidHostResponse;
     }
     return response;
+}
+
+fn validPropertyBounds(property: JsonProperty) bool {
+    if (property.minimumValue == null and property.maximumValue == null) return true;
+    if (!std.mem.eql(u8, property.kind, "number")) return false;
+    if (property.minimumValue) |minimum| if (!std.math.isFinite(minimum)) return false;
+    if (property.maximumValue) |maximum| if (!std.math.isFinite(maximum)) return false;
+    if (property.minimumValue) |minimum| {
+        if (property.maximumValue) |maximum| if (minimum > maximum) return false;
+    }
+    return true;
+}
+
+test "classic effect property bounds must be finite ordered number metadata" {
+    const number = JsonProperty{ .name = "Steps", .kind = "number", .defaultValue = "2", .choices = &.{}, .minimumValue = 0, .maximumValue = 10 };
+    try std.testing.expect(validPropertyBounds(number));
+    try std.testing.expect(validPropertyBounds(.{ .name = "Other", .kind = "number", .defaultValue = "0", .choices = &.{} }));
+    try std.testing.expect(!validPropertyBounds(.{ .name = "Steps", .kind = "number", .defaultValue = "2", .choices = &.{}, .minimumValue = 11, .maximumValue = 10 }));
+    try std.testing.expect(!validPropertyBounds(.{ .name = "Steps", .kind = "enum", .defaultValue = "0", .choices = &.{}, .minimumValue = 0 }));
+    try std.testing.expect(!validPropertyBounds(.{ .name = "Steps", .kind = "number", .defaultValue = "0", .choices = &.{}, .minimumValue = std.math.nan(f64) }));
 }
 
 pub fn listEffects(allocator: Allocator, io: Io, options: Options) ![]u8 {

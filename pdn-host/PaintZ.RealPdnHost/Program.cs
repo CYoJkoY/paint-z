@@ -163,7 +163,9 @@ static PropertyDescriptor[] DescribeProperties(object effect, Type effectType)
         var value = valueProperty.GetValue(property);
         var kind = valueType.IsEnum ? "enum" : valueType == typeof(bool) ? "boolean"
             : IsNumeric(valueType) ? "number" : "unsupported";
-        descriptors.Add(new PropertyDescriptor(name, kind, value?.ToString() ?? string.Empty, choices));
+        var minimumValue = kind == "number" ? ReadNumericBound(property, "MinValue") : null;
+        var maximumValue = kind == "number" ? ReadNumericBound(property, "MaxValue") : null;
+        descriptors.Add(new PropertyDescriptor(name, kind, value?.ToString() ?? string.Empty, choices, minimumValue, maximumValue));
     }
     return descriptors.ToArray();
 }
@@ -218,6 +220,7 @@ static object? CreateConfigToken(object effect, Type effectType, Assembly effect
         var converted = ConvertPropertyValue(name, value, valueType);
         if (valueType.IsEnum && !choices.Contains(converted.ToString()!))
             throw new InvalidDataException($"Unavailable option for '{name}'.");
+        if (!valueType.IsEnum && IsNumeric(valueType)) ValidateNumericRange(name, converted, property);
         valueProperty.SetValue(property, converted);
     }
 
@@ -225,6 +228,26 @@ static object? CreateConfigToken(object effect, Type effectType, Assembly effect
     var constructor = tokenType.GetConstructors(BindingFlags.Instance | BindingFlags.Public)
         .Single(candidate => candidate.GetParameters().Length == 1 && candidate.GetParameters()[0].ParameterType == collectionType);
     return constructor.Invoke([properties]);
+}
+
+static double? ReadNumericBound(object property, string name)
+{
+    var boundProperty = property.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
+    if (boundProperty?.GetMethod is null) return null;
+    var value = boundProperty.GetValue(property);
+    if (value is null || !IsNumeric(value.GetType())) return null;
+    var numeric = Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture);
+    if (!double.IsFinite(numeric)) throw new InvalidDataException($"Property {name} must be finite.");
+    return numeric;
+}
+
+static void ValidateNumericRange(string name, object value, object property)
+{
+    var numeric = Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture);
+    var minimum = ReadNumericBound(property, "MinValue");
+    var maximum = ReadNumericBound(property, "MaxValue");
+    if ((minimum is not null && numeric < minimum.Value) || (maximum is not null && numeric > maximum.Value))
+        throw new InvalidDataException($"Property '{name}' is outside its declared range.");
 }
 
 static object ConvertPropertyValue(string name, JsonElement value, Type valueType)
@@ -342,7 +365,7 @@ static void UnpackBgra(uint bgra, byte[] rgba, int offset)
 sealed record Roi(int X, int Y, int Width, int Height);
 sealed record Request(int ProtocolVersion, string TypeName, int Width, int Height, Roi Roi, Dictionary<string, JsonElement> Properties, string Pixels, string Action = "render");
 sealed record Response(int ProtocolVersion, int Width, int Height, string Pixels);
-sealed record PropertyDescriptor(string Name, string Kind, string DefaultValue, string[] Choices);
+sealed record PropertyDescriptor(string Name, string Kind, string DefaultValue, string[] Choices, double? MinimumValue, double? MaximumValue);
 sealed record DescribeResponse(int ProtocolVersion, string TypeName, PropertyDescriptor[] Properties);
 
 sealed class EffectServiceProvider(object enumLocalizerFactory) : IServiceProvider
