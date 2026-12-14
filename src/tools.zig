@@ -533,6 +533,28 @@ test "dodge and burn tonal ranges protect pixels outside their band" {
     try std.testing.expect(surface.get(6, 1).red > 230);
 }
 
+test "dodge and burn respond to brush opacity and per-sample pressure" {
+    var full = try Surface.init(std.testing.allocator, 5, 1);
+    defer full.deinit();
+    var low_pressure = try Surface.init(std.testing.allocator, 5, 1);
+    defer low_pressure.deinit();
+    var low_opacity = try Surface.init(std.testing.allocator, 5, 1);
+    defer low_opacity.deinit();
+    const base = Color.rgba(80, 120, 40, 255);
+    try full.set(2, 0, base);
+    try low_pressure.set(2, 0, base);
+    try low_opacity.set(2, 0, base);
+    const full_pressure = [_]Point{.{ .horizontal = 2.5, .vertical = 0.5, .pressure = 1 }};
+    const quarter_pressure = [_]Point{.{ .horizontal = 2.5, .vertical = 0.5, .pressure = 0.25 }};
+    try dodgeBurn(&full, &full_pressure, .dodge, .midtones, 1, .{ .diameter = 3, .hardness = 1 });
+    try dodgeBurn(&low_pressure, &quarter_pressure, .dodge, .midtones, 1, .{ .diameter = 3, .hardness = 1 });
+    try dodgeBurn(&low_opacity, &full_pressure, .dodge, .midtones, 1, .{ .diameter = 3, .hardness = 1, .opacity = 64 });
+    try std.testing.expect(full.get(2, 0).red > low_pressure.get(2, 0).red);
+    try std.testing.expect(full.get(2, 0).green > low_opacity.get(2, 0).green);
+    try std.testing.expectEqual(base.alpha, low_pressure.get(2, 0).alpha);
+    try std.testing.expectEqual(base.alpha, low_opacity.get(2, 0).alpha);
+}
+
 test "dodge tonal ranges follow HSL lightness, not luminance" {
     var shadows = try Surface.init(std.testing.allocator, 3, 1);
     defer shadows.deinit();

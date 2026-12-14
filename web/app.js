@@ -824,7 +824,7 @@ function setZoom(value) {
 function addToolButton(parent, [tool, name, shortcut, icon], tonal = false) {
   const button = document.createElement('button');
   button.dataset.tool = tool;
-  button.title = `${name}${shortcut ? ` (${shortcut})` : ''}${tonal ? ' · 在画布上拖动以调整已有颜色' : ''}`;
+  button.title = `${name}${shortcut ? ` (${shortcut})` : ''}${tonal ? ' · 用笔刷在画布上涂抹，调整已有像素的明暗' : ''}`;
   button.setAttribute('aria-label', name);
   if (tonal) {
     const symbol = document.createElement('span');
@@ -847,6 +847,9 @@ tonalTools.setAttribute('aria-label', '明暗工具');
 const tonalHeading = document.createElement('h2');
 tonalHeading.textContent = '明暗';
 tonalTools.append(tonalHeading);
+const tonalDescription = document.createElement('p');
+tonalDescription.textContent = '涂抹高光与阴影';
+tonalTools.append(tonalDescription);
 for (const entry of tools.filter(([tool]) => ['dodge', 'burn'].includes(tool))) addToolButton(tonalTools, entry, true);
 for (const entry of tools) {
   if (['dodge', 'burn'].includes(entry[0])) continue;

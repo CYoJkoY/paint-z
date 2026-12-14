@@ -62,6 +62,8 @@ try {
   assert.equal(await page.locator('.tonal-tools [data-tool="dodge"]').isVisible(), true, 'Dodge is presented in the dedicated left-side tonal tool group');
   assert.equal(await page.locator('.tonal-tools [data-tool="burn"]').getAttribute('aria-label'), '变暗');
   assert.equal(await page.locator('[data-tool="dodge"]').getAttribute('aria-label'), '变亮');
+  assert.match(await page.locator('.tonal-tools').textContent(), /涂抹高光与阴影/);
+  assert.match(await page.locator('[data-tool="dodge"]').getAttribute('title'), /用笔刷在画布上涂抹/);
   assert.equal(await page.locator('#strength-label').isVisible(), true);
   assert.equal(await page.locator('#tone-range-label').isVisible(), true);
   assert.match(await page.locator('#tone-range-label').textContent(), /目标色调/);
@@ -74,6 +76,15 @@ try {
   await page.mouse.up();
   const afterDodge = await page.evaluate(() => document.getElementById('canvas').getContext('2d').getImageData(120, 90, 1, 1).data[1]);
   assert.ok(afterDodge > beforeDodge, 'Dodge lightens painted pixels');
+  await command({ op: 'undo' });
+  await page.locator('[data-tool="burn"]').click();
+  const beforeBurn = await page.evaluate(() => document.getElementById('canvas').getContext('2d').getImageData(120, 90, 1, 1).data[0]);
+  await page.mouse.move(dodgeBounds.x + 120, dodgeBounds.y + 90);
+  await page.mouse.down();
+  await page.mouse.move(dodgeBounds.x + 124, dodgeBounds.y + 92, { steps: 2 });
+  await page.mouse.up();
+  const afterBurn = await page.evaluate(() => document.getElementById('canvas').getContext('2d').getImageData(120, 90, 1, 1).data[0]);
+  assert.ok(afterBurn < beforeBurn, 'Burn darkens painted pixels');
   await command({ op: 'undo' });
   await command({ op: 'rectangle', horizontal: 118, vertical: 89, right: 121, bottom: 91, filled: true, color: '#ffffff' });
   await page.locator('[data-tool="liquify"]').click();
