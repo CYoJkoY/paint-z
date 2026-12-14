@@ -28,9 +28,14 @@ type 1 divider；普通层保持像素通道记录。组名使用 `luni` Unicode
 
 - 嵌套图层组可以通过 PSD 自身读写器往返；组与子层顺序、名称、可见性、
   不透明度和子层像素均有回归覆盖。
-- 输出依赖 PSD section divider 记录和 pass-through 混合键。当前证据是本项目
-  编码器与解码器之间的测试；尚未用 Photoshop、GIMP、Krita 或独立 PSD 解析器
-  验证外部互操作，外部读取验证仍是限制。
+- 输出依赖 PSD section divider 记录和 pass-through 混合键。除本项目编码器与
+  解码器之间的测试外，已用独立解析器 psd-tools 1.28.0 读取导出的 2×2 样本：
+  组被识别为可展开组（`is_group()`、`open_folder` 为真，混合模式 normal，
+  不透明度 255），子层“子图层”归属该组，背景层在根下，合成图尺寸与像素
+  正常。psd-tools 的 `Group.name` 取结束 divider 记录，故显示
+  `</Layer group>`；起始边界记录携带的 `luni` 名称是“文件夹”，Photoshop
+  本身的组名语义也是如此，这不是导出缺陷。Photoshop、GIMP、Krita 中的实际
+  打开验证仍是限制。
 - 蒙版、剪切、混合范围、非 pass-through 组模式和其他既有限制不变。
 
 ## Testing
