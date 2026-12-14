@@ -852,7 +852,6 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
                 if (!saw_frame) return error.InvalidJpeg;
                 var cursor: usize = 0;
                 if (payload.len < 1) return error.TruncatedJpeg;
-                if (component_count == 4 and adobe_transform == 2) return error.UnsupportedJpegColorSpace;
                 const count = payload[cursor];
                 cursor += 1;
                 if (count == 0 or count > component_count or cursor + @as(usize, count) * 2 + 3 > payload.len or (!progressive and count != component_count)) return error.InvalidJpeg;
@@ -1022,11 +1021,29 @@ test "CMYK JPEG with Adobe marker converts to RGB" {
     try std.testing.expectEqual(@as(u8, 121), pixel.green);
     try std.testing.expectEqual(@as(u8, 80), pixel.blue);
     bytes[17] = 2;
-    try std.testing.expectError(error.UnsupportedJpegColorSpace, decode(std.testing.allocator, bytes[0..size]));
+    // Transform 2 is YCCK, which now decodes instead of being rejected.
+    var ycck = try decode(std.testing.allocator, bytes[0..size]);
+    defer ycck.deinit();
+}
+
+test "YCCK JPEG with Adobe transform 2 converts to RGB" {
+    const encoded = "/9j/7gAOQWRvYmUAZAAAAAAA/9sAQwADAgIDAgIDAwMDBAMDBAUIBQUEBAUKBwcGCAwKDAwLCgsLDQ4SEA0OEQ4LCxAWEBETFBUVFQwPFxgWFBgSFBUU/8AAFAgACAAIBEMRAE0RAFkRAEsRAP/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/aAA4EQwBNAFkASwAAPwD9OK+PK/QOvuiv/9k=";
+    var bytes: [encoded.len]u8 = undefined;
+    const decoder = std.base64.standard.Decoder;
+    const size = try decoder.calcSizeForSlice(encoded);
+    try decoder.decode(bytes[0..size], encoded);
+    var image = try decode(std.testing.allocator, bytes[0..size]);
+    defer image.deinit();
+    // Pillow converts the same 8x8 CMYK(10,200,30,40) sample to (207,46,190).
+    const pixel = image.get(4, 4);
+    try std.testing.expectApproxEqAbs(@as(f32, 207), @as(f32, @floatFromInt(pixel.red)), 3);
+    try std.testing.expectApproxEqAbs(@as(f32, 46), @as(f32, @floatFromInt(pixel.green)), 3);
+    try std.testing.expectApproxEqAbs(@as(f32, 190), @as(f32, @floatFromInt(pixel.blue)), 3);
 }
 
 /// Convert one decoded component sample set to RGB. Three-component files are
-/// YCbCr and four-component Adobe transform 0 data is inverted CMYK.
+/// YCbCr, four-component Adobe transform 0 data is inverted CMYK, and
+/// four-component Adobe transform 2 data is YCCK.
 fn componentColor(components: []const Component, allocation: Allocation, component_count: u8, adobe_transform: ?u8, column: usize, row: usize) [3]f32 {
     const first = sampleComponent(components[0], allocation, column, row);
     if (component_count == 1) return .{ first, first, first };
@@ -1038,6 +1055,20 @@ fn componentColor(components: []const Component, allocation: Allocation, compone
         return .{ first + 1.402 * red_difference, first - 0.344136 * blue_difference - 0.714136 * red_difference, first + 1.772 * blue_difference };
     }
     const fourth = sampleComponent(components[3], allocation, column, row);
+    if (adobe_transform == 2) {
+        // YCCK stores the CMY channels as YCbCr; converting to RGB gives the
+        // inverted CMY channels, which combine with K like CMYK below.
+        const blue_difference = second - 128;
+        const red_difference = third - 128;
+        const red = std.math.clamp(first + 1.402 * red_difference, 0, 255);
+        const green = std.math.clamp(first - 0.344136 * blue_difference - 0.714136 * red_difference, 0, 255);
+        const blue = std.math.clamp(first + 1.772 * blue_difference, 0, 255);
+        return .{
+            red * (255 - fourth) / 255,
+            green * (255 - fourth) / 255,
+            blue * (255 - fourth) / 255,
+        };
+    }
     const adobe_cmyk = adobe_transform == 0;
     const cyan = if (adobe_cmyk) 255 - first else first;
     const magenta = if (adobe_cmyk) 255 - second else second;

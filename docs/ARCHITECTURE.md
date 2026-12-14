@@ -280,7 +280,7 @@ codecs. `src/jpeg.zig` encodes baseline 4:4:4 JPEG and decodes 8-bit baseline an
 progressive Huffman streams: DQT/DHT/SOF0-2/SOS parsing, canonical Huffman tables,
 inverse DCT and nearest-neighbour chroma upsampling to opaque RGB. Restart
 intervals are decoded with sequence-checked RST markers and reset DC predictors.
-Adobe transform 0 CMYK is converted to RGB; Adobe YCCK and 12-bit precision remain
+Adobe transform 0 CMYK and transform 2 YCCK are converted to RGB; 12-bit precision remains
 unsupported.
 `src/gif.zig` decodes GIF87a/GIF89a stills and animations (global and local
 colour tables, transparency, interlacing, frame disposal, delays) and encodes a
