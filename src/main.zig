@@ -169,8 +169,8 @@ fn applyCloneStamp(editor: *paintz.Editor, arguments: []const []const u8) !void 
     const value_count = arguments.len - @intFromBool(sample_merged or sample_layer != null);
     const point_count = @divTrunc(value_count - 3, 2);
     if (value_count - 3 != point_count * 2 or point_count == 0) return error.MissingArgument;
-    const points = try document.allocator.alloc(paintz.tools.Point, point_count);
-    defer document.allocator.free(points);
+    const points = try editor.document.allocator.alloc(paintz.tools.Point, point_count);
+    defer editor.document.allocator.free(points);
     for (points, 0..) |*point, index| point.* = .{ .horizontal = try parseFloat(arguments[index * 2]), .vertical = try parseFloat(arguments[index * 2 + 1]) };
     var session: frontend.Session = .{ .editor = editor.* };
     defer editor.* = session.editor;

@@ -5,6 +5,7 @@ pub const blend = @import("blend.zig");
 pub const Surface = @import("surface.zig").Surface;
 pub const surface = @import("surface.zig");
 pub const Document = @import("document.zig").Document;
+pub const Offset = @import("document.zig").Offset;
 pub const Editor = @import("history.zig").Editor;
 pub const tools = @import("tools.zig");
 pub const codec = @import("codec.zig");
