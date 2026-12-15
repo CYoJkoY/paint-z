@@ -168,8 +168,15 @@ jobs:
         run: |
           $portable = Get-ChildItem -Path 'desktop/dist' -Filter '*-portable.exe' | Select-Object -First 1
           if (-not $portable) { throw 'Windows portable executable not found' }
-          & $portable.FullName --smoke-test
-          if ($LASTEXITCODE -ne 0) { throw "Windows portable smoke test failed with exit code $LASTEXITCODE" }
+          $portableOut = Join-Path $env:RUNNER_TEMP 'portable.out.log'
+          $portableErr = Join-Path $env:RUNNER_TEMP 'portable.err.log'
+          $portableApp = Start-Process -FilePath $portable.FullName -ArgumentList '--smoke-test' -Wait -PassThru `
+            -RedirectStandardOutput $portableOut -RedirectStandardError $portableErr
+          Get-Content -LiteralPath $portableOut -ErrorAction SilentlyContinue | Write-Output
+          Get-Content -LiteralPath $portableErr -ErrorAction SilentlyContinue | Write-Output
+          if ($portableApp.ExitCode -ne 0) {
+            throw "Windows portable smoke test failed with exit code $($portableApp.ExitCode)"
+          }
           $portableData = Join-Path $portable.DirectoryName 'paint-z-data'
           if (-not (Test-Path -LiteralPath $portableData)) {
             throw "Portable data directory was not created beside the executable: $portableData"
@@ -188,8 +195,15 @@ jobs:
           if (-not (Test-Path -LiteralPath $installed)) {
             throw "Installed executable not found: $installed"
           }
-          & $installed --smoke-test
-          if ($LASTEXITCODE -ne 0) { throw "Installed Windows app smoke test failed with exit code $LASTEXITCODE" }
+          $installedOut = Join-Path $env:RUNNER_TEMP 'installed.out.log'
+          $installedErr = Join-Path $env:RUNNER_TEMP 'installed.err.log'
+          $installedApp = Start-Process -FilePath $installed -ArgumentList '--smoke-test' -Wait -PassThru `
+            -RedirectStandardOutput $installedOut -RedirectStandardError $installedErr
+          Get-Content -LiteralPath $installedOut -ErrorAction SilentlyContinue | Write-Output
+          Get-Content -LiteralPath $installedErr -ErrorAction SilentlyContinue | Write-Output
+          if ($installedApp.ExitCode -ne 0) {
+            throw "Installed Windows app smoke test failed with exit code $($installedApp.ExitCode)"
+          }
       - name: Create macOS app icon
         if: matrix.platform == 'mac'
         working-directory: desktop
@@ -248,13 +262,13 @@ jobs:
           deb="$(find desktop/dist -maxdepth 1 -name '*.deb' -print -quit)"
           test -n "$deb"
           dpkg-deb -c "$deb" > "$RUNNER_TEMP/paint-z-deb-contents.txt"
-          grep -E '/paint-z$' "$RUNNER_TEMP/paint-z-deb-contents.txt" >/dev/null
+          grep -E '/paint-z-desktop$' "$RUNNER_TEMP/paint-z-deb-contents.txt" >/dev/null
           grep -E '/applications/.*\.desktop$' "$RUNNER_TEMP/paint-z-deb-contents.txt" >/dev/null
-          grep -E '/icons/.*paint-z\.png$' "$RUNNER_TEMP/paint-z-deb-contents.txt" >/dev/null
+          grep -E '/icons/.*paint-z-desktop\.png$' "$RUNNER_TEMP/paint-z-deb-contents.txt" >/dev/null
           sudo apt-get update
           sudo apt-get install -y "$deb"
           package="$(dpkg-deb -f "$deb" Package)"
-          executable="$(dpkg-query -L "$package" | grep -E '/paint-z$' | head -n 1)"
+          executable="$(dpkg-query -L "$package" | grep -E '/paint-z-desktop$' | head -n 1)"
           test -n "$executable"
           desktop_file="$(dpkg-query -L "$package" | grep -E '/applications/.*\.desktop$' | head -n 1)"
           test -f "$desktop_file"
