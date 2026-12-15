@@ -91,7 +91,10 @@ public sealed class VectorOffset : PropertyBasedEffect
 
     protected override PropertyCollection OnCreatePropertyCollection() => new(
     [
-        new DoubleVectorProperty("Offset", new(0, 0), new(-1, -2), new(1, 2)),
+        new DoubleVectorProperty("Offset",
+            new PaintDotNet.Rendering.Vector2Double(0, 0),
+            new PaintDotNet.Rendering.Vector2Double(-1, -2),
+            new PaintDotNet.Rendering.Vector2Double(1, 2)),
     ]);
 
     protected override void OnRender(Rectangle[] regions, int startIndex, int length)
