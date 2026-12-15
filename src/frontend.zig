@@ -849,7 +849,7 @@ test "gradient command passes the requested kind through the session" {
 test "two-colour gradients honour repeat and dither without explicit stops" {
     var session = try Session.init(std.testing.allocator, 9, 1);
     defer session.deinit();
-    var command: Command = .{ .op = .gradient, .right = 4, .color = "#000000", .secondary = "#ffffff", .gradient_repeat = .mirror };
+    var command: Command = .{ .op = .gradient, .right = 4, .bottom = 0, .color = "#000000", .secondary = "#ffffff", .gradient_repeat = .mirror };
     try session.apply(command, &.{});
     try std.testing.expectEqual(32, session.editor.document.activePixels().get(0, 0).red);
     try std.testing.expectEqual(32, session.editor.document.activePixels().get(7, 0).red);
