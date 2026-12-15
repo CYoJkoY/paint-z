@@ -1,6 +1,6 @@
 {
   "name": "paint-z-desktop",
-  "version": "0.7.33",
+  "version": "0.7.35",
   "private": true,
   "description": "Desktop shell for the paint-z WebAssembly editor",
   "author": "paint-z contributors",
@@ -52,6 +52,7 @@
     "nsis": {
       "oneClick": true,
       "perMachine": false,
+      "runAfterFinish": false,
       "artifactName": "${productName}-${version}-windows-${arch}-setup.${ext}"
     },
     "portable": {

@@ -50,14 +50,17 @@ For most users, download the desktop package for your system from the
   `paint-z-<version>-macos-arm64.dmg`.
 - **Linux:** double-click the `.AppImage` after allowing it to run as an
   application, or open the `.deb` in your desktop package installer, which
-  installs required system libraries. Downloads
+  installs required system libraries and adds a desktop launcher. Downloads
   are named `paint-z-<version>-linux-x64.AppImage` and
   `paint-z-<version>-linux-x64.deb`.
 
 These desktop packages open the drawing workspace directly. You do not need
 to install Zig or Node.js or start a local web server. The WebAssembly archive
 is intended for web hosting; browsers cannot open its modules and Wasm directly
-from `file://`.
+from `file://`. GitHub Actions launches the packaged Windows setup/portable
+apps, macOS disk image app, and Linux AppImage/deb builds before uploading
+them, so a release is only published after the editor initializes in every
+platform package.
 
 Repository owners can enable trusted installs by adding the signing secrets
 `WINDOWS_CERTIFICATE` (base64 PFX) and `WINDOWS_CERTIFICATE_PASSWORD`, plus
