@@ -403,7 +403,12 @@ the versioned XML metadata, a minimal NRBF stream (`SerializedStreamHeader`,
 one uncompressed `MemoryBlock` per layer in 1 MiB big-endian chunks. Blend
 modes map to Paint.NET's numeric encoding; layer offsets are baked into a
 full-document BGRA surface so the file opens in place. Groups and blend modes
-outside the Paint.NET 4 set are rejected rather than flattened.
+outside the Paint.NET 4 set are rejected rather than flattened by default.
+`encodeRasterizedGroups` (exposed through `convert --rasterize-groups` and the
+browser PDN export option) instead writes only top-level layers and composites
+each group's visible children, with the group's own offset, into one bitmap
+layer. Group opacity and blend mode therefore live in that merged layer, and
+child layers are no longer separately editable in Paint.NET.
 
 ## Front ends
 

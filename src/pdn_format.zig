@@ -666,18 +666,31 @@ fn writePdnLayer(writer: *Writer, layer: anytype, width: u32, height: u32, id: i
     try writer.primitive(8, code);
 }
 
-fn encodeInternal(allocator: Allocator, document: Document) ![]u8 {
+fn encodeInternal(allocator: Allocator, document: Document, rasterize_groups: bool) ![]u8 {
     if (document.width == 0 or document.height == 0 or document.layers.items.len == 0 or document.layers.items.len > 256) return error.InvalidPdnDocument;
-    const total_pixels = @as(u64, document.width) * document.height * @as(u64, @intCast(document.layers.items.len));
-    if (total_pixels > @import("surface.zig").max_pixels) return error.PdnTooLarge;
+    var layer_count: usize = 0;
     for (document.layers.items) |layer| {
-        if (layer.group or layer.parent != null) return error.UnsupportedPdnGroups;
+        if (!rasterize_groups and (layer.group or layer.parent != null)) return error.UnsupportedPdnGroups;
+        if (layer.parent != null) {
+            var ancestor = layer.parent;
+            var depth: usize = 0;
+            while (ancestor) |id| {
+                const parent = document.layers.items[document.layerIndex(id) orelse return error.InvalidParent];
+                if (!parent.group or depth >= 32) return error.InvalidParent;
+                ancestor = parent.parent;
+                depth += 1;
+            }
+            continue;
+        }
+        layer_count += 1;
         _ = try pdnBlendMode(layer.mode);
     }
+    const total_pixels = @as(u64, document.width) * document.height * layer_count;
+    if (total_pixels > @import("surface.zig").max_pixels) return error.PdnTooLarge;
 
     var writer = Writer{ .allocator = allocator };
     defer writer.deinit();
-    const header = try std.fmt.allocPrint(allocator, "<pdnImage width=\"{d}\" height=\"{d}\" layers=\"{d}\" savedWithVersion=\"4.21.6589.7045\"></pdnImage>", .{ document.width, document.height, document.layers.items.len });
+    const header = try std.fmt.allocPrint(allocator, "<pdnImage width=\"{d}\" height=\"{d}\" layers=\"{d}\" savedWithVersion=\"4.21.6589.7045\"></pdnImage>", .{ document.width, document.height, layer_count });
     defer allocator.free(header);
     if (header.len > 0x00ff_ffff) return error.PdnHeaderTooLarge;
     try writer.raw("PDN3");
@@ -706,10 +719,12 @@ fn encodeInternal(allocator: Allocator, document: Document) ![]u8 {
     try writer.boolean(false);
     try writer.class(layers_id, "PaintDotNet.LayerList", 2, &.{ "parent", "ArrayList+_items", "ArrayList+_size", "ArrayList+_version" });
     try writer.reference(1);
-    try writer.objectArray(array_id, document.layers.items.len);
-    for (document.layers.items) |layer| try writePdnLayer(&writer, layer, document.width, document.height, writer.takeId());
-    try writer.primitive(8, @as(i32, @intCast(document.layers.items.len)));
-    try writer.primitive(8, @as(i32, @intCast(document.layers.items.len)));
+    try writer.objectArray(array_id, layer_count);
+    for (document.layers.items) |layer| {
+        if (layer.parent == null) try writePdnLayer(&writer, layer, document.width, document.height, writer.takeId());
+    }
+    try writer.primitive(8, @as(i32, @intCast(layer_count)));
+    try writer.primitive(8, @as(i32, @intCast(layer_count)));
     try writer.primitive(8, @as(i32, @intCast(document.width)));
     try writer.primitive(8, @as(i32, @intCast(document.height)));
     try writer.class(version_id, "System.Version", 2, &.{ "Major", "Minor", "Build", "Revision" });
@@ -722,7 +737,15 @@ fn encodeInternal(allocator: Allocator, document: Document) ![]u8 {
 
     const raw_layer_size = @as(u64, document.width) * document.height * 4;
     if (raw_layer_size > max_file_size) return error.PdnTooLarge;
-    for (document.layers.items) |layer| {
+    for (document.layers.items, 0..) |source, index| {
+        if (source.parent != null) continue;
+        var layer = source;
+        if (source.group) {
+            layer.pixels = try document.compositeGroupContents(index);
+            layer.offset_x = 0;
+            layer.offset_y = 0;
+        }
+        defer if (source.group) layer.pixels.deinit();
         try writer.byte(0);
         try writer.integer(u32, pdn_chunk_size, .big);
         var offset: usize = 0;
@@ -760,7 +783,11 @@ fn encodeInternal(allocator: Allocator, document: Document) ![]u8 {
 }
 
 pub fn encode(allocator: Allocator, document: Document) ![]u8 {
-    return encodeInternal(allocator, document);
+    return encodeInternal(allocator, document, false);
+}
+
+pub fn encodeRasterizedGroups(allocator: Allocator, document: Document) ![]u8 {
+    return encodeInternal(allocator, document, true);
 }
 
 test "PDN export round trips supported layer properties pixels and offsets" {
@@ -837,6 +864,30 @@ test "PDN export rejects unrepresentable groups and blend modes" {
     document.layers.items[0].group = false;
     document.layers.items[0].mode = .soft_light;
     try std.testing.expectError(error.UnsupportedPdnBlendMode, encode(std.testing.allocator, document));
+}
+
+test "PDN export rasterizes top level groups into bitmap layers on request" {
+    var document = try Document.init(std.testing.allocator, 4, 4);
+    defer document.deinit();
+    try document.layers.items[0].pixels.set(3, 3, .{ .red = 9, .green = 8, .blue = 7, .alpha = 255 });
+    try document.addLayer("Group");
+    const group_id = document.layers.items[document.active].id;
+    document.layers.items[document.active].group = true;
+    document.layers.items[document.active].offset_x = 1;
+    document.layers.items[document.active].offset_y = 1;
+    try document.addLayer("Child");
+    try document.setParent(document.active, group_id);
+    try document.layers.items[document.active].pixels.set(0, 0, .{ .red = 200, .green = 100, .blue = 50, .alpha = 255 });
+
+    try std.testing.expectError(error.UnsupportedPdnGroups, encode(std.testing.allocator, document));
+    const bytes = try encodeRasterizedGroups(std.testing.allocator, document);
+    defer std.testing.allocator.free(bytes);
+    var decoded = try decode(std.testing.allocator, bytes);
+    defer decoded.deinit();
+    try std.testing.expectEqual(@as(usize, 2), decoded.layers.items.len);
+    try std.testing.expect(decoded.layers.items[0].pixels.get(3, 3).eql(.{ .red = 9, .green = 8, .blue = 7, .alpha = 255 }));
+    try std.testing.expect(decoded.layers.items[1].pixels.get(1, 1).eql(.{ .red = 200, .green = 100, .blue = 50, .alpha = 255 }));
+    try std.testing.expect(decoded.layers.items[1].pixels.get(0, 0).eql(.transparent));
 }
 
 test "PDN export round trips layers spanning multiple chunk boundaries" {

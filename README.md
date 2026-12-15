@@ -99,7 +99,7 @@ paint-z info <file.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg|gif>
 paint-z export <input> <output>
 paint-z script <commands.txt> [output.png]
 paint-z demo [output.png]
-paint-z convert <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg|gif> <output.pzdoc|ora|pdn|png|ppm|bmp|tga|jpg|jpeg|gif>
+paint-z convert <input.pzdoc|pdn|ora|psd|png|ppm|bmp|tga|jpg|jpeg|gif> <output.pzdoc|ora|pdn|png|ppm|bmp|tga|jpg|jpeg|gif> [--rasterize-groups]
 paint-z import-layers <input-project> <layers-file> <output-project>
 paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value ...]
 paint-z pdn-list <dotnet> <host.dll> <paint.net-dir> <plugin.dll>
@@ -112,6 +112,8 @@ the document for single-image outputs (PNG RGBA, PPM opaque over white, BMP,
 TGA or JPEG) and keeps the layer stack for `.pzdoc`, OpenRaster `.ora` and
 Paint.NET `.pdn` outputs.
 `convert` decodes any supported input into a layered document first.
+`--rasterize-groups` is accepted only with a `.pdn` output and writes each
+top-level group as one flattened bitmap layer instead of rejecting it.
 `import-layers` appends layers from a `.pzdoc`, `.pdn`, `.psd`, `.ora` or
 supported raster file to an existing project and saves the result. The browser's
 Import button and Shift-drop use the same transactional core for layered formats;
@@ -171,7 +173,7 @@ committed to the undo history. See `examples/poster.txt`.
 | Command | Description |
 | --- | --- |
 | `new <w> <h>` | Replace the document with a blank one |
-| `open <file.pzdoc\|ora\|pdn\|png\|ppm\|bmp\|tga>` / `save <file.pzdoc\|ora\|pdn>` | Load any supported file / store a project, OpenRaster or Paint.NET document |
+| `open <file.pzdoc\|ora\|pdn\|png\|ppm\|bmp\|tga>` / `save <file.pzdoc\|ora\|pdn\|psd>` | Load any supported file / store a project, OpenRaster, Paint.NET or Photoshop document |
 | `layers <file>` | Append a supported image or layered document as one undoable layer import |
 | `add-layer <name>`, `duplicate-layer <i>`, `remove-layer <i>`, `move-layer <from> <to>`, `select-layer <i>` | Layer stack editing |
 | `rename-layer <i> <name>`, `layer-opacity <i> <0-255>`, `layer-blend <i> <mode>`, `layer-visible <i> <true\|false>` | Layer properties |
@@ -306,10 +308,13 @@ Export writes a Paint.NET 4 document (`PDN3` header, versioned XML header, an
 NRBF stream with one layer record per layer and uncompressed 1 MiB BGRA
 chunks). Layer name, visibility, opacity and blend mode are preserved and
 layer offsets are baked into a full-document surface, so the file opens at the
-right position in Paint.NET. Layer groups (or any layer with a parent) and the
-blend modes Paint.NET 4 cannot express are rejected with
-`UnsupportedPdnGroups`/`UnsupportedPdnBlendMode` instead of being flattened
-silently; text layers are written as their current raster pixels.
+right position in Paint.NET. By default layer groups (or any layer with a
+parent) are rejected with `UnsupportedPdnGroups` instead of being flattened
+silently; pass `--rasterize-groups` to `convert` (or check the browser export
+option) to merge each top-level group's visible contents into a single bitmap
+layer. Blend modes Paint.NET 4 cannot express are still rejected with
+`UnsupportedPdnBlendMode`; text layers are written as their current raster
+pixels.
 
 ## Photoshop PSD
 

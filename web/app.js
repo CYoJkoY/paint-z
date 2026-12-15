@@ -885,15 +885,33 @@ function newDocument(width, height) {
   catch (error) { status(error.message, true); }
 }
 
+function updateExportOptions() {
+  const format = element('export-format').value;
+  const grouped = format === 'pdn' && state.layers.some(layer => layer.group);
+  const consent = element('rasterize-groups');
+  element('export-groups').hidden = !grouped;
+  consent.checked = false;
+  consent.required = grouped;
+  element('export-note').textContent = grouped
+    ? 'PDN 副本会合并组内可见内容，子层无法单独编辑。要保留组结构，请选 PSD 或 OpenRaster。'
+    : ['ora', 'pdn', 'psd'].includes(format)
+      ? '保留图层、名称和透明度。文字转为像素，选区与锁定状态不保留。不支持的混合模式会阻止导出。'
+      : '导出可见图层的合成图像。使用“保存工程”保留可编辑图层。';
+}
+
 function exportImage() {
   const format = element('export-format').value;
   const name = element('export-name').value.replace(/[<>:"/\\|?*]/g, '_') || 'painting';
   try {
-    check(wasm.pz_encode({ png: 1, bmp: 2, tga: 3, ppm: 4, ora: 5, jpeg: 6, gif: 7, webp: 8 }[format]));
+    const rasterize = format === 'pdn' && element('rasterize-groups').checked;
+    check(wasm.pz_encode({ png: 1, bmp: 2, tga: 3, ppm: 4, ora: 5, jpeg: 6, gif: 7, webp: 8, pdn: rasterize ? 11 : 9, psd: 10 }[format]));
     const type = { ora: 'image/openraster', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }[format];
     download(resultBytes(), `${name}.${format === 'jpeg' ? 'jpg' : format}`, type);
-    status(format === 'ora' ? '已导出 OpenRaster 图层；文字转为像素，选区与锁定状态不保留' : `已导出 ${format.toUpperCase()} 合成图像`);
-  } catch (error) { status(error.message, true); }
+    const layered = { ora: 'OpenRaster', pdn: 'PDN', psd: 'PSD' }[format];
+    status(layered ? `已导出 ${layered} 图层${rasterize ? '，每个顶层组已合并为一层' : '，文字转为像素'}` : `已导出 ${format.toUpperCase()} 合成图像`);
+  } catch (error) {
+    status(/^Unsupported(Pdn|Psd)BlendMode$/.test(error.message) ? '此格式不支持当前混合模式，请改用保存工程。' : error.message, true);
+  }
 }
 
 async function openFile(file) {
@@ -903,7 +921,7 @@ async function openFile(file) {
     if (!file.size) throw new Error(documentMessages.empty);
     if (file.size > 256 * 1024 * 1024) throw new Error('文件超过 256 MB 限制');
     if (target) {
-      if (/\.(pzdoc|pdn|psd|ora)$/i.test(file.name)) {
+      if (/\.(pzdoc|pdn|psd|ora|dds|ppm|tga)$/i.test(file.name)) {
         const bytes = new Uint8Array(await file.arrayBuffer());
         if (target !== documents[activeDocument]) throw new Error(documentMessages.changed);
         const previousCount = state.layers.length;
@@ -1077,7 +1095,13 @@ element('open').onclick = () => { importAsLayer = false; element('file-input').c
 element('import').onclick = () => { importAsLayer = true; element('file-input').click(); };
 element('file-input').onchange = async () => { await openFile(element('file-input').files[0]); element('file-input').value = ''; };
 element('save').onclick = save;
-element('export').onclick = () => element('export-dialog').showModal();
+element('export-format').onchange = updateExportOptions;
+element('export').onclick = () => {
+  updateExportOptions();
+  const dialog = element('export-dialog');
+  dialog.returnValue = '';
+  dialog.showModal();
+};
 element('export-dialog').addEventListener('close', () => { if (element('export-dialog').returnValue === 'ok') exportImage(); });
 element('undo').onclick = () => command({ op: 'undo' });
 element('redo').onclick = () => command({ op: 'redo' });
