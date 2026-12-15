@@ -280,6 +280,7 @@ command({ op: 'gradient', horizontal: 8, vertical: 8, right: 16, bottom: 8, colo
 const radial = render();
 assert.ok(radial[(8 * 17 + 8) * 4] > radial[(8 * 17 + 12) * 4], 'radial gradient brightens toward its start point');
 assert.ok(radial[(8 * 17 + 12) * 4] > radial[(8 * 17 + 16) * 4], 'radial gradient keeps falling outward');
+command({ op: 'new', width: 17, height: 17 });
 command({ op: 'gradient', horizontal: 8, vertical: 8, right: 16, bottom: 8, color: '#ffffff', secondary: '#000000', gradient_kind: 'reflected' });
 const reflected = render();
 assert.equal(reflected[(8 * 17 + 4) * 4], reflected[(8 * 17 + 12) * 4], 'reflected gradient mirrors around the start point');
