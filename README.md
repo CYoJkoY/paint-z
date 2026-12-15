@@ -92,9 +92,8 @@ Real discovery is asserted for the sample GaussianBlurPlus plugin in
   the `Paint.NET.Plugin.SDK` `BitmapEffect` (CPU) as the replacement for the
   classic `Effect` base class and adds `GpuEffect` (Direct2D) APIs, none of
   which this host implements; property UI (IndirectUI),
-  `EffectConfigDialog`, FileType document loading/saving and GPU effects,
-per-pixel selection coverage and region-limited rendering, and non-Windows
-platforms remain unsupported. FileType bridging currently uses Paint.NET 5.2.1
+  `EffectConfigDialog`, per-pixel selection coverage inside the plugin and
+  non-Windows platforms remain unsupported. FileType bridging currently uses Paint.NET 5.2.1
 interfaces, accepts only BGRA32 documents with same-size bitmap layers, and
 does not yet transfer document/layer metadata, color profiles, groups, or save
 options. The process

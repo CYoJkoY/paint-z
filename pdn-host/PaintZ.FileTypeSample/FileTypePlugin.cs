@@ -18,7 +18,7 @@ public sealed class PaintZFileType(IFileTypeHost host)
     {
         LoadExtensions = [".pzsample"],
         SaveExtensions = [".pzsample"],
-        SupportsLayers = true,
+        SupportsSavingLayers = false,
     })
 {
     private const int MaximumDimension = 32768;

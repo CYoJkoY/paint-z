@@ -11,7 +11,6 @@ if (!paintNetDirectory) {
 
 const dotnet = process.env.PAINTZ_DOTNET || 'dotnet';
 const plugin = `${paintNetDirectory}/Effects/Flip.dll`;
-assert.ok(existsSync(plugin), `Paint.NET Flip.dll not found: ${plugin}`);
 const output = '.tmp_azskills-work-30a1ce605186e7441c3f75bb08bfc40e75ed92b382d77296919b188c978db3aa-pdn-real-artifacts';
 const build = spawnSync(dotnet, ['build', 'pdn-host/PaintZ.RealPdnHost/PaintZ.RealPdnHost.csproj', '--artifacts-path', output, '--nologo'], { encoding: 'utf8' });
 assert.equal(build.status, 0, `${build.stdout}\n${build.stderr}`);
@@ -102,6 +101,8 @@ for (const [label, request] of [
   assert.equal(failure.stdout, '', `${label} must not return partial output`);
 }
 
+console.log('PASS: FileType discovery, byte and pixel round trip, rejected inputs');
+assert.ok(existsSync(plugin), `Paint.NET Flip.dll not found: ${plugin}`);
 const pluginDirectory = `${output}/real-plugin`;
 mkdirSync(pluginDirectory, { recursive: true });
 const pluginCopy = `${pluginDirectory}/Flip.dll`;

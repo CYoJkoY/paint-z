@@ -2,6 +2,7 @@ using PaintDotNet;
 using PaintDotNet.ComponentModel;
 using PaintDotNet.FileTypes;
 using PaintDotNet.Imaging;
+using PaintDotNet.Rendering;
 using System.Reflection;
 using System.Runtime.InteropServices;
 
@@ -56,6 +57,8 @@ static class FileTypeBridge
                 if (fileType is null) throw new InvalidDataException("The FileType factory returned a null entry.");
                 using var info = fileType.Info;
                 if (!string.Equals(info.Name, request.FileTypeName, StringComparison.Ordinal)) continue;
+                if (request.Action == "filetype-save" && request.Layers!.Length > 1 && !info.SupportsSavingLayers)
+                    throw new NotSupportedException("This FileType cannot save multiple layers.");
                 if (selected is not null) throw new InvalidDataException("The FileType name is ambiguous.");
                 selected = fileType;
             }
