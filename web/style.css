@@ -12,6 +12,7 @@ input[type="range"] { width: 70px; }
 input[type="number"] { width: 62px; }
 input[type="color"] { width: 30px; height: 26px; padding: 1px; border: 0; background: none; cursor: pointer; }
 label { display: inline-flex; align-items: center; gap: 6px; }
+label[hidden] { display: none; }
 header { min-height: 66px; display: flex; gap: 24px; align-items: center; border-bottom: 2px solid var(--accent); padding: 10px 16px; background: #1c1e21; }
 .brand { display: flex; align-items: center; gap: 12px; color: inherit; text-decoration: none; flex-shrink: 0; }
 .brand b { font: 900 34px/1 "Arial Black", sans-serif; color: #f2eeea; background: var(--accent); width: 42px; height: 42px; text-align: center; padding-top: 3px; }
