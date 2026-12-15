@@ -143,11 +143,25 @@ fn convolve(source: Surface, horizontal: i32, vertical: i32, kind: Kind, radius:
     return result;
 }
 
+pub fn levelsTable(black: u8, white: u8, gamma: f64) ![256]u8 {
+    if (black >= white or !std.math.isFinite(gamma) or gamma <= 0 or gamma > 10) return error.InvalidEffectOptions;
+    var table: [256]u8 = undefined;
+    const span: f64 = @floatFromInt(white - black);
+    for (&table, 0..) |*value, index| {
+        const distance: f64 = @floatFromInt(std.math.clamp(index, black, white) - black);
+        value.* = byte(255 * std.math.pow(f64, distance / span, 1 / gamma));
+    }
+    return table;
+}
+
 pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const Selection) !Surface {
-    const table = if (kind == .curves) try curveTable(options.curve) else undefined;
+    const table: [256]u8 = switch (kind) {
+        .curves => try curveTable(options.curve),
+        .levels => try levelsTable(options.black, options.white, options.gamma),
+        else => undefined,
+    };
     if (!std.math.isFinite(options.amount) or @abs(options.amount) > 1000 or options.radius == 0 or options.radius > 32) return error.InvalidEffectOptions;
     if (kind == .gamma and (options.amount <= 0 or options.amount > 10)) return error.InvalidEffectOptions;
-    if (kind == .levels and (options.black >= options.white or !std.math.isFinite(options.gamma) or options.gamma <= 0 or options.gamma > 10)) return error.InvalidEffectOptions;
     if (kind == .posterize and (options.amount < 2 or options.amount > 256)) return error.InvalidEffectOptions;
     if (selection) |mask| if (mask.mask.width != source.width or mask.mask.height != source.height) return error.DimensionMismatch;
     var result = try source.clone();
@@ -166,9 +180,9 @@ pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const S
         const blue: f64 = @floatFromInt(original.blue);
         const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
         switch (kind) {
-            .curves => {
+            .curves, .levels => {
                 inline for (.{ "red", "green", "blue" }) |field| {
-                    if (options.channel == .rgb or std.mem.eql(u8, @tagName(options.channel), field)) @field(value, field) = table[@field(original, field)];
+                    if (kind == .levels or options.channel == .rgb or std.mem.eql(u8, @tagName(options.channel), field)) @field(value, field) = table[@field(original, field)];
                 }
             },
             .invert => {
@@ -203,7 +217,6 @@ pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const S
                     .contrast => (channel - 127.5) * @max(0, 1 + options.amount / 100) + 127.5,
                     .saturation => luminance + (channel - luminance) * @max(0, options.amount),
                     .gamma => 255 * std.math.pow(f64, channel / 255, 1 / options.amount),
-                    .levels => 255 * std.math.pow(f64, std.math.clamp((channel - @as(f64, @floatFromInt(options.black))) / @as(f64, @floatFromInt(options.white - options.black)), 0, 1), 1 / options.gamma),
                     .threshold => if (luminance >= options.amount) @as(f64, 255) else 0,
                     .posterize => @round(channel / 255 * (options.amount - 1)) * 255 / (options.amount - 1),
                     .noise => channel + (random.float(f64) * 2 - 1) * options.amount,
@@ -260,6 +273,15 @@ test "levels map black and white points with gamma and respect the selection" {
     try std.testing.expectEqual(@as(u8, 192), adjusted.get(2, 0).red);
     try std.testing.expectEqual(@as(u8, 255), adjusted.get(3, 0).red);
     try std.testing.expectError(error.InvalidEffectOptions, apply(source, .levels, .{ .black = 200, .white = 100 }, null));
+}
+
+test "levels lookup clips the input range before gamma" {
+    const lookup = try levelsTable(32, 224, 2);
+    try std.testing.expectEqual(@as(u8, 0), lookup[31]);
+    try std.testing.expectEqual(@as(u8, 128), lookup[80]);
+    try std.testing.expectEqual(@as(u8, 255), lookup[225]);
+    try std.testing.expectError(error.InvalidEffectOptions, levelsTable(32, 32, 1));
+    try std.testing.expectError(error.InvalidEffectOptions, levelsTable(0, 255, 0));
 }
 
 test "histogram weights visible alpha and selected coverage" {

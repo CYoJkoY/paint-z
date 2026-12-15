@@ -22,9 +22,15 @@ Requires Zig 0.17.1.
 zig build              # build the CLI into zig-out/bin/paint-z
 zig build test         # run every unit test (core library + CLI)
 zig build run -- help  # run without installing
-zig build -Doptimize=ReleaseSafe
+zig build --release=safe
 zig build web          # compile the Wasm core and copy the browser UI to zig-out/web
 ```
+
+Push a `vX.Y.Z` tag matching `build.zig.zon` to run the Release workflow.
+Download the seven versioned archives from the run's **Artifacts** section.
+They contain the CLI for Windows, Linux and macOS (x86_64 and ARM64) and
+the WebAssembly editor. `paint-z --version` prints the package version.
+The optional Windows Paint.NET host is built separately.
 
 The browser editor is served over HTTP (module scripts and WebAssembly cannot
 be loaded from `file://`):
@@ -249,8 +255,8 @@ the gradient tool keeps its last start/end handles so either endpoint can be
 dragged again with the same colours, geometry, repeat, stops, dithering and
 transparency options, as one undoable step;
 and dialogs for new/resize, text, effects (with a cancellable background
-preview, levels black/white/gamma fields and an interactive curves graph that
-draws the same monotone table the renderer uses), a
+preview, a shared levels and curves panel, overlaid RGB histogram, independent
+RGB/red/green/blue curves, five presets and black/white/gamma controls), a
 per-channel or luminance histogram of the composite, colour-profile
 assignment/conversion, export and shortcuts. It accepts drag-and-drop files
 (including `.ora`) and applies pen pressure per sample along a stroke.

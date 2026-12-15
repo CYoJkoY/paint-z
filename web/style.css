@@ -97,6 +97,19 @@ dialog input[type="number"] { width: 100px; }
 #curve-graph[hidden] { display: none; }
 #curve-graph:focus-visible { outline: 1px solid #97acbf; outline-offset: 2px; }
 .curve-tools { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; font-variant-numeric: tabular-nums; }
+#effects-dialog { padding: 16px 20px; }
+#effects-dialog h2 { margin: 0 0 12px; }
+#effects-dialog label { margin: 6px 0; min-width: 0; }
+#effects-dialog .dialog-actions { margin-top: 12px; }
+.curve-controls:not([hidden]) { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+#curve-graph[aria-readonly="true"] { cursor: default; pointer-events: none; }
+#adjustment-histogram { display: block; width: 100%; height: 48px; margin-top: 6px; background: #111416; }
+#levels-settings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; min-width: 0; border: 1px solid var(--edge); margin: 6px 0; padding: 0 8px; }
+#levels-settings input { width: 70px; }
+#levels-settings label, .curve-controls label { white-space: nowrap; }
+@media (max-width: 450px) { #levels-settings label, .curve-controls label { flex-direction: column; align-items: stretch; } #levels-settings input { width: 100%; } }
+#levels-settings legend { color: #acb3ba; }
+#levels-settings[hidden] { display: none; }
 #curve-help { color: #acb3ba; line-height: 1.5; }
 #curve-error { color: #ffada6; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }

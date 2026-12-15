@@ -37,6 +37,7 @@ let previewWorker = null;
 let gridSubdivision = 2;
 let gradientHandles = null;
 let curveEditor = null;
+let histogramBins = null;
 
 const tools = [
   ['stroke', '画笔', 'B', '●'], ['pencil', '铅笔', 'P', '\u270E'], ['erase', '橡皮', 'E', '▰'], ['picker', '取色', 'K', '◉'],
@@ -136,13 +137,15 @@ function refresh() {
 
 function drawHistogram() {
   if (!wasm.pz_histogram()) return;
-  const bins = JSON.parse(decoder.decode(resultBytes()));
-  const target = element('histogram');
+  histogramBins = JSON.parse(decoder.decode(resultBytes()));
+  paintHistogram(element('histogram'), histogramBins, element('histogram-channel').value);
+}
+
+function paintHistogram(target, bins, selected = 'rgb') {
   const chart = target.getContext('2d');
   chart.clearRect(0, 0, target.width, target.height);
   chart.fillStyle = '#111416'; chart.fillRect(0, 0, target.width, target.height);
-  const selected = element('histogram-channel')?.value || 'all';
-  const channels = [['red', '#ff5c56'], ['green', '#65d68a'], ['blue', '#5e9cff'], ['luminance', '#e6e2d8']].filter(([name]) => selected === 'all' || selected === name);
+  const channels = [['red', '#ff5c56'], ['green', '#65d68a'], ['blue', '#5e9cff'], ['luminance', '#e6e2d8']].filter(([name]) => selected === 'all' || selected === name || (selected === 'rgb' && name !== 'luminance'));
   const maximum = Math.max(1, ...channels.flatMap(([name]) => bins[name]));
   for (const [name, color] of channels) {
     chart.beginPath(); chart.strokeStyle = color; chart.globalAlpha = name === 'luminance' ? 0.9 : 0.55;
@@ -225,6 +228,7 @@ function preview(command) {
       previewWorker = null;
       worker.terminate();
       if (data.error) { status(data.error, true); return; }
+      if (data.histogram) paintHistogram(element('adjustment-histogram'), data.histogram);
       if (data.width === state.width && data.height === state.height) context.putImageData(new ImageData(new Uint8ClampedArray(data.pixels), data.width, data.height), 0, 0);
     };
     worker.onerror = (error) => { if (previewWorker === worker) { previewWorker = null; status(error.message, true); worker.terminate(); } };
@@ -756,19 +760,23 @@ function textRgba(operation) {
 }
 
 function effectCommand() {
-  const curve = element('effect-kind').value === 'curves' ? element('curve-points').value.trim().split(/\s+/).map((pair) => {
-    const [input, output] = pair.split(':').map(Number);
-    if (!Number.isInteger(input) || !Number.isInteger(output)) throw new Error(`曲线控制点无效：${pair}`);
-    return { input, output };
-  }) : undefined;
-  return { op: 'effect', effect: element('effect-kind').value, amount: +element('effect-amount').value, radius: +element('effect-radius').value, seed: +element('effect-seed').value, black: +element('effect-black').value, white: +element('effect-white').value, gamma: +element('effect-gamma').value, channel: element('curve-channel').value, curve };
+  if (!element('curve-editor').hidden) return curveEditor.command();
+  return { op: 'effect', effect: element('effect-kind').value, amount: +element('effect-amount').value, radius: +element('effect-radius').value, seed: +element('effect-seed').value };
 }
 
 function effectsPreview() {
   clearTimeout(previewTimer);
+  previewWorker?.terminate();
+  previewWorker = null;
+  const operation = effectCommand();
+  if (!operation || element('effects-dialog').querySelector('button[value="ok"]').disabled) {
+    restoreImage();
+    if (histogramBins) paintHistogram(element('adjustment-histogram'), histogramBins);
+    return;
+  }
   previewTimer = setTimeout(() => {
     if (!element('effects-dialog').open) return;
-    try { preview(effectCommand()); } catch (error) { status(error.message, true); }
+    preview(operation);
   }, 120);
 }
 
@@ -1222,24 +1230,33 @@ element('text-dialog').addEventListener('close', () => {
   const operation = { op: 'text', as_layer: textIsNew, name: '文字', content: element('text-content').value, size: +element('text-size').value, font_family: element('text-font').value, bold: element('text-bold').checked, italic: element('text-italic').checked, alignment: element('text-alignment').value, horizontal: +element('text-x').value, vertical: +element('text-y').value, color: element('color').value };
   command(operation, textRgba(operation));
 });
+let freshAdjustment = true;
+function showEffectSettings() {
+  const adjustment = ['curves', 'levels'].includes(element('effect-kind').value);
+  element('curve-editor').hidden = !adjustment;
+  element('effect-settings').hidden = adjustment;
+  for (const input of element('effect-settings').querySelectorAll('input')) input.disabled = adjustment;
+  element('levels-settings').disabled = element('levels-settings').hidden = !adjustment;
+  element('curve-points').disabled = !adjustment;
+  element('effects-dialog').querySelector('button[value="ok"]').disabled = false;
+  if (adjustment) {
+    curveEditor.sync(freshAdjustment);
+    freshAdjustment = false;
+  } else effectsPreview();
+}
 element('effects').onclick = () => {
+  element('effects-dialog').returnValue = '';
   element('effects-dialog').showModal();
-  const curves = element('effect-kind').value === 'curves';
-  element('curve-editor').hidden = !curves;
-  element('effect-settings').hidden = curves;
-  if (curves) curveEditor?.sync(element('curve-points').value);
-  effectsPreview();
+  freshAdjustment = true;
+  showEffectSettings();
 };
 element('effect-kind').onchange = () => {
   const defaults = { gamma: 1, levels: 0, posterize: 6, threshold: 128, saturation: 1, brightness: 20, contrast: 0.25, noise: 20, vignette: 0.5, sharpen: 0.3, hue: 45 };
   element('effect-amount').value = defaults[element('effect-kind').value] ?? 0;
-  const curves = element('effect-kind').value === 'curves';
-  element('curve-editor').hidden = !curves;
-  element('effect-settings').hidden = curves;
-  if (curves) curveEditor?.draw();
-  effectsPreview();
+  showEffectSettings();
 };
-for (const id of ['effect-amount', 'effect-radius', 'effect-seed', 'effect-black', 'effect-white', 'effect-gamma', 'curve-channel']) element(id).oninput = effectsPreview;
+for (const id of ['effect-amount', 'effect-radius', 'effect-seed']) element(id).oninput = effectsPreview;
+element('levels-settings').oninput = () => { curveEditor.draw(); effectsPreview(); };
 element('layer-offset-x').onchange = () => command({ op: 'layer', offset_x: +element('layer-offset-x').value });
 element('layer-offset-y').onchange = () => command({ op: 'layer', offset_y: +element('layer-offset-y').value });
 element('histogram-channel').onchange = drawHistogram;
@@ -1259,7 +1276,10 @@ element('layer-nest').onclick = () => {
 element('layer-unnest').onclick = () => command({ op: 'layer', index: state.active, ungroup: true });
 element('effects-dialog').addEventListener('close', () => {
   clearTimeout(previewTimer); previewWorker?.terminate(); previewWorker = null; restoreImage();
-  if (element('effects-dialog').returnValue === 'ok') command(effectCommand());
+  if (element('effects-dialog').returnValue === 'ok') {
+    const operation = effectCommand();
+    if (operation) command(operation);
+  }
 });
 element('swap').onclick = () => { const previous = element('color').value; element('color').value = element('secondary').value; element('secondary').value = previous; savePreferences(); };
 element('zoom').onchange = () => setZoom(+element('zoom').value);
@@ -1340,7 +1360,7 @@ try {
   if (!response.ok) throw new Error(`无法加载 paint-z.wasm (${response.status})；先运行 zig build web`);
   const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
   wasm = instance.exports;
-  curveEditor = createCurveEditor({ element, wasm, decoder, resultBytes, check, onInput: effectsPreview });
+  curveEditor = createCurveEditor({ element, wasm, resultBytes, check, withInput, onInput: effectsPreview, histogram: () => histogramBins });
   sessionDatabase = await openSessionDatabase();
   const recovered = await restoreSession();
   refresh(); renderTabs(); applyPreferences();

@@ -78,6 +78,30 @@ input(new Uint8Array([0, 0, 128, 192, 128, 200]), (pointer, length) => {
   assert.equal(wasm.pz_curve_table(pointer, length), 0, 'curve table rejects unordered input points');
 });
 command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 32, bottom: 24, filled: true, color: '#808080' });
+check(wasm.pz_levels_table(64, 192, 2));
+const levelsLookup = result();
+assert.equal(levelsLookup.length, 256);
+assert.equal(levelsLookup[128], 180);
+assert.equal(wasm.pz_levels_table(256, 255, 1), 0);
+assert.equal(wasm.pz_levels_table(96, 96, 1), 0);
+const adjustmentHistory = state().undo;
+const curveStage = (channel, input, output) => ({ kind: 'curves', options: { channel, curve: [
+  { input: 0, output: 0 }, { input, output }, { input: 255, output: 255 },
+] } });
+const adjustments = { op: 'effect', stages: [
+  { kind: 'levels', options: { black: 64, white: 192, gamma: 2 } },
+  curveStage('rgb', levelsLookup[128], 100), curveStage('red', 100, 120),
+  curveStage('green', 100, 90), curveStage('blue', 100, 210),
+] };
+command(adjustments, true);
+const adjustedPreview = result();
+assert.deepEqual([...adjustedPreview.slice(0, 4)], [120, 90, 210, 255]);
+assert.equal(state().undo, adjustmentHistory);
+command(adjustments);
+assert.deepEqual(render(), adjustedPreview);
+assert.equal(state().undo, adjustmentHistory + 1);
+command({ op: 'undo' });
+assert.deepEqual([...render().slice(0, 4)], [128, 128, 128, 255]);
 command({ op: 'effect', effect: 'levels', black: 32, white: 224, gamma: 1 });
 assert.equal(render()[0], 128);
 assert.equal(render()[3], 255);

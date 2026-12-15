@@ -1,12 +1,40 @@
 const maximumPoints = 32;
 const edge = 18;
 
-export function createCurveEditor({ element, wasm, decoder, resultBytes, check, onInput }) {
+const presets = {
+  linear: '0:0 128:128 255:255',
+  lighten: '0:0 128:176 255:255',
+  darken: '0:0 128:80 255:255',
+  contrast: '0:0 64:42 192:213 255:255',
+  negative: '0:255 255:0',
+};
+
+function parsePoints(text) {
+  const pairs = text.trim().split(/\s+/);
+  if (pairs.length < 2 || pairs.length > maximumPoints || pairs.some((pair) => !/^\d{1,3}:\d{1,3}$/.test(pair))) return null;
+  const parsed = pairs.map((pair) => {
+    const [input, output] = pair.split(':').map(Number);
+    return { input, output };
+  });
+  if (parsed[0].input !== 0 || parsed.at(-1).input !== 255 || parsed.some(({ input, output }, index) =>
+    output > 255 || (index > 0 && input <= parsed[index - 1].input))) return null;
+  return parsed;
+}
+
+export function createCurveEditor({ element, wasm, resultBytes, check, withInput, onInput, histogram }) {
   const graph = element('curve-graph');
   const context = graph.getContext('2d');
   const output = element('curve-position');
   const error = element('curve-error');
-  let points = [{ input: 0, output: 0 }, { input: 128, output: 128 }, { input: 255, output: 255 }];
+  const channels = ['rgb', 'red', 'green', 'blue'];
+  const colors = { rgb: '#e6e2d8', red: '#ff5c56', green: '#65d68a', blue: '#5e9cff' };
+  const identity = () => parsePoints(presets.linear);
+  const field = element('curve-points');
+  const editable = () => element('effect-kind').value === 'curves';
+  const levels = () => ({ black: +element('effect-black').value, white: +element('effect-white').value, gamma: +element('effect-gamma').value });
+  const curves = Object.fromEntries(channels.map((channel) => [channel, identity()]));
+  let activeChannel = 'rgb';
+  let points = curves[activeChannel];
   let dragging = null;
   let selected = 1;
 
@@ -17,17 +45,21 @@ export function createCurveEditor({ element, wasm, decoder, resultBytes, check, 
   const clampByte = (value) => Math.max(0, Math.min(255, Math.round(value)));
   const format = () => points.map(({ input, output }) => `${input}:${output}`).join(' ');
 
-  function table() {
-    const bytes = new Uint8Array(points.flatMap(({ input, output }) => [input, output]));
-    const pointer = wasm.pz_alloc(bytes.length);
-    if (!pointer) throw new Error('无法分配内存');
-    try {
-      new Uint8Array(wasm.memory.buffer, pointer, bytes.length).set(bytes);
-      if (!wasm.pz_curve_table(pointer, bytes.length)) return null;
-      return new Uint8Array(resultBytes());
-    } finally {
-      wasm.pz_free(pointer, bytes.length);
-    }
+  function table(curve) {
+    const bytes = new Uint8Array(curve.flatMap(({ input, output }) => [input, output]));
+    withInput(bytes, (pointer, length) => check(wasm.pz_curve_table(pointer, length)));
+    return resultBytes();
+  }
+
+  function plot(lookup, color, thickness) {
+    context.strokeStyle = color;
+    context.lineWidth = thickness;
+    context.beginPath();
+    lookup.forEach((value, index) => {
+      const point = toCanvas({ input: index, output: value });
+      if (index === 0) context.moveTo(point.x, point.y); else context.lineTo(point.x, point.y);
+    });
+    context.stroke();
   }
 
   function draw() {
@@ -46,25 +78,41 @@ export function createCurveEditor({ element, wasm, decoder, resultBytes, check, 
     context.moveTo(edge, height - edge); context.lineTo(width - edge, edge);
     context.stroke();
 
-    const lookup = table();
-    if (lookup) {
-      context.strokeStyle = '#e6e2d8';
-      context.lineWidth = 1.5;
-      context.beginPath();
-      lookup.forEach((value, index) => {
-        const point = toCanvas({ input: index, output: value });
-        if (index === 0) context.moveTo(point.x, point.y); else context.lineTo(point.x, point.y);
-      });
-      context.stroke();
+    const bins = histogram?.();
+    if (bins) {
+      const maximum = Math.max(1, ...['red', 'green', 'blue'].flatMap((channel) => bins[channel]));
+      for (const channel of ['red', 'green', 'blue']) {
+        context.beginPath(); context.strokeStyle = colors[channel]; context.globalAlpha = 0.24; context.lineWidth = 1;
+        bins[channel].forEach((count, index) => {
+          const x = edge + index / 255 * inner;
+          const y = height - edge - Math.log1p(count) / Math.log1p(maximum) * (height - edge * 2);
+          if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
+        });
+        context.stroke();
+      }
+      context.globalAlpha = 1;
     }
-    error.textContent = lookup ? '' : '控制点必须从 0 到 255 递增';
-    element('curve-points').setAttribute('aria-invalid', lookup ? 'false' : 'true');
+    const { black, white, gamma } = levels();
+    const invalidLevels = [...element('levels-settings').elements].some((input) => !input.validity.valid) || black >= white;
+    error.textContent = invalidLevels ? '黑场须小于白场，伽马范围为 0.1 至 10' : field.validationMessage;
+    element('effects-dialog').querySelector('button[value="ok"]').disabled = !!error.textContent;
+    if (!invalidLevels) {
+      check(wasm.pz_levels_table(black, white, gamma));
+      if (editable()) context.setLineDash([7, 6]);
+      plot(resultBytes(), editable() ? '#a8adb2' : colors.rgb, 2.5);
+      context.setLineDash([]);
+    }
+    if (!editable()) return;
+    for (const channel of channels) {
+      if (channel !== activeChannel) plot(table(curves[channel]), colors[channel], 2);
+    }
+    plot(table(points), colors[activeChannel], 3);
 
     for (const [index, point] of points.entries()) {
       const { x, y } = toCanvas(point);
       context.beginPath();
       context.arc(x, y, index === dragging ? 6 : 4.5, 0, Math.PI * 2);
-      context.fillStyle = index === 0 || index === points.length - 1 ? '#8f959b' : '#d23e36';
+      context.fillStyle = index === selected ? '#ffffff' : colors[activeChannel];
       context.fill();
       context.strokeStyle = '#16191c';
       context.lineWidth = 1.5;
@@ -72,8 +120,14 @@ export function createCurveEditor({ element, wasm, decoder, resultBytes, check, 
     }
   }
 
-  function publish(text = format()) {
-    element('curve-points').value = text;
+  function publish() {
+    curves[activeChannel] = points;
+    field.value = format();
+    field.setCustomValidity('');
+    field.setAttribute('aria-invalid', 'false');
+    element('curve-preset').value = Object.keys(presets).find((key) => presets[key] === field.value) ?? 'custom';
+    selected = Math.min(selected, points.length - 1);
+    position(points[selected]);
     draw();
     onInput();
   }
@@ -92,13 +146,6 @@ export function createCurveEditor({ element, wasm, decoder, resultBytes, check, 
     };
   }
 
-  function commit() {
-    points.sort((left, right) => left.input - right.input);
-    if (points[0].input !== 0) points[0].input = 0;
-    if (points.at(-1).input !== 255) points.at(-1).input = 255;
-    publish();
-  }
-
   function move(index, target) {
     const point = points[index];
     point.output = clampByte(target.output);
@@ -111,11 +158,32 @@ export function createCurveEditor({ element, wasm, decoder, resultBytes, check, 
   }
 
   function reset() {
-    points = [{ input: 0, output: 0 }, { input: 128, output: 128 }, { input: 255, output: 255 }];
+    selected = 1;
+    points = identity();
     publish();
   }
 
+  function resetAll() {
+    for (const input of element('levels-settings').elements) input.value = input.defaultValue;
+    for (const channel of channels) curves[channel] = identity();
+    activeChannel = element('curve-channel').value = 'rgb';
+    reset();
+  }
+
+  element('adjustment-reset').addEventListener('click', resetAll);
+  element('curve-channel').addEventListener('change', (event) => {
+    activeChannel = event.target.value;
+    points = curves[activeChannel];
+    publish();
+  });
+  element('curve-preset').addEventListener('change', (event) => {
+    points = parsePoints(presets[event.target.value]);
+    selected = 1;
+    publish();
+  });
+
   graph.addEventListener('pointerdown', (event) => {
+    if (!editable() || dragging !== null) return;
     const target = locate(event);
     let index = points.findIndex((point) => {
       const { x, y } = toCanvas(point);
@@ -131,6 +199,7 @@ export function createCurveEditor({ element, wasm, decoder, resultBytes, check, 
       return;
     }
     if (event.button !== 0) return;
+    if (index === -1) index = points.findIndex((point) => point.input === target.input);
     if (index === -1) {
       if (points.length >= maximumPoints) return;
       index = points.findIndex((point) => point.input > target.input);
@@ -151,14 +220,15 @@ export function createCurveEditor({ element, wasm, decoder, resultBytes, check, 
   graph.addEventListener('pointerup', () => {
     if (dragging === null) return;
     dragging = null;
-    commit();
+    draw();
   });
   graph.addEventListener('pointercancel', () => {
     dragging = null;
-    commit();
+    draw();
   });
   graph.addEventListener('contextmenu', (event) => event.preventDefault());
   graph.addEventListener('keydown', (event) => {
+    if (!editable() || dragging !== null) return;
     const step = event.shiftKey ? 10 : 1;
     if (event.key === 'Delete' || event.key === 'Backspace') {
       if (selected > 0 && selected < points.length - 1) {
@@ -173,44 +243,58 @@ export function createCurveEditor({ element, wasm, decoder, resultBytes, check, 
       move(selected, { input: point.input + delta[0], output: point.output + delta[1] });
       event.preventDefault();
     } else if (event.key === 'Tab') {
+      const next = selected + (event.shiftKey ? -1 : 1);
+      if (next < 0 || next >= points.length) return;
       event.preventDefault();
-      selected = (selected + (event.shiftKey ? points.length - 1 : 1)) % points.length;
+      selected = next;
       position(points[selected]);
       draw();
     }
   });
 
-  element('curve-points').addEventListener('change', () => {
-    const parsed = element('curve-points').value.trim().split(/\s+/).map((pair) => {
-      const [input, output] = pair.split(':').map(Number);
-      return { input, output };
-    });
-    if (parsed.length < 2 || parsed.length > maximumPoints || parsed.some(({ input, output }) => !Number.isInteger(input) || !Number.isInteger(output) || input < 0 || input > 255 || output < 0 || output > 255)) {
-      element('curve-error').textContent = '控制点须为 2 至 32 个 0..255 的整数对';
-      element('curve-points').setAttribute('aria-invalid', 'true');
-      return;
+  field.addEventListener('input', () => {
+    const parsed = parsePoints(field.value);
+    field.setCustomValidity(parsed ? '' : '请输入 2 至 32 对整数，输入从 0 严格递增至 255，输出为 0 至 255');
+    field.setAttribute('aria-invalid', String(!parsed));
+    if (parsed) {
+      points = curves[activeChannel] = parsed;
+      selected = Math.min(selected, points.length - 1);
+      position(points[selected]);
     }
-    points = parsed;
-    selected = Math.min(selected, points.length - 1);
-    commit();
+    element('curve-preset').value = 'custom';
+    draw();
+    onInput();
   });
-  element('curve-points').addEventListener('keydown', (event) => {
+  field.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {
       event.preventDefault();
-      element('curve-points').dispatchEvent(new Event('change'));
+      if (field.validity.valid) publish();
     }
   });
   element('curve-reset').addEventListener('click', reset);
 
   return {
-    sync(text) {
-      const parsed = text?.trim().split(/\s+/).map((pair) => {
-        const [input, output] = pair.split(':').map(Number);
-        return { input, output };
-      });
-      if (parsed?.length >= 2) points = parsed;
-      selected = Math.min(selected, points.length - 1);
-      draw();
+    sync(fresh) {
+      dragging = null;
+      const readOnly = !editable();
+      field.disabled = readOnly;
+      element('curve-controls').hidden = element('curve-editing').hidden = readOnly;
+      graph.tabIndex = readOnly ? -1 : 0;
+      graph.setAttribute('aria-readonly', String(readOnly));
+      graph.setAttribute('aria-label', readOnly ? '输入直方图与色阶映射' : '输入直方图与曲线控制点');
+      if (fresh) resetAll(); else publish();
+    },
+    command() {
+      const options = levels();
+      const stages = [];
+      if (options.black !== 0 || options.white !== 255 || options.gamma !== 1) stages.push({ kind: 'levels', options });
+      if (editable()) {
+        for (const channel of channels) {
+          const curve = curves[channel];
+          if (curve.some(({ input, output }) => input !== output)) stages.push({ kind: 'curves', options: { channel, curve } });
+        }
+      }
+      return stages.length ? { op: 'effect', stages } : null;
     },
     draw,
   };

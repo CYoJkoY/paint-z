@@ -1,0 +1,101 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'build.zig'
+      - 'build.zig.zon'
+
+permissions:
+  contents: read
+
+env:
+  ZIG_VERSION: 0.17.1
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: version
+        name: Validate package and tag
+        run: |
+          version="$(sed -n 's/^[[:space:]]*\.version = "\([^"]*\)".*/\1/p' build.zig.zon)"
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected tag v$version for this commit"
+            exit 1
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    name: Build ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-windows
+            artifact: windows-x86_64
+          - target: aarch64-windows
+            artifact: windows-aarch64
+          - target: x86_64-linux-gnu
+            artifact: linux-x86_64
+          - target: aarch64-linux-gnu
+            artifact: linux-aarch64
+          - target: x86_64-macos
+            artifact: macos-x86_64
+          - target: aarch64-macos
+            artifact: macos-aarch64
+    steps:
+      - uses: actions/checkout@v5
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Build executable
+        run: zig build -Dtarget=${{ matrix.target }} --release=safe
+      - name: Package executable
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          binary=paint-z
+          if [[ '${{ matrix.target }}' == *-windows ]]; then binary=paint-z.exe; fi
+          if [[ '${{ matrix.target }}' == x86_64-linux-gnu ]]; then
+            [[ "$(zig-out/bin/paint-z --version)" == "paint-z ${TAG#v}" ]]
+          fi
+          tar -czf "paint-z-${{ matrix.artifact }}-$TAG.tar.gz" LICENSE README.md -C zig-out/bin "$binary"
+          tar -tzf "paint-z-${{ matrix.artifact }}-$TAG.tar.gz" | grep -Fx "$binary"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: paint-z-${{ matrix.artifact }}-${{ needs.version.outputs.tag }}
+          path: paint-z-*.tar.gz
+          if-no-files-found: error
+
+  web:
+    needs: version
+    name: Build WebAssembly editor
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - run: zig build web
+      - name: Package web editor
+        run: |
+          for file in index.html app.js curve-editor.js preview-worker.js style.css paint-z.wasm; do
+            test -s "zig-out/web/$file"
+          done
+          tar -czf 'paint-z-web-${{ needs.version.outputs.tag }}.tar.gz' LICENSE -C zig-out/web .
+      - uses: actions/upload-artifact@v6
+        with:
+          name: paint-z-web-${{ needs.version.outputs.tag }}
+          path: paint-z-web-*.tar.gz
+          if-no-files-found: error
