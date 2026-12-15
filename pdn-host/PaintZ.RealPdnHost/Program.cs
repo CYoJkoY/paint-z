@@ -24,7 +24,12 @@ try
     {
         if (name.Name is null) return null;
         var candidate = Path.Combine(paintNetDirectory, $"{name.Name}.dll");
-        return File.Exists(candidate) ? AssemblyLoadContext.Default.LoadFromAssemblyPath(candidate) : null;
+        if (!File.Exists(candidate)) return null;
+        // Compile-time references load from the Paint.NET directory at runtime, so
+        // return the already loaded instance and keep CLR type identity shared.
+        return AssemblyLoadContext.Default.Assemblies.FirstOrDefault(assembly =>
+            string.Equals(assembly.GetName().Name, name.Name, StringComparison.OrdinalIgnoreCase))
+            ?? AssemblyLoadContext.Default.LoadFromAssemblyPath(candidate);
     };
     var coreAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Core");
     LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Effects");
