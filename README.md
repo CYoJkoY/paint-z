@@ -26,11 +26,11 @@ zig build --release=safe
 zig build web          # compile the Wasm core and copy the browser UI to zig-out/web
 ```
 
-Push a `vX.Y.Z` tag matching `build.zig.zon` to run the Release workflow.
-Download the seven versioned archives from the run's **Artifacts** section.
-They contain the CLI for Windows, Linux and macOS (x86_64 and ARM64) and
-the WebAssembly editor. `paint-z --version` prints the package version.
-The optional Windows Paint.NET host is built separately.
+Push a `vX.Y.Z` tag matching `build.zig.zon` to compile the CLI for Windows,
+Linux and macOS (x86_64 and ARM64) and package the WebAssembly editor. After
+all seven builds succeed, the workflow publishes their versioned archives to
+the repository's GitHub Releases page. `paint-z --version` prints the package
+version. The optional Windows Paint.NET host is built separately.
 
 The browser editor is served over HTTP (module scripts and WebAssembly cannot
 be loaded from `file://`):

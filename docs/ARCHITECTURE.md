@@ -358,8 +358,11 @@ is applied per stage. Neutral stages are skipped.
 
 `.github/workflows/release.yml` requires a `vMAJOR.MINOR.PATCH` tag matching
 `build.zig.zon` on push. PRs changing the build or release workflow rehearse
-the same matrix with the manifest version. The CLI embeds that version for
-`--version`. See [Build](../README.md#build) for artifact scope.
+the same matrix with the manifest version. On tag pushes, a final job waits for
+all six CLI targets and the WebAssembly bundle, verifies that seven archives
+exist, and publishes them to a GitHub Release. Reruns replace matching assets.
+The CLI embeds that version for `--version`. See [Build](../README.md#build)
+for artifact scope.
 
 ## Colour management
 
