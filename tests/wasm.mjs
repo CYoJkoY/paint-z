@@ -286,6 +286,16 @@ const reflected = render();
 assert.equal(reflected[(8 * 17 + 4) * 4], reflected[(8 * 17 + 11) * 4], 'reflected gradient mirrors around the start point');
 assert.ok(reflected[(8 * 17 + 8) * 4] >= reflected[(8 * 17 + 4) * 4], 'reflected gradient peaks at the start point');
 assert.throws(() => command({ op: 'gradient', horizontal: 0, vertical: 0, right: 16, bottom: 0, gradient_kind: 'spiral' }), /enum|Unknown field|tag/i);
+command({ op: 'new', width: 16, height: 1 });
+command({ op: 'gradient', horizontal: 0, vertical: 0, right: 16, bottom: 0, gradient_stops: [
+  { position: 0, color: { red: 0, green: 0, blue: 0, alpha: 255 } },
+  { position: 0.5, color: { red: 255, green: 0, blue: 0, alpha: 255 } },
+  { position: 1, color: { red: 255, green: 255, blue: 255, alpha: 255 } },
+], gradient_dither: true });
+const stopRamp = render();
+assert.equal(stopRamp[(8) * 4], 255, 'middle colour stop is reached at its position');
+assert.ok(stopRamp[(8) * 4 + 1] < stopRamp[(15) * 4 + 1], 'ramp continues through later stops');
+assert.throws(() => command({ op: 'gradient', horizontal: 0, vertical: 0, right: 16, bottom: 0, gradient_stops: [{ position: 0, color: { red: 0, green: 0, blue: 0, alpha: 255 } }] }), /InvalidGradientStops/);
 command({ op: 'new', width: 8, height: 8 });
 command({ op: 'select_rectangle', horizontal: 2, vertical: 2, right: 6, bottom: 6 });
 command({ op: 'select_feather', radius: 2 });

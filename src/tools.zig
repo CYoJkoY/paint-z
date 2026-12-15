@@ -228,6 +228,7 @@ pub fn gradient(surface: *Surface, start: Point, end: Point, first: Color, last:
 }
 
 pub const GradientKind = enum { linear, radial, reflected, conic };
+pub const GradientStop = struct { position: f64, color: Color };
 
 /// Paint.NET's four gradient types: `linear` projects onto the axis, `radial`
 /// expands from the start point, `reflected` mirrors the linear ramp around it
@@ -238,8 +239,16 @@ pub fn gradientMasked(surface: *Surface, start: Point, end: Point, first: Color,
 }
 
 pub fn gradientMaskedKind(surface: *Surface, start: Point, end: Point, first: Color, last: Color, selection: ?Rect, mask: ?*const @import("selection.zig").Selection, kind: GradientKind) !void {
+    return gradientMaskedStops(surface, start, end, &.{ .{ .position = 0, .color = first }, .{ .position = 1, .color = last } }, selection, mask, kind, false);
+}
+
+pub fn gradientMaskedStops(surface: *Surface, start: Point, end: Point, stops: []const GradientStop, selection: ?Rect, mask: ?*const @import("selection.zig").Selection, kind: GradientKind, dither: bool) !void {
     try validatePoint(start);
     try validatePoint(end);
+    if (stops.len < 2 or stops[0].position != 0 or stops[stops.len - 1].position != 1) return error.InvalidGradientStops;
+    for (stops, 0..) |stop, index| {
+        if (!std.math.isFinite(stop.position) or stop.position < 0 or stop.position > 1 or (index > 0 and stop.position <= stops[index - 1].position)) return error.InvalidGradientStops;
+    }
     const delta_horizontal = end.horizontal - start.horizontal;
     const delta_vertical = end.vertical - start.vertical;
     const length_squared = delta_horizontal * delta_horizontal + delta_vertical * delta_vertical;
@@ -259,14 +268,30 @@ pub fn gradientMaskedKind(surface: *Surface, start: Point, end: Point, first: Co
                 break :sub @mod(turn, 2 * std.math.pi) / (2 * std.math.pi);
             },
         };
-        const alpha = (1 - fraction) * @as(f64, @floatFromInt(first.alpha)) + fraction * @as(f64, @floatFromInt(last.alpha));
+        var stop_index: usize = 1;
+        while (stop_index + 1 < stops.len and fraction > stops[stop_index].position) : (stop_index += 1) {}
+        const left = stops[stop_index - 1];
+        const right = stops[stop_index];
+        const local_fraction = std.math.clamp((fraction - left.position) / (right.position - left.position), 0, 1);
+        const alpha = (1 - local_fraction) * @as(f64, @floatFromInt(left.color.alpha)) + local_fraction * @as(f64, @floatFromInt(right.color.alpha));
         var value: Color = .{ .alpha = @intFromFloat(@round(alpha)) };
         if (alpha > 0) inline for (.{ "red", "green", "blue" }) |field| {
-            @field(value, field) = @intFromFloat(@round(((1 - fraction) * @as(f64, @floatFromInt(@as(u32, @field(first, field)) * first.alpha)) + fraction * @as(f64, @floatFromInt(@as(u32, @field(last, field)) * last.alpha))) / alpha));
+            const channel = ((1 - local_fraction) * @as(f64, @floatFromInt(@as(u32, @field(left.color, field)) * left.color.alpha)) + local_fraction * @as(f64, @floatFromInt(@as(u32, @field(right.color, field)) * right.color.alpha))) / alpha;
+            @field(value, field) = @intFromFloat(@round(channel + if (dither) bayerOffset(column, row) else 0));
         };
         const coverage: u8 = if (mask) |active| active.coverage(@intCast(column), @intCast(row)) else 255;
         try apply(surface, @intCast(column), @intCast(row), .{ .color = value, .selection = selection }, coverage);
     };
+}
+
+fn bayerOffset(column: usize, row: usize) f64 {
+    const matrix = [8][8]u8{
+        .{ 0, 48, 12, 60, 3, 51, 15, 63 }, .{ 32, 16, 44, 28, 35, 19, 47, 31 },
+        .{ 8, 56, 4, 52, 11, 59, 7, 55 },  .{ 40, 24, 36, 20, 43, 27, 39, 23 },
+        .{ 2, 50, 14, 62, 1, 49, 13, 61 }, .{ 34, 18, 46, 30, 33, 17, 45, 29 },
+        .{ 10, 58, 6, 54, 9, 57, 5, 53 },  .{ 42, 26, 38, 22, 41, 25, 37, 21 },
+    };
+    return (@as(f64, @floatFromInt(matrix[row % 8][column % 8])) + 0.5) / 64 - 0.5;
 }
 pub fn fill(surface: *Surface, brush: Brush) !void {
     try brush.validate();
@@ -541,6 +566,31 @@ test "gradient kinds follow Paint.NET geometry and honour a soft selection mask"
     try std.testing.expectEqual(128, surface.get(2, 2).alpha);
     try std.testing.expectEqual(0, surface.get(3, 2).alpha);
     try std.testing.expectError(error.InvalidGradient, gradientMaskedKind(&surface, start, start, .white, .black, null, null, .radial));
+}
+
+test "gradient colour stops interpolate and ordered dithering changes quantization" {
+    var smooth = try Surface.init(std.testing.allocator, 16, 1);
+    defer smooth.deinit();
+    var dithered = try Surface.init(std.testing.allocator, 16, 1);
+    defer dithered.deinit();
+    const stops = [_]GradientStop{
+        .{ .position = 0, .color = Color.rgba(0, 0, 0, 255) },
+        .{ .position = 0.5, .color = Color.rgba(255, 0, 0, 255) },
+        .{ .position = 1, .color = Color.rgba(255, 255, 255, 255) },
+    };
+    const start: Point = .{ .horizontal = 0, .vertical = 0.5 };
+    const end: Point = .{ .horizontal = 16, .vertical = 0.5 };
+    try gradientMaskedStops(&smooth, start, end, &stops, null, null, .linear, false);
+    try gradientMaskedStops(&dithered, start, end, &stops, null, null, .linear, true);
+    try std.testing.expectEqual(255, smooth.get(8, 0).red);
+    try std.testing.expect(smooth.get(8, 0).green < smooth.get(15, 0).green);
+    var differs = false;
+    for (0..16) |column| if (!smooth.get(@intCast(column), 0).eql(dithered.get(@intCast(column), 0))) {
+        differs = true;
+        break;
+    };
+    try std.testing.expect(differs);
+    try std.testing.expectError(error.InvalidGradientStops, gradientMaskedStops(&smooth, start, end, stops[0..1], null, null, .linear, false));
 }
 
 test "stroke uses per-sample pressure and retouch tools alter only painted pixels" {

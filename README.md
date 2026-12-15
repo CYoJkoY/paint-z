@@ -182,7 +182,7 @@ committed to the undo history. See `examples/poster.txt`.
 | `pencil` / `erase <color> <diameter> <x1> <y1> [...]` | Hard-edged pencil and eraser strokes |
 | `rect` / `ellipse <color> <l> <t> <r> <b> [filled]` | Shape outlines or fills |
 | `flood <x> <y> <color> [tolerance]` | Flood fill |
-| `gradient <c0> <c1> <x0> <y0> <x1> <y1> [linear\|radial\|reflected\|conic]` | Premultiplied-alpha gradient in the Paint.NET geometry |
+| `gradient <c0> <c1> <x0> <y0> <x1> <y1> [linear\|radial\|reflected\|conic] [dither] [stops:<pos>:<c>,...]` | Premultiplied-alpha gradient in the Paint.NET geometry; optional ordered dithering and ordered colour stops (first at 0, last at 1) |
 | `resize <w> <h> [nearest\|bilinear\|bicubic]`, `crop <l> <t> <r> <b>`, `flip-h`, `flip-v`, `rotate` | Canvas transforms |
 | `move-pixels <dx> <dy> [scale-x scale-y angle filter]`, `move-selection <dx> <dy> [scale-x scale-y angle filter]` | Transform selected pixels or only the selection mask; negative scales mirror |
 | `perspective x1 y1 x2 y2 x3 y3 x4 y4 [filter]` | Apply a four-corner perspective transform to the active selection or canvas |

@@ -457,6 +457,8 @@ function selectTool(tool) {
   element('tone-range-label').hidden = tool !== 'dodge';
   element('liquify-mode-label').hidden = tool !== 'liquify';
   element('gradient-type-label').hidden = tool !== 'gradient';
+  element('gradient-stops-label').hidden = tool !== 'gradient';
+  element('gradient-dither-label').hidden = tool !== 'gradient';
   element('grid-controls').hidden = tool !== 'grid_warp';
   element('tool-name').textContent = tools.find(([value]) => value === tool)[1];
   overlay.style.cursor = tool === 'hand' ? 'grab' : tool === 'text' ? 'text' : 'crosshair';
@@ -508,11 +510,30 @@ function brushSettings() {
     sample_merged: element('sample-layer').value === 'merged', sample_layer_id: element('sample-layer').value.startsWith('layer:') ? +element('sample-layer').value.slice(6) : null, strength: +element('strength').value / 100, tone_range: element('tone-range').value, liquify_mode: element('liquify-mode').value, gradient_kind: element('gradient-type').value };
 }
 
+function parseGradientStops() {
+  const source = element('gradient-stops').value.trim();
+  if (!source) return [];
+  const parsed = source.split(/\s+/).map((entry) => {
+    const separator = entry.indexOf(':');
+    if (separator < 1) return null;
+    const position = Number(entry.slice(0, separator));
+    const hex = entry.slice(separator + 1);
+    if (!Number.isFinite(position) || position < 0 || position > 1 || !/^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(hex)) return null;
+    const channel = (offset) => Number.parseInt(hex.slice(offset, offset + 2), 16);
+    return { position, color: { red: channel(1), green: channel(3), blue: channel(5), alpha: hex.length === 9 ? channel(7) : 255 } };
+  });
+  if (parsed.some((stop) => stop === null)) return [];
+  const stops = parsed.sort((left, right) => left.position - right.position);
+  if (stops.length < 2 || stops[0].position !== 0 || stops.at(-1).position !== 1) return [];
+  if (stops.some((stop, index) => index > 0 && stop.position === stops[index - 1].position)) return [];
+  return stops;
+}
+
 function gestureCommand() {
   const start = gesture.points[0];
   const end = gesture.points.at(-1);
   const operation = { ...gesture.settings, op: gesture.operation || gesture.tool, points: gesture.points, combine: gesture.combine, pressure: 1 };
-  if (gesture.tool === 'gradient') Object.assign(operation, { horizontal: Math.round(start.horizontal), vertical: Math.round(start.vertical), right: Math.round(end.horizontal), bottom: Math.round(end.vertical) });
+  if (gesture.tool === 'gradient') Object.assign(operation, { horizontal: Math.round(start.horizontal), vertical: Math.round(start.vertical), right: Math.round(end.horizontal), bottom: Math.round(end.vertical), gradient_stops: parseGradientStops(), gradient_dither: element('gradient-dither').checked });
   else if (gesture.tool === 'move_pixels' || gesture.tool === 'move_selection') {
     Object.assign(operation, { horizontal: Math.round(end.horizontal - start.horizontal), vertical: Math.round(end.vertical - start.vertical) });
     if (transformCorner && gesture.bounds) {
@@ -979,7 +1000,10 @@ function setZoom(value) {
 }
 
 const preferenceKey = 'paint-z.preferences';
-const preferenceFields = ['color', 'secondary', 'diameter', 'hardness', 'brush-opacity', 'tolerance', 'filled', 'contiguous', 'clone-aligned', 'strength', 'tone-range', 'liquify-mode', 'gradient-type', 'combine'];
+const preferenceFields = ['color', 'secondary', 'diameter', 'hardness', 'brush-opacity', 'tolerance', 'filled', 'contiguous', 'clone-aligned', 'strength', 'tone-range', 'liquify-mode', 'gradient-type', 'gradient-stops', 'gradient-dither', 'combine'];
+element('gradient-stops').addEventListener('change', () => {
+  element('gradient-stops').setAttribute('aria-invalid', String(element('gradient-stops').value.trim() !== '' && parseGradientStops().length === 0));
+});
 
 function readPreferences() {
   try {
