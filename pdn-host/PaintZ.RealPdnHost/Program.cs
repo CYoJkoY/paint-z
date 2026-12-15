@@ -237,10 +237,17 @@ static object CreateFileTypeProxy(Type contract, object? services)
         {
             if (parameters.Length != 1 || parameters[0].ParameterType != typeof(Type) || interfaceMethod.ReturnType != typeof(object))
                 throw new NotSupportedException($"Unsupported FileType service lookup: {interfaceMethod}.");
+            il.Emit(OpCodes.Ldarg_1);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, servicesField);
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Call, typeof(FileTypeBridge).GetMethod(nameof(FileTypeBridge.ResolveService), BindingFlags.Static | BindingFlags.Public)!);
+            il.Emit(OpCodes.Callvirt, typeof(Type).GetMethod(nameof(Type.IsInstanceOfType), [typeof(object)])!);
+            var missing = il.DefineLabel();
+            il.Emit(OpCodes.Brfalse_S, missing);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, servicesField);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(missing);
+            il.Emit(OpCodes.Ldnull);
         }
         else if (interfaceMethod.Name != "InternalImplementationOnly" || interfaceMethod.ReturnType != typeof(void))
         {

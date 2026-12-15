@@ -47,9 +47,6 @@ static class FileTypeBridge
             ?? throw new NotSupportedException("This Paint.NET runtime does not expose the expected document factory.");
     }
 
-    public static object? ResolveService(object? service, Type serviceType) =>
-        service is not null && serviceType.IsInstanceOfType(service) ? service : null;
-
     public static object Execute(Assembly pluginAssembly, object host, object sharedFactory, Request request)
     {
         var factoryType = pluginAssembly.GetType(request.TypeName, throwOnError: true)!;
