@@ -88,6 +88,7 @@ function command(command, rgba, message) {
     previewWorker = null;
     send(command, rgba);
     if (command.op === 'new') historyPreviews.clear();
+    if (['undo', 'redo', 'history_jump'].includes(command.op)) gradientHandles = null;
     if (command.op !== 'copy') markEdited();
     cloneOffset = ['clone_stamp', 'heal'].includes(command.op) ? cloneOffset : null;
     refresh();
