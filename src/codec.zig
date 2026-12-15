@@ -5,6 +5,7 @@ const jpeg = @import("jpeg.zig");
 const gif = @import("gif.zig");
 const webp = @import("webp.zig");
 const dds = @import("dds.zig");
+const tiff = @import("tiff.zig");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const signature = "\x89PNG\r\n\x1a\n";
@@ -437,6 +438,7 @@ pub fn decodeTga(allocator: Allocator, bytes: []const u8) !Surface {
 pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
     if (dds.isDds(bytes)) return dds.decode(allocator, bytes);
     if (webp.isWebp(bytes)) return webp.decode(allocator, bytes);
+    if (tiff.isTiff(bytes)) return tiff.decode(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, signature)) return decodePng(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, "P6") or std.mem.startsWith(u8, bytes, "P3")) return decodePpm(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, "BM")) return decodeBmp(allocator, bytes);

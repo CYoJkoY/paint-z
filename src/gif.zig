@@ -74,12 +74,12 @@ const Reader = struct {
     }
 };
 
-const Lzw = struct {
+pub const Lzw = struct {
     prefix: [4096]u16 = undefined,
     suffix: [4096]u8 = undefined,
     first: [4096]u8 = undefined,
 
-    fn decode(self: *Lzw, compressed: []const u8, minimum: u8, output: []u8) !void {
+    pub fn decode(self: *Lzw, compressed: []const u8, minimum: u8, output: []u8) !void {
         if (minimum < 2 or minimum > 8) return error.InvalidGifCodeSize;
         const clear: u16 = @as(u16, 1) << @intCast(minimum);
         const end = clear + 1;

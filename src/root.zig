@@ -13,6 +13,7 @@ pub const jpeg = @import("jpeg.zig");
 pub const gif = @import("gif.zig");
 pub const webp = @import("webp.zig");
 pub const dds = @import("dds.zig");
+pub const tiff = @import("tiff.zig");
 pub const project = @import("project.zig");
 pub const openraster = @import("openraster.zig");
 pub const formats = @import("formats.zig");
