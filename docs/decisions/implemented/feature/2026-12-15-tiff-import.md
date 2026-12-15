@@ -1,6 +1,13 @@
-# Baseline TIFF import
+# Agent Note: 基线 TIFF 导入
 
-Status: implemented; awaiting the `0.7.15` GitHub Actions run.
+Status: implemented
+
+## Problem
+
+paint-z 没有 TIFF 读取能力，而扫描件、印刷素材与跨平台交换大量使用
+TIFF；paint.rs 与 paint.c 也支持该格式。需要在不改变文档模型的前提下，
+让 CLI、Wasm 与浏览器打开 TIFF 时走同一解析器，并保持与既有编解码一致
+的越界检查与内存所有权。
 
 ## Decision
 
@@ -20,15 +27,22 @@ Reject tiled images, planar configurations, multiple pages, non-integer sample
 formats, mismatched strip tables and truncated payloads. 16-bit samples are
 scaled to 8-bit.
 
-## Safety and ownership
+## Alternatives considered
+
+- 引入新的 TIFF 专用文档类型：会分裂图层、历史与导出路径，而多数用途
+  只是把第一张图像当作普通位图编辑。
+- 复制一份 LZW 实现：GIF 解码器已有同一字典逻辑，复用可避免两套实现
+  逐渐不一致。
+- 在 JavaScript 端解码：无法进入 `zig build test` 覆盖的 Zig 核心，
+  也会与 CLI/Wasm 结果不一致。
+
+## Consequences
 
 Validate the header, IFD entry count and dimension limits before allocating;
 compute row, strip and file sizes with checked arithmetic; verify each strip
 lies inside the buffer; and release every owned allocation (palette, strip and
 tile tables) on success or error. Palette values are validated against the
 declared bit depth.
-
-## Verification
 
 Unit coverage builds TIFFs in-test: predicted RGB strips, PackBits RGBA with a
 non-default orientation, an MSB-first LZW strip, and rejection of truncated or

@@ -1,6 +1,13 @@
-# PSD clipping layers
+# Agent Note: PSD 裁剪图层
 
-Status: implemented; awaiting the `0.7.18` GitHub Actions run.
+Status: implemented
+
+## Problem
+
+PSD 图层记录中的裁剪字节此前被直接拒绝，导致带裁剪蒙版的常见 PSD 无法
+导入。Photoshop 的语义是裁剪图层只显示在下方最近的非裁剪基底之内，
+paint.rs 的图层栈也支持这一模型。约束是保持旧版工程文件可读、合并操作
+不得静默丢失裁剪标志，并让浏览器、CLI 与 Wasm 共用同一标志。
 
 ## Decision
 
@@ -22,13 +29,17 @@ The browser layer panel exposes a "裁剪到下层" checkbox and the layer row
 appends a `剪` marker; `Command.clipping` and `LayerState.clipping` carry the
 flag through the shared JSON front-end used by the CLI and Wasm.
 
-## Safety and ownership
+## Alternatives considered
+
+- 继续拒绝裁剪字节：会丢失图层外观，且无法往返保存。
+- 把裁剪展平成普通 alpha：不可逆，用户无法恢复原始图层语义。
+- 允许不同裁剪标志的图层合并：会产生难以解释的蒙版结果，因此显式拒绝。
+
+## Consequences
 
 Group composites reused as a clipping base are owned by `compositeChildren`
 and freed when the base changes or the scope exits; raster bases borrow the
 layer surface. Out-of-bounds base samples read as zero coverage.
-
-## Verification
 
 Unit tests cover the composite mask (a clipped black layer over a partially
 covered white base), the `PZDOC006` round trip, legacy `PZDOC004` decoding with
