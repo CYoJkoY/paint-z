@@ -303,7 +303,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
                     values[channel] = sampleAt(source_row, index, bits_per_sample, base.order);
                 }
                 const pixel = try colorAt(photometric, &values, channels, has_alpha, bits_per_sample, palette);
-                const destination = try orient(orientation, column, row + strip_row, width, height);
+                const destination = try orient(orientation, column, row + @as(u32, @intCast(strip_row)), width, height);
                 try result.set(@intCast(destination.horizontal), @intCast(destination.vertical), pixel);
             }
         }
@@ -384,8 +384,8 @@ fn horizontalPredictor(target: []u8, bytes_per_sample: usize, channels: usize, o
             if (bytes_per_sample == 1) {
                 target[index] +%= target[index -% stride];
             } else {
-                const current = std.mem.readInt(u16, target[index..][0..2], order);
-                const left = std.mem.readInt(u16, target[index - stride ..][0..2], order);
+                const current = std.mem.readInt(u16, target[index..][0..2], endian(order));
+                const left = std.mem.readInt(u16, target[index - stride ..][0..2], endian(order));
                 std.mem.writeInt(u16, target[index..][0..2], current +% left, endian(order));
             }
         }
