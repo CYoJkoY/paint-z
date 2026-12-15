@@ -14,14 +14,51 @@ pub const Histogram = struct { red: [256]u64 = @splat(0), green: [256]u64 = @spl
 pub fn curveTable(points: []const CurvePoint) ![256]u8 {
     if (points.len < 2 or points.len > 32 or points[0].input != 0 or points[points.len - 1].input != 255) return error.InvalidCurve;
     for (points[0 .. points.len - 1], points[1..]) |first, next| if (first.input >= next.input) return error.InvalidCurve;
+    var intervals: [31]f64 = undefined;
+    var secants: [31]f64 = undefined;
+    var tangents: [32]f64 = @splat(0);
+    for (points[0 .. points.len - 1], 0..) |point, index| {
+        intervals[index] = @floatFromInt(points[index + 1].input - point.input);
+        secants[index] = @as(f64, @floatFromInt(@as(i16, points[index + 1].output) - point.output)) / intervals[index];
+    }
+    if (points.len == 2) {
+        tangents[0] = secants[0];
+        tangents[1] = secants[0];
+    } else {
+        tangents[0] = endpointTangent(intervals[0], intervals[1], secants[0], secants[1]);
+        tangents[points.len - 1] = endpointTangent(intervals[points.len - 2], intervals[points.len - 3], secants[points.len - 2], secants[points.len - 3]);
+        for (1..points.len - 1) |index| {
+            const previous = secants[index - 1];
+            const next = secants[index];
+            if (previous * next <= 0) continue;
+            const previous_weight = 2 * intervals[index] + intervals[index - 1];
+            const next_weight = intervals[index] + 2 * intervals[index - 1];
+            tangents[index] = (previous_weight + next_weight) / (previous_weight / previous + next_weight / next);
+        }
+    }
     var table: [256]u8 = undefined;
-    for (points[0 .. points.len - 1], points[1..]) |first, next| {
+    for (points[0 .. points.len - 1], 0..) |first, segment| {
+        const next = points[segment + 1];
+        const span = intervals[segment];
         for (first.input..@as(usize, next.input) + 1) |index| {
-            const fraction = @as(f64, @floatFromInt(index - first.input)) / @as(f64, @floatFromInt(next.input - first.input));
-            table[index] = byte(@as(f64, @floatFromInt(first.output)) * (1 - fraction) + @as(f64, @floatFromInt(next.output)) * fraction);
+            const t = @as(f64, @floatFromInt(index - first.input)) / span;
+            const t_squared = t * t;
+            const t_cubed = t_squared * t;
+            const value = (2 * t_cubed - 3 * t_squared + 1) * @as(f64, @floatFromInt(first.output)) +
+                (t_cubed - 2 * t_squared + t) * span * tangents[segment] +
+                (-2 * t_cubed + 3 * t_squared) * @as(f64, @floatFromInt(next.output)) +
+                (t_cubed - t_squared) * span * tangents[segment + 1];
+            table[index] = byte(value);
         }
     }
     return table;
+}
+
+fn endpointTangent(first_interval: f64, second_interval: f64, first_secant: f64, second_secant: f64) f64 {
+    var tangent = ((2 * first_interval + second_interval) * first_secant - first_interval * second_secant) / (first_interval + second_interval);
+    if (tangent * first_secant <= 0) return 0;
+    if (first_secant * second_secant < 0 and @abs(tangent) > 3 * @abs(first_secant)) tangent = 3 * first_secant;
+    return tangent;
 }
 
 pub fn histogram(source: Surface, selection: ?*const Selection) !Histogram {
@@ -246,8 +283,15 @@ test "curves interpolate control points and isolate selected channels" {
     const points = [_]CurvePoint{ .{ .input = 0, .output = 0 }, .{ .input = 128, .output = 200 }, .{ .input = 255, .output = 255 } };
     var adjusted = try apply(source, .curves, .{ .curve = &points, .channel = .red }, null);
     defer adjusted.deinit();
-    try std.testing.expectEqual(@as(u8, 100), adjusted.get(0, 0).red);
+    try std.testing.expect(adjusted.get(0, 0).red > 100 and adjusted.get(0, 0).red < 200);
     try std.testing.expectEqual(@as(u8, 128), adjusted.get(0, 0).green);
     try std.testing.expectEqual(@as(u8, 77), adjusted.get(0, 0).alpha);
+    const table = try curveTable(&points);
+    for (table[0..128], table[1..129]) |left, right| try std.testing.expect(left <= right);
+    try std.testing.expectEqual(@as(u8, 0), table[0]);
+    try std.testing.expectEqual(@as(u8, 255), table[255]);
+    const local_reversal = [_]CurvePoint{ .{ .input = 0, .output = 0 }, .{ .input = 64, .output = 180 }, .{ .input = 128, .output = 90 }, .{ .input = 255, .output = 255 } };
+    const reversal_table = try curveTable(&local_reversal);
+    for (reversal_table[64..128], reversal_table[65..129]) |left, right| try std.testing.expect(left >= right);
     try std.testing.expectError(error.InvalidCurve, curveTable(&.{}));
 }
