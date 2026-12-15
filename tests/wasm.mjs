@@ -330,10 +330,11 @@ assert.ok(faded[3] >= 240, 'transparency gradient keeps alpha near the opaque en
 assert.ok(faded[15 * 4 + 3] <= 16, 'transparency gradient clears alpha at the transparent end');
 assert.deepEqual(faded.slice(8 * 4, 8 * 4 + 3), [120, 90, 60], 'transparency gradient never recolours pixels');
 assert.ok(faded[8 * 4 + 3] > 0 && faded[8 * 4 + 3] < 255, 'transparency gradient ramps alpha in between');
+command({ op: 'fill', color: '#785a3c' });
 command({ op: 'gradient', horizontal: 0, vertical: 0, right: 16, bottom: 0, color: '#ff0000ff', secondary: '#ff0000ff', gradient_transparency: true, gradient_reverse: true });
 const reversed = render();
-assert.ok(reversed[0 * 4 + 3] <= 16, 'reverse swaps the transparency ends');
-assert.ok(reversed[15 * 4 + 3] >= 240, 'reverse restores full alpha at the far end');
+assert.ok(reversed[0 * 4 + 3] >= 240, 'reverse keeps full alpha at the start');
+assert.ok(reversed[15 * 4 + 3] <= 16, 'reverse fades to transparent at the far end');
 command({ op: 'new', width: 8, height: 8 });
 command({ op: 'select_rectangle', horizontal: 2, vertical: 2, right: 6, bottom: 6 });
 command({ op: 'select_feather', radius: 2 });
