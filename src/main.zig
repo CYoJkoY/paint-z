@@ -40,7 +40,7 @@ const usage =
     \\  rect <#rrggbb[aa]> <left> <top> <right> <bottom> [filled]
     \\  ellipse <#rrggbb[aa]> <left> <top> <right> <bottom> [filled]
     \\  flood <x> <y> <#rrggbb[aa]> [tolerance]
-    \\  gradient <#rrggbb[aa]> <#rrggbb[aa]> <x1> <y1> <x2> <y2> [linear|radial|reflected|conic]
+    \\  gradient <#rrggbb[aa]> <#rrggbb[aa]> <x1> <y1> <x2> <y2> [linear|radial|reflected|conic] [dither] [stops:<position>:<#rrggbb[aa]>,...]
     \\  resize <width> <height> [nearest|bilinear|bicubic]
     \\  crop <left> <top> <right> <bottom>
     \\  flip-h | flip-v | rotate
@@ -101,6 +101,23 @@ fn parseColor(text: []const u8) !Color {
 
 fn parseNumber(comptime Number: type, text: []const u8) !Number {
     return std.fmt.parseInt(Number, text, 0);
+}
+
+const ParsedGradientStops = struct { values: [16]paintz.tools.GradientStop, count: usize };
+
+fn parseGradientStops(text: []const u8) !ParsedGradientStops {
+    var result: ParsedGradientStops = .{ .values = undefined, .count = 0 };
+    var count: usize = 0;
+    var iterator = std.mem.splitScalar(u8, text, ',');
+    while (iterator.next()) |item| {
+        if (count == result.values.len) return error.TooManyGradientStops;
+        const separator = std.mem.indexOfScalar(u8, item, ':') orelse return error.InvalidGradientStop;
+        result.values[count] = .{ .position = try std.fmt.parseFloat(f64, item[0..separator]), .color = try parseColor(item[separator + 1 ..]) };
+        count += 1;
+    }
+    if (count < 2) return error.InvalidGradientStops;
+    result.count = count;
+    return result;
 }
 
 fn parseFloat(text: []const u8) !f64 {
@@ -339,13 +356,33 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
         _ = try paintz.tools.floodFill(try document.editablePixels(), try parseNumber(i32, arguments[1]), try parseNumber(i32, arguments[2]), .{ .color = try parseColor(arguments[3]), .mask = if (document.selection) |*selection| selection else null }, if (count >= 4) try parseNumber(u8, arguments[4]) else 0);
     } else if (std.mem.eql(u8, command, "gradient")) {
         try requireArguments(6, count);
-        try paintz.tools.gradientMaskedKind(try document.editablePixels(), .{
+        const kind = if (count >= 7) std.meta.stringToEnum(paintz.tools.GradientKind, arguments[6]) orelse return error.InvalidGradientKind else .linear;
+        const dither = count >= 8 and std.mem.eql(u8, arguments[7], "dither");
+        const has_stops = count >= 9 and std.mem.startsWith(u8, arguments[8], "stops:");
+        if (count >= 8 and !dither) return error.InvalidGradientOption;
+        if (count >= 9 and !has_stops) return error.InvalidGradientOption;
+        if (has_stops or dither) {
+            const first = try parseColor(arguments[1]);
+            const last = try parseColor(arguments[2]);
+            var stops = if (has_stops) try parseGradientStops(arguments[8]["stops:".len..]) else ParsedGradientStops{ .values = undefined, .count = 2 };
+            if (!has_stops) {
+                stops.values[0] = .{ .position = 0, .color = first };
+                stops.values[1] = .{ .position = 1, .color = last };
+            }
+            try paintz.tools.gradientMaskedStops(try document.editablePixels(), .{
+                .horizontal = try parseFloat(arguments[3]),
+                .vertical = try parseFloat(arguments[4]),
+            }, .{
+                .horizontal = try parseFloat(arguments[5]),
+                .vertical = try parseFloat(arguments[6]),
+            }, stops.values[0..stops.count], null, if (document.selection) |*selection| selection else null, kind, dither);
+        } else try paintz.tools.gradientMaskedKind(try document.editablePixels(), .{
             .horizontal = try parseFloat(arguments[3]),
             .vertical = try parseFloat(arguments[4]),
         }, .{
             .horizontal = try parseFloat(arguments[5]),
             .vertical = try parseFloat(arguments[6]),
-        }, try parseColor(arguments[1]), try parseColor(arguments[2]), null, if (document.selection) |*selection| selection else null, if (count >= 7) std.meta.stringToEnum(paintz.tools.GradientKind, arguments[7]) orelse return error.InvalidGradientKind else .linear);
+        }, try parseColor(arguments[1]), try parseColor(arguments[2]), null, if (document.selection) |*selection| selection else null, kind);
     } else if (std.mem.eql(u8, command, "resize")) {
         try requireArguments(2, count);
         try paintz.transform.document(document, .{ .resize = .{

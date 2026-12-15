@@ -123,6 +123,8 @@ pub const Command = struct {
     tone_range: core.tools.DodgeBurnRange = .all,
     liquify_mode: core.tools.LiquifyMode = .push,
     gradient_kind: core.tools.GradientKind = .linear,
+    gradient_stops: []const core.tools.GradientStop = &.{},
+    gradient_dither: bool = false,
     perspective_corners: ?[4]core.tools.Point = null,
     grid_points: ?[]const core.tools.Point = null,
     grid_columns: usize = 2,
@@ -304,7 +306,10 @@ pub const Session = struct {
             .stroke, .pencil, .erase, .line => try core.tools.stroke(try document.editablePixels(), command.points, brush),
             .rectangle, .ellipse => try core.tools.shape(try document.editablePixels(), bounds, if (command.op == .rectangle) .rectangle else .ellipse, command.filled, brush),
             .flood => _ = try core.tools.floodFill(try document.editablePixels(), command.horizontal, command.vertical, brush, command.tolerance),
-            .gradient => try core.tools.gradientMaskedKind(try document.editablePixels(), .{ .horizontal = @floatFromInt(command.horizontal), .vertical = @floatFromInt(command.vertical) }, .{ .horizontal = @floatFromInt(command.right), .vertical = @floatFromInt(command.bottom) }, brush.color, try core.Color.parse(command.secondary), null, mask, command.gradient_kind),
+            .gradient => if (command.gradient_stops.len == 0)
+                try core.tools.gradientMaskedKind(try document.editablePixels(), .{ .horizontal = @floatFromInt(command.horizontal), .vertical = @floatFromInt(command.vertical) }, .{ .horizontal = @floatFromInt(command.right), .vertical = @floatFromInt(command.bottom) }, brush.color, try core.Color.parse(command.secondary), null, mask, command.gradient_kind)
+            else
+                try core.tools.gradientMaskedStops(try document.editablePixels(), .{ .horizontal = @floatFromInt(command.horizontal), .vertical = @floatFromInt(command.vertical) }, .{ .horizontal = @floatFromInt(command.right), .vertical = @floatFromInt(command.bottom) }, command.gradient_stops, null, mask, command.gradient_kind, command.gradient_dither),
             .clone_stamp => {
                 const target = try document.editablePixels();
                 if (command.sample_merged and command.sample_layer_id != null) return error.ConflictingSampleSources;
@@ -829,6 +834,20 @@ test "gradient command passes the requested kind through the session" {
     try session.apply(.{ .op = .undo }, &.{});
     try session.apply(.{ .op = .gradient, .horizontal = 0, .vertical = 0, .right = 16, .bottom = 0, .color = "#ffffff", .secondary = "#000000" }, &.{});
     try std.testing.expect(session.editor.document.activePixels().get(0, 0).red > session.editor.document.activePixels().get(8, 0).red);
+}
+
+test "gradient command passes colour stops and dithering through the session" {
+    var session = try Session.init(std.testing.allocator, 16, 1);
+    defer session.deinit();
+    const stops = [_]core.tools.GradientStop{
+        .{ .position = 0, .color = .black },
+        .{ .position = 0.5, .color = core.Color.rgba(255, 0, 0, 255) },
+        .{ .position = 1, .color = .white },
+    };
+    try session.apply(.{ .op = .gradient, .horizontal = 0, .right = 16, .gradient_stops = &stops, .gradient_dither = true }, &.{});
+    const pixels = session.editor.document.activePixels();
+    try std.testing.expectEqual(255, pixels.get(8, 0).red);
+    try std.testing.expect(pixels.get(8, 0).green < pixels.get(15, 0).green);
 }
 
 test "move pixels scales a selection and history can jump" {
