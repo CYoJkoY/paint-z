@@ -6,9 +6,11 @@ using PaintDotNet.Rendering;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using FileType = PaintDotNet.FileTypes.FileType;
+using FileTypeOptions = PaintDotNet.FileTypes.FileTypeOptions;
 using IFileType = PaintDotNet.FileTypes.IFileType;
 using IFileTypeFactory = PaintDotNet.FileTypes.IFileTypeFactory;
 using IFileTypeHost = PaintDotNet.FileTypes.IFileTypeHost;
+using IReadOnlyFileTypeDocument = PaintDotNet.FileTypes.IReadOnlyFileTypeDocument;
 
 namespace PaintZ.FileTypeSample;
 
