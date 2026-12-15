@@ -72,8 +72,11 @@ snapshots restore open documents on reload, without history or clipboard.
   this metadata path against Paint.NET 5.2.1. The host protocol also exposes
   `filetype-load` and `filetype-save`: it transfers BGRA32 documents and layer
   properties through real Paint.NET FileType loaders and savers. The CI sample
-  plugin exercises a one-layer format round trip; this is a usable host API
-  slice, not full Paint.NET plugin compatibility or a browser file picker.
+  plugin exercises a one-layer format round trip. The CLI exposes this bridge
+  through `pdn-filetype-list`, `pdn-filetype-load` and `pdn-filetype-save`, and
+  CI checks that the CLI round trip preserves rendered pixels. This is a usable
+  file conversion path, not full Paint.NET plugin compatibility or a browser
+  file picker.
 
 The Zig CLI can invoke the real classic effect host with `pdn-effect`, passing
 named effect properties as trailing `name=value` arguments. The host also has
@@ -113,6 +116,9 @@ paint-z import-layers <input-project> <layers-file> <output-project>
 paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value ...]
 paint-z pdn-list <dotnet> <host.dll> <paint.net-dir> <plugin.dll>
 paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
+paint-z pdn-filetype-list <dotnet> <host.dll> <paint.net-dir> <plugin.dll>
+paint-z pdn-filetype-load <input> <output.pzdoc> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <factory-type> <filetype-name>
+paint-z pdn-filetype-save <input.pzdoc> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <factory-type> <filetype-name>
 paint-z effects
 ```
 
@@ -161,8 +167,9 @@ out-of-range values before rendering, without returning partial output. The
 paint-z custom `IPaintZEffect` host keeps its numeric property protocol.
 IndirectUI settings dialogs, BitmapEffect
 and GPU plugins are not implemented. FileType plugins can be enumerated
-(`filetype-list`) and loaded/saved through the host protocol, within the BGRA32
-and bitmap-layer limits above. Managed plugin dependencies are resolved
+(`pdn-filetype-list`) and loaded/saved through the CLI, within the BGRA32 and
+bitmap-layer limits above. The browser does not yet provide plugin-backed file
+dialogs. Managed plugin dependencies are resolved
 from the plugin directory in a collectible load context. PaintDotNet API assemblies
 stay shared with the default context. Offset layers map the selection into layer coordinates.
 

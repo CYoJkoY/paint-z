@@ -49,7 +49,7 @@ static class FileTypeBridge
 
         var pluginFactory = (IFileTypeFactory)Activator.CreateInstance(factoryType)!;
         using var factoryLifetime = pluginFactory as IDisposable;
-        var fileTypes = pluginFactory.CreateFileTypes((IFileTypeHost)host)
+        var fileTypes = pluginFactory.CreateFileTypes((PaintDotNet.FileTypes.IFileTypeHost)host)
             ?? throw new InvalidDataException("The FileType factory returned no list.");
         try
         {
@@ -71,7 +71,7 @@ static class FileTypeBridge
                 ?? throw new NotSupportedException("This Paint.NET runtime does not expose the expected document factory."));
             using var documentFactory = sharedFactory.CreateRef<IFileTypeDocumentFactory>();
             return request.Action == "filetype-load"
-                ? Load(selected, documentFactory, request)
+                ? Load(selected, request)
                 : Save(selected, documentFactory, request);
         }
         finally
@@ -80,14 +80,11 @@ static class FileTypeBridge
         }
     }
 
-    private static FileTypeDocumentData Load(IFileType fileType, IFileTypeDocumentFactory factory, Request request)
+    private static FileTypeDocumentData Load(IFileType fileType, Request request)
     {
         using var input = new MemoryStream(Decode(request.Data, null), writable: false);
         using var loader = fileType.CreateLoader();
-        var contextType = typeof(IFileTypeLoadContext).Assembly.GetType("PaintDotNet.FileTypes.FileTypeLoadContext", throwOnError: true)!;
-        var context = (IFileTypeLoadContext)Activator.CreateInstance(contextType, factory, input)!;
-        using var contextLifetime = context as IDisposable;
-        using var document = loader.Load(context);
+        using var document = loader.Load(input);
         var bytesPerLayer = ValidateSize(document.Size.Width, document.Size.Height);
         if (document.PixelFormat != PixelFormats.Bgra32)
             throw new NotSupportedException("The FileType bridge currently requires BGRA32 documents.");
@@ -143,7 +140,7 @@ static class FileTypeBridge
             }
         }
         using var saver = fileType.CreateSaver();
-        using var options = saver.CreateDefaultSaveOptions();
+        var options = saver.CreateDefaultSaveOptions();
         using var output = new LimitedFileTypeStream(MaximumBytes);
         saver.Save(output, document, options, null);
         if (output.Length == 0) throw new InvalidDataException("The FileType saver returned an empty file.");

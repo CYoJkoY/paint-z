@@ -19,6 +19,8 @@ const host = `${output}/bin/PaintZ.RealPdnHost/debug/PaintZ.RealPdnHost.dll`;
 const fileTypeSampleBuild = spawnSync(dotnet, ['build', 'pdn-host/PaintZ.FileTypeSample/PaintZ.FileTypeSample.csproj', '--artifacts-path', output, '--nologo'], { encoding: 'utf8' });
 assert.equal(fileTypeSampleBuild.status, 0, `${fileTypeSampleBuild.stdout}\n${fileTypeSampleBuild.stderr}`);
 const fileTypeSample = `${output}/bin/PaintZ.FileTypeSample/debug/PaintZ.FileTypeSample.dll`;
+const fileTypeFactory = 'PaintZ.FileTypeSample.PaintZFileTypeFactory';
+const fileTypeName = 'PaintZ FileType Sample';
 const fileTypeList = spawnSync(dotnet, [host, paintNetDirectory, fileTypeSample], {
   input: JSON.stringify({ protocolVersion: 3, action: 'filetype-list' }),
   encoding: 'utf8',
@@ -36,7 +38,7 @@ assert.deepEqual(JSON.parse(fileTypeList.stdout), {
 });
 
 const fileTypeHost = (request) => spawnSync(dotnet, [host, paintNetDirectory, fileTypeSample], {
-  input: JSON.stringify({ protocolVersion: 3, typeName: 'PaintZ.FileTypeSample.PaintZFileTypeFactory', fileTypeName: 'PaintZ FileType Sample', ...request }),
+  input: JSON.stringify({ protocolVersion: 3, typeName: fileTypeFactory, fileTypeName, ...request }),
   encoding: 'utf8',
   env: { ...process.env, DOTNET_ReadyToRun: '0' },
 });
@@ -70,6 +72,32 @@ assert.equal(loadedDocument.width, 2);
 assert.equal(loadedDocument.height, 2);
 assert.equal(loadedDocument.layers.length, 1);
 assert.deepEqual(Buffer.from(loadedDocument.layers[0].pixels, 'base64'), fileTypePixels);
+
+const cli = process.env.PAINTZ_CLI;
+if (cli) {
+  const cliRun = (args) => {
+    const result = spawnSync(cli, args, { encoding: 'utf8', env: { ...process.env, DOTNET_ReadyToRun: '0' } });
+    assert.equal(result.status, 0, `${args.join(' ')}\n${result.stdout}\n${result.stderr}`);
+    return result;
+  };
+  const cliFixture = `${output}/cli-filetype`;
+  mkdirSync(cliFixture, { recursive: true });
+  const sourceScript = `${cliFixture}/source.txt`;
+  const sourceProject = `${cliFixture}/source.pzdoc`;
+  const pluginFile = `${cliFixture}/source.pzsample`;
+  const loadedProject = `${cliFixture}/loaded.pzdoc`;
+  const sourcePng = `${cliFixture}/source.png`;
+  const loadedPng = `${cliFixture}/loaded.png`;
+  writeFileSync(sourceScript, 'new 2 2\nfill #1e2832ff\n');
+  cliRun(['script', sourceScript, sourceProject]);
+  cliRun(['pdn-filetype-list', dotnet, host, paintNetDirectory, fileTypeSample]);
+  const cliArgs = [dotnet, host, paintNetDirectory, fileTypeSample, fileTypeFactory, fileTypeName];
+  cliRun(['pdn-filetype-save', sourceProject, pluginFile, ...cliArgs]);
+  cliRun(['pdn-filetype-load', pluginFile, loadedProject, ...cliArgs]);
+  cliRun(['export', sourceProject, sourcePng]);
+  cliRun(['export', loadedProject, loadedPng]);
+  assert.deepEqual(readFileSync(loadedPng), readFileSync(sourcePng), 'CLI FileType round trip must preserve rendered pixels');
+}
 
 const corruptFileType = Buffer.from(savedFileTypeBytes);
 corruptFileType[0] = 0;

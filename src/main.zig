@@ -16,6 +16,9 @@ const usage =
     \\  paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value|name:=json ...]
     \\  paint-z pdn-list <dotnet> <host.dll> <paint.net-dir> <plugin.dll>
     \\  paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
+    \\  paint-z pdn-filetype-list <dotnet> <host.dll> <paint.net-dir> <plugin.dll>
+    \\  paint-z pdn-filetype-load <input> <output.pzdoc> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <factory-type> <filetype-name>
+    \\  paint-z pdn-filetype-save <input.pzdoc> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <factory-type> <filetype-name>
     \\  paint-z effects
     \\  Image formats: PZDOC, ORA, PDN, PSD, PNG, PPM, BMP, TGA, JPEG, GIF, lossless WebP.
     \\  Import only: TIFF (baseline), DDS (masked RGB and DXT1/3/5). TIFF exports as 8-bit RGBA and DDS as 32-bit BGRA.
@@ -755,6 +758,49 @@ pub fn main(init: std.process.Init) !void {
             try stdout.writeAll(description);
             try stdout.writeAll("\n");
             break :result {};
+        } else if (std.mem.eql(u8, command, "pdn-filetype-list")) {
+            if (arguments.len != 6) break :result error.InvalidArguments;
+            const response = paintz.pdn.listFileTypes(init.gpa, init.io, .{
+                .dotnet = arguments[2],
+                .host = arguments[3],
+                .paint_net_directory = arguments[4],
+                .plugin = arguments[5],
+                .type_name = "",
+            }) catch |err| break :result err;
+            defer init.gpa.free(response);
+            try stdout.writeAll(response);
+            try stdout.writeAll("\n");
+            break :result {};
+        } else if (std.mem.eql(u8, command, "pdn-filetype-load")) {
+            if (arguments.len != 10) break :result error.InvalidArguments;
+            const bytes = readFile(init, arguments[2], paintz.pdn.max_filetype_bytes) catch |err| break :result err;
+            defer init.gpa.free(bytes);
+            var document = paintz.pdn.loadFileType(init.gpa, init.io, .{
+                .dotnet = arguments[4],
+                .host = arguments[5],
+                .paint_net_directory = arguments[6],
+                .plugin = arguments[7],
+                .type_name = arguments[8],
+            }, arguments[9], bytes) catch |err| break :result err;
+            defer document.deinit();
+            const encoded = paintz.formats.encode(init.gpa, document, arguments[3]) catch |err| break :result err;
+            defer init.gpa.free(encoded);
+            writeFile(init, arguments[3], encoded) catch |err| break :result err;
+            break :result {};
+        } else if (std.mem.eql(u8, command, "pdn-filetype-save")) {
+            if (arguments.len != 10) break :result error.InvalidArguments;
+            var document = openProject(init, arguments[2]) catch |err| break :result err;
+            defer document.deinit();
+            const bytes = paintz.pdn.saveFileType(init.gpa, init.io, .{
+                .dotnet = arguments[4],
+                .host = arguments[5],
+                .paint_net_directory = arguments[6],
+                .plugin = arguments[7],
+                .type_name = arguments[8],
+            }, arguments[9], document) catch |err| break :result err;
+            defer init.gpa.free(bytes);
+            writeFile(init, arguments[3], bytes) catch |err| break :result err;
+            break :result {};
         } else if (std.mem.eql(u8, command, "help") or std.mem.eql(u8, command, "--help") or std.mem.eql(u8, command, "-h")) {
             try stdout.writeAll(usage);
             break :result {};
@@ -769,7 +815,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 test "usage text lists every implemented subcommand" {
-    inline for (.{ "info", "export", "script", "demo", "import-layers", "pdn-effect", "pdn-list", "pdn-describe" }) |command| {
+    inline for (.{ "info", "export", "script", "demo", "import-layers", "pdn-effect", "pdn-list", "pdn-describe", "pdn-filetype-list", "pdn-filetype-load", "pdn-filetype-save" }) |command| {
         try std.testing.expect(std.mem.indexOf(u8, usage, command) != null);
     }
 }

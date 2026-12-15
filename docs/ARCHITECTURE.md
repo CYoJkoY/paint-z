@@ -189,16 +189,18 @@ which is the rollback path.
   implementations in the same collectible context, supplies a minimal host
   proxy, and reports each created FileType's name and load/save extensions.
   Protocol 3 also exposes `filetype-load` and `filetype-save`. The bridge
-  supplies Paint.NET's real document factory through a typed load context,
-  calls the plugin's loader or saver, and converts same-size BGRA32 bitmap
+  supplies Paint.NET's real document factory and calls the plugin's stream
+  loader or saver, then converts same-size BGRA32 bitmap
   layers to and from JSON RGBA buffers while preserving layer name,
   visibility, opacity and blend mode in the bridge response. A CI sample
   performs a `.pzsample` byte and pixel round trip; that sample format stores
   one layer only. The bridge depends on internal Paint.NET 5.2.1 concrete
   factory and context types, so SDK or runtime changes require renewed
   compatibility checks. It does not transfer metadata, color profiles, layer
-  groups, non-BGRA32 data or save options, and the CLI/browser do not yet
-  expose these host actions as document import/export commands.
+  groups, non-BGRA32 data or user-selected save options. The CLI exposes
+  `pdn-filetype-list`, `pdn-filetype-load` and `pdn-filetype-save`; the browser
+  does not yet provide plugin-backed file dialogs. CI also compares rendered
+  CLI pixels after a sample-format save/load round trip.
 
 The CLI `pdn-effect [name=value ...]` command dispatches one classic effect
 against the active layer through the isolated host. It commits one history
