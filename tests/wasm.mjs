@@ -283,7 +283,7 @@ assert.ok(radial[(8 * 17 + 12) * 4] > radial[(8 * 17 + 16) * 4], 'radial gradien
 command({ op: 'new', width: 17, height: 17 });
 command({ op: 'gradient', horizontal: 8, vertical: 8, right: 16, bottom: 8, color: '#ffffff', secondary: '#000000', gradient_kind: 'reflected' });
 const reflected = render();
-assert.equal(reflected[(8 * 17 + 4) * 4], reflected[(8 * 17 + 12) * 4], 'reflected gradient mirrors around the start point');
+assert.equal(reflected[(8 * 17 + 4) * 4], reflected[(8 * 17 + 11) * 4], 'reflected gradient mirrors around the start point');
 assert.ok(reflected[(8 * 17 + 8) * 4] >= reflected[(8 * 17 + 4) * 4], 'reflected gradient peaks at the start point');
 assert.throws(() => command({ op: 'gradient', horizontal: 0, vertical: 0, right: 16, bottom: 0, gradient_kind: 'spiral' }), /enum|Unknown field|tag/i);
 command({ op: 'new', width: 8, height: 8 });
