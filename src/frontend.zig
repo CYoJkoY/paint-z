@@ -122,6 +122,7 @@ pub const Command = struct {
     strength: f64 = 0.5,
     tone_range: core.tools.DodgeBurnRange = .all,
     liquify_mode: core.tools.LiquifyMode = .push,
+    gradient_kind: core.tools.GradientKind = .linear,
     perspective_corners: ?[4]core.tools.Point = null,
     grid_points: ?[]const core.tools.Point = null,
     grid_columns: usize = 2,
@@ -303,7 +304,7 @@ pub const Session = struct {
             .stroke, .pencil, .erase, .line => try core.tools.stroke(try document.editablePixels(), command.points, brush),
             .rectangle, .ellipse => try core.tools.shape(try document.editablePixels(), bounds, if (command.op == .rectangle) .rectangle else .ellipse, command.filled, brush),
             .flood => _ = try core.tools.floodFill(try document.editablePixels(), command.horizontal, command.vertical, brush, command.tolerance),
-            .gradient => try core.tools.gradientMasked(try document.editablePixels(), .{ .horizontal = @floatFromInt(command.horizontal), .vertical = @floatFromInt(command.vertical) }, .{ .horizontal = @floatFromInt(command.right), .vertical = @floatFromInt(command.bottom) }, brush.color, try core.Color.parse(command.secondary), null, mask),
+            .gradient => try core.tools.gradientMaskedKind(try document.editablePixels(), .{ .horizontal = @floatFromInt(command.horizontal), .vertical = @floatFromInt(command.vertical) }, .{ .horizontal = @floatFromInt(command.right), .vertical = @floatFromInt(command.bottom) }, brush.color, try core.Color.parse(command.secondary), null, mask, command.gradient_kind),
             .clone_stamp => {
                 const target = try document.editablePixels();
                 if (command.sample_merged and command.sample_layer_id != null) return error.ConflictingSampleSources;
@@ -816,6 +817,18 @@ test "selection feather, grow and effect pipeline" {
     try session.apply(.{ .op = .effect, .stages = &.{ .{ .kind = .grayscale }, .{ .kind = .invert } } }, &.{});
     const pixel = session.editor.document.activePixels().get(6, 6);
     try std.testing.expect(pixel.red > 0x90 and pixel.red == pixel.green and pixel.green == pixel.blue);
+}
+
+test "gradient command passes the requested kind through the session" {
+    var session = try Session.init(std.testing.allocator, 17, 17);
+    defer session.deinit();
+    try session.apply(.{ .op = .gradient, .horizontal = 8, .vertical = 8, .right = 16, .bottom = 8, .color = "#ffffff", .secondary = "#000000", .gradient_kind = .radial }, &.{});
+    const pixels = session.editor.document.activePixels();
+    try std.testing.expect(pixels.get(8, 8).red > pixels.get(12, 8).red);
+    try std.testing.expect(pixels.get(12, 8).red > pixels.get(16, 8).red);
+    try session.apply(.{ .op = .undo }, &.{});
+    try session.apply(.{ .op = .gradient, .horizontal = 0, .vertical = 0, .right = 16, .bottom = 0, .color = "#ffffff", .secondary = "#000000" }, &.{});
+    try std.testing.expect(session.editor.document.activePixels().get(0, 0).red > session.editor.document.activePixels().get(8, 0).red);
 }
 
 test "move pixels scales a selection and history can jump" {

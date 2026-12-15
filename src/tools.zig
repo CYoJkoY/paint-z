@@ -227,24 +227,47 @@ pub fn gradient(surface: *Surface, start: Point, end: Point, first: Color, last:
     return gradientMasked(surface, start, end, first, last, selection, null);
 }
 
+pub const GradientKind = enum { linear, radial, reflected, conic };
+
+/// Paint.NET's four gradient types: `linear` projects onto the axis, `radial`
+/// expands from the start point, `reflected` mirrors the linear ramp around it
+/// and `conic` sweeps the angle around it. All of them interpolate in
+/// premultiplied space and honour both a rectangular selection and a mask.
 pub fn gradientMasked(surface: *Surface, start: Point, end: Point, first: Color, last: Color, selection: ?Rect, mask: ?*const @import("selection.zig").Selection) !void {
+    return gradientMaskedKind(surface, start, end, first, last, selection, mask, .linear);
+}
+
+pub fn gradientMaskedKind(surface: *Surface, start: Point, end: Point, first: Color, last: Color, selection: ?Rect, mask: ?*const @import("selection.zig").Selection, kind: GradientKind) !void {
     try validatePoint(start);
     try validatePoint(end);
     const delta_horizontal = end.horizontal - start.horizontal;
     const delta_vertical = end.vertical - start.vertical;
     const length_squared = delta_horizontal * delta_horizontal + delta_vertical * delta_vertical;
     if (length_squared == 0) return error.InvalidGradient;
+    const length = @sqrt(length_squared);
+    const angle = std.math.atan2(delta_vertical, delta_horizontal);
     for (0..surface.height) |row| for (0..surface.width) |column| {
-        const fraction = std.math.clamp(((@as(f64, @floatFromInt(column)) + 0.5 - start.horizontal) * delta_horizontal + (@as(f64, @floatFromInt(row)) + 0.5 - start.vertical) * delta_vertical) / length_squared, 0, 1);
+        const center_horizontal = @as(f64, @floatFromInt(column)) + 0.5 - start.horizontal;
+        const center_vertical = @as(f64, @floatFromInt(row)) + 0.5 - start.vertical;
+        const projected = (center_horizontal * delta_horizontal + center_vertical * delta_vertical) / length;
+        const fraction = switch (kind) {
+            .linear => std.math.clamp(projected / length, 0, 1),
+            .reflected => @min(1, @abs(projected) / length),
+            .radial => @min(1, @sqrt(center_horizontal * center_horizontal + center_vertical * center_vertical) / length),
+            .conic => sub: {
+                const turn = std.math.atan2(center_vertical, center_horizontal) - angle;
+                break :sub @mod(turn, 2 * std.math.pi) / (2 * std.math.pi);
+            },
+        };
         const alpha = (1 - fraction) * @as(f64, @floatFromInt(first.alpha)) + fraction * @as(f64, @floatFromInt(last.alpha));
         var value: Color = .{ .alpha = @intFromFloat(@round(alpha)) };
         if (alpha > 0) inline for (.{ "red", "green", "blue" }) |field| {
             @field(value, field) = @intFromFloat(@round(((1 - fraction) * @as(f64, @floatFromInt(@as(u32, @field(first, field)) * first.alpha)) + fraction * @as(f64, @floatFromInt(@as(u32, @field(last, field)) * last.alpha))) / alpha));
         };
-        try apply(surface, @intCast(column), @intCast(row), .{ .color = value, .selection = selection, .mask = mask }, 255);
+        const coverage: u8 = if (mask) |active| active.coverage(@intCast(column), @intCast(row)) else 255;
+        try apply(surface, @intCast(column), @intCast(row), .{ .color = value, .selection = selection }, coverage);
     };
 }
-
 pub fn fill(surface: *Surface, brush: Brush) !void {
     try brush.validate();
     for (0..surface.height) |row| for (0..surface.width) |column| try apply(surface, @intCast(column), @intCast(row), brush, 255);
@@ -488,6 +511,36 @@ test "ellipse outline and premultiplied gradient" {
     try std.testing.expectEqual(0, surface.get(5, 5).alpha);
     try gradient(&surface, .{ .horizontal = 0, .vertical = 0 }, .{ .horizontal = 10, .vertical = 0 }, .transparent, Color.rgba(255, 0, 0, 255), null);
     try std.testing.expectEqual(255, surface.get(5, 5).red);
+}
+
+test "gradient kinds follow Paint.NET geometry and honour a soft selection mask" {
+    var surface = try Surface.init(std.testing.allocator, 17, 17);
+    defer surface.deinit();
+    const start: Point = .{ .horizontal = 8.5, .vertical = 8.5 };
+    const end: Point = .{ .horizontal = 16.5, .vertical = 8.5 };
+    try gradientMaskedKind(&surface, start, end, .white, .black, null, null, .radial);
+    try std.testing.expect(surface.get(8, 8).red > surface.get(12, 8).red);
+    try std.testing.expect(surface.get(12, 8).red > surface.get(16, 8).red);
+    try std.testing.expectEqual(0, surface.get(16, 8).red);
+    try std.testing.expectEqual(255, surface.get(16, 8).alpha);
+
+    try surface.fill(.transparent);
+    try gradientMaskedKind(&surface, start, end, .white, .black, null, null, .reflected);
+    try std.testing.expect(surface.get(8, 8).red >= surface.get(4, 8).red);
+    try std.testing.expectEqual(surface.get(4, 8).red, surface.get(12, 8).red);
+
+    try surface.fill(.transparent);
+    try gradientMaskedKind(&surface, start, end, .white, .black, null, null, .conic);
+    try std.testing.expect(!surface.get(16, 8).eql(.transparent));
+
+    var selection = try @import("selection.zig").Selection.init(std.testing.allocator, 17, 17);
+    defer selection.deinit();
+    try selection.mask.set(2, 2, .{ .alpha = 128 });
+    try surface.fill(.transparent);
+    try gradientMaskedKind(&surface, .{ .horizontal = 0, .vertical = 0 }, .{ .horizontal = 16, .vertical = 0 }, .white, .white, null, &selection, .linear);
+    try std.testing.expectEqual(128, surface.get(2, 2).alpha);
+    try std.testing.expectEqual(0, surface.get(3, 2).alpha);
+    try std.testing.expectError(error.InvalidGradient, gradientMaskedKind(&surface, start, start, .white, .black, null, null, .radial));
 }
 
 test "stroke uses per-sample pressure and retouch tools alter only painted pixels" {

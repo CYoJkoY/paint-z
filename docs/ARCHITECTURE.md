@@ -248,8 +248,11 @@ result before committing it.
 - `shape` renders rectangle/ellipse outlines or fills with anti-aliased edges.
 - `floodFill` is a 4-connected BFS with optional colour tolerance and a
   rectangular selection clip.
-- `gradient` interpolates in premultiplied space so transparent stops do not
-  bleed dark fringes.
+- `gradientMaskedKind` implements the four Paint.NET gradient geometries
+  (`linear`, `radial`, `reflected`, `conic`) around the start point, interpolates
+  in premultiplied space so transparent stops do not bleed dark fringes, and
+  applies the selection mask as per-pixel coverage instead of a boolean clip so
+  feathered selections stay soft.
 - `cloneStamp` copies from a snapshot of the surface so overlapping source and
   destination regions do not smear.
 - `retouch` implements both the healing brush (`healing = true`, sampling an
