@@ -224,6 +224,17 @@ try {
   assert.ok(gradientLuma(16) < gradientLuma(24), 'Radial gradient brightens away from the start point');
   assert.ok(gradientLuma(24) < gradientLuma(31), 'Radial gradient keeps rising toward the end point');
   await command({ op: 'undo' });
+  await page.locator('#gradient-type').selectOption('diamond');
+  await page.locator('#gradient-repeat').selectOption('mirror');
+  const diamondBounds = await page.locator('#overlay').boundingBox();
+  await page.mouse.move(diamondBounds.x + 16 * diamondBounds.width / 320, diamondBounds.y + 16 * diamondBounds.height / 240);
+  await page.mouse.down();
+  await page.mouse.move(diamondBounds.x + 48 * diamondBounds.width / 320, diamondBounds.y + 16 * diamondBounds.height / 240);
+  await page.mouse.up();
+  const diamondRow = await page.evaluate(() => [...document.getElementById('canvas').getContext('2d').getImageData(0, 32, 80, 1).data]);
+  assert.ok(diamondRow[32 * 4] > 220 && diamondRow[64 * 4] < 35, 'Mirrored diamond reverses along the diagonal');
+  await command({ op: 'undo' });
+  await page.locator('#gradient-repeat').selectOption('none');
   await page.locator('#gradient-type').selectOption('linear');
   await page.locator('#gradient-stops').fill('0:#000000 0.5:#ff0000 1:#ffffff');
   await page.locator('#gradient-stops').press('Tab');
@@ -241,6 +252,7 @@ try {
   await page.locator('#gradient-stops').press('Tab');
   await command({ op: 'undo' });
   await page.locator('[data-tool="select_rectangle"]').click();
+  assert.equal(await page.locator('#gradient-repeat-label').isVisible(), false);
   await page.keyboard.press('s');
   const currentBounds = await page.locator('#overlay').boundingBox();
   await page.mouse.move(currentBounds.x + 20, currentBounds.y + 20);

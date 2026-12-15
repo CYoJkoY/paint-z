@@ -40,7 +40,7 @@ const usage =
     \\  rect <#rrggbb[aa]> <left> <top> <right> <bottom> [filled]
     \\  ellipse <#rrggbb[aa]> <left> <top> <right> <bottom> [filled]
     \\  flood <x> <y> <#rrggbb[aa]> [tolerance]
-    \\  gradient <#rrggbb[aa]> <#rrggbb[aa]> <x1> <y1> <x2> <y2> [linear|radial|reflected|conic] [dither] [stops:<position>:<#rrggbb[aa]>,...]
+    \\  gradient <#rrggbb[aa]> <#rrggbb[aa]> <x1> <y1> <x2> <y2> [linear|radial|reflected|conic|diamond|spiral_cw|spiral_ccw] [repeat:none|wrap|mirror] [dither] [stops:<position>:<#rrggbb[aa]>,...]
     \\  resize <width> <height> [nearest|bilinear|bicubic]
     \\  crop <left> <top> <right> <bottom>
     \\  flip-h | flip-v | rotate
@@ -118,6 +118,48 @@ fn parseGradientStops(text: []const u8) !ParsedGradientStops {
     if (count < 2) return error.InvalidGradientStops;
     result.count = count;
     return result;
+}
+
+fn applyGradient(document: *paintz.Document, arguments: []const []const u8) !void {
+    try requireArguments(6, arguments.len);
+    var options: paintz.tools.GradientOptions = .{};
+    var stops: ParsedGradientStops = .{ .values = undefined, .count = 2 };
+    stops.values[0] = .{ .position = 0, .color = try parseColor(arguments[0]) };
+    stops.values[1] = .{ .position = 1, .color = try parseColor(arguments[1]) };
+    var has_stops = false;
+    var has_repeat = false;
+    for (arguments[6..], 0..) |token, index| {
+        if (std.mem.eql(u8, token, "dither")) {
+            if (options.dither) return error.InvalidGradientOption;
+            options.dither = true;
+        } else if (std.mem.startsWith(u8, token, "stops:")) {
+            if (has_stops) return error.InvalidGradientOption;
+            stops = try parseGradientStops(token["stops:".len..]);
+            has_stops = true;
+        } else if (std.mem.startsWith(u8, token, "repeat:")) {
+            if (has_repeat) return error.InvalidGradientOption;
+            options.repeat = std.meta.stringToEnum(paintz.tools.GradientRepeat, token["repeat:".len..]) orelse return error.InvalidGradientOption;
+            has_repeat = true;
+        } else if (index == 0) {
+            options.kind = std.meta.stringToEnum(paintz.tools.GradientKind, token) orelse return error.InvalidGradientKind;
+        } else return error.InvalidGradientOption;
+    }
+    const offset = document.offset(document.active);
+    const shift_horizontal: f64 = @floatFromInt(offset.horizontal);
+    const shift_vertical: f64 = @floatFromInt(offset.vertical);
+    var local_selection: ?paintz.Selection = null;
+    defer if (local_selection) |*selection| selection.deinit();
+    if (document.selection) |selection| {
+        if (offset.horizontal != 0 or offset.vertical != 0) local_selection = try selection.inLayer(document.allocator, offset.horizontal, offset.vertical);
+    }
+    const mask = if (local_selection) |*local| local else if (document.selection) |*selection| selection else null;
+    try paintz.tools.gradientWithOptions(try document.editablePixels(), .{
+        .horizontal = try parseFloat(arguments[2]) - shift_horizontal,
+        .vertical = try parseFloat(arguments[3]) - shift_vertical,
+    }, .{
+        .horizontal = try parseFloat(arguments[4]) - shift_horizontal,
+        .vertical = try parseFloat(arguments[5]) - shift_vertical,
+    }, stops.values[0..stops.count], null, mask, options);
 }
 
 fn parseFloat(text: []const u8) !f64 {
@@ -355,34 +397,7 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
         try requireArguments(3, count);
         _ = try paintz.tools.floodFill(try document.editablePixels(), try parseNumber(i32, arguments[1]), try parseNumber(i32, arguments[2]), .{ .color = try parseColor(arguments[3]), .mask = if (document.selection) |*selection| selection else null }, if (count >= 4) try parseNumber(u8, arguments[4]) else 0);
     } else if (std.mem.eql(u8, command, "gradient")) {
-        try requireArguments(6, count);
-        const kind = if (count >= 7) std.meta.stringToEnum(paintz.tools.GradientKind, arguments[6]) orelse return error.InvalidGradientKind else .linear;
-        const dither = count >= 8 and std.mem.eql(u8, arguments[7], "dither");
-        const has_stops = count >= 9 and std.mem.startsWith(u8, arguments[8], "stops:");
-        if (count >= 8 and !dither) return error.InvalidGradientOption;
-        if (count >= 9 and !has_stops) return error.InvalidGradientOption;
-        if (has_stops or dither) {
-            const first = try parseColor(arguments[1]);
-            const last = try parseColor(arguments[2]);
-            var stops = if (has_stops) try parseGradientStops(arguments[8]["stops:".len..]) else ParsedGradientStops{ .values = undefined, .count = 2 };
-            if (!has_stops) {
-                stops.values[0] = .{ .position = 0, .color = first };
-                stops.values[1] = .{ .position = 1, .color = last };
-            }
-            try paintz.tools.gradientMaskedStops(try document.editablePixels(), .{
-                .horizontal = try parseFloat(arguments[3]),
-                .vertical = try parseFloat(arguments[4]),
-            }, .{
-                .horizontal = try parseFloat(arguments[5]),
-                .vertical = try parseFloat(arguments[6]),
-            }, stops.values[0..stops.count], null, if (document.selection) |*selection| selection else null, kind, dither);
-        } else try paintz.tools.gradientMaskedKind(try document.editablePixels(), .{
-            .horizontal = try parseFloat(arguments[3]),
-            .vertical = try parseFloat(arguments[4]),
-        }, .{
-            .horizontal = try parseFloat(arguments[5]),
-            .vertical = try parseFloat(arguments[6]),
-        }, try parseColor(arguments[1]), try parseColor(arguments[2]), null, if (document.selection) |*selection| selection else null, kind);
+        try applyGradient(document, arguments[1..]);
     } else if (std.mem.eql(u8, command, "resize")) {
         try requireArguments(2, count);
         try paintz.transform.document(document, .{ .resize = .{
@@ -780,6 +795,24 @@ test "CLI clone-stamp layer suffix follows the chosen layer through reordering a
     try applyCloneStamp(&editor, &arguments);
     try std.testing.expect(editor.document.activePixels().get(0, 2).eql(Color.rgba(250, 10, 10, 255)));
     try std.testing.expectEqual(0, editor.document.activePixels().get(1, 2).alpha);
+}
+
+test "CLI gradient coordinates precede optional kind and modifiers" {
+    var document = try paintz.Document.init(std.testing.allocator, 12, 4);
+    defer document.deinit();
+    document.layers.items[0].offset_x = 2;
+    const axis = [_][]const u8{ "#000000", "#ffffff", "2.5", "1.5", "6.5", "1.5" };
+    try applyGradient(&document, &axis);
+    try std.testing.expectEqual(255, document.activePixels().get(5, 1).red);
+    try applyGradient(&document, &(axis ++ [_][]const u8{"repeat:wrap"}));
+    try std.testing.expectEqual(64, document.activePixels().get(5, 1).red);
+    try applyGradient(&document, &(axis ++ [_][]const u8{ "diamond", "repeat:mirror", "stops:0:#000000,0.5:#ff0000,1:#ffffff", "dither" }));
+    try std.testing.expect(document.activePixels().get(5, 2).eql(Color.rgba(255, 0, 0, 255)));
+    try std.testing.expectError(error.InvalidGradientKind, applyGradient(&document, &(axis ++ [_][]const u8{"round"})));
+    try std.testing.expectError(error.InvalidGradientOption, applyGradient(&document, &(axis ++ [_][]const u8{"repeat:invalid"})));
+    try std.testing.expectError(error.InvalidGradientOption, applyGradient(&document, &(axis ++ [_][]const u8{ "repeat:wrap", "repeat:none" })));
+    try std.testing.expectError(error.InvalidGradientOption, applyGradient(&document, &(axis ++ [_][]const u8{ "dither", "dither" })));
+    try std.testing.expectError(error.InvalidGradientStops, applyGradient(&document, &(axis ++ [_][]const u8{"stops:0:#ffffff"})));
 }
 
 test "CLI dodge brightens and burn darkens a painted point" {

@@ -457,6 +457,7 @@ function selectTool(tool) {
   element('tone-range-label').hidden = tool !== 'dodge';
   element('liquify-mode-label').hidden = tool !== 'liquify';
   element('gradient-type-label').hidden = tool !== 'gradient';
+  element('gradient-repeat-label').hidden = tool !== 'gradient';
   element('gradient-stops-label').hidden = tool !== 'gradient';
   element('gradient-dither-label').hidden = tool !== 'gradient';
   element('grid-controls').hidden = tool !== 'grid_warp';
@@ -533,7 +534,10 @@ function gestureCommand() {
   const start = gesture.points[0];
   const end = gesture.points.at(-1);
   const operation = { ...gesture.settings, op: gesture.operation || gesture.tool, points: gesture.points, combine: gesture.combine, pressure: 1 };
-  if (gesture.tool === 'gradient') Object.assign(operation, { horizontal: Math.round(start.horizontal), vertical: Math.round(start.vertical), right: Math.round(end.horizontal), bottom: Math.round(end.vertical), gradient_stops: parseGradientStops(), gradient_dither: element('gradient-dither').checked });
+  if (gesture.tool === 'gradient') Object.assign(operation, {
+    horizontal: Math.round(start.horizontal), vertical: Math.round(start.vertical), right: Math.round(end.horizontal), bottom: Math.round(end.vertical),
+    gradient_repeat: element('gradient-repeat').value, gradient_stops: parseGradientStops(), gradient_dither: element('gradient-dither').checked,
+  });
   else if (gesture.tool === 'move_pixels' || gesture.tool === 'move_selection') {
     Object.assign(operation, { horizontal: Math.round(end.horizontal - start.horizontal), vertical: Math.round(end.vertical - start.vertical) });
     if (transformCorner && gesture.bounds) {
@@ -1000,7 +1004,7 @@ function setZoom(value) {
 }
 
 const preferenceKey = 'paint-z.preferences';
-const preferenceFields = ['color', 'secondary', 'diameter', 'hardness', 'brush-opacity', 'tolerance', 'filled', 'contiguous', 'clone-aligned', 'strength', 'tone-range', 'liquify-mode', 'gradient-type', 'gradient-stops', 'gradient-dither', 'combine'];
+const preferenceFields = ['color', 'secondary', 'diameter', 'hardness', 'brush-opacity', 'tolerance', 'filled', 'contiguous', 'clone-aligned', 'strength', 'tone-range', 'liquify-mode', 'gradient-type', 'gradient-repeat', 'gradient-stops', 'gradient-dither', 'combine'];
 element('gradient-stops').addEventListener('change', () => {
   element('gradient-stops').setAttribute('aria-invalid', String(element('gradient-stops').value.trim() !== '' && parseGradientStops().length === 0));
 });

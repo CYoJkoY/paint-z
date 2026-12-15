@@ -227,13 +227,15 @@ pub fn gradient(surface: *Surface, start: Point, end: Point, first: Color, last:
     return gradientMasked(surface, start, end, first, last, selection, null);
 }
 
-pub const GradientKind = enum { linear, radial, reflected, conic };
+pub const GradientKind = enum { linear, radial, reflected, conic, diamond, spiral_cw, spiral_ccw };
+pub const GradientRepeat = enum { none, wrap, mirror };
+pub const GradientOptions = struct {
+    kind: GradientKind = .linear,
+    repeat: GradientRepeat = .none,
+    dither: bool = false,
+};
 pub const GradientStop = struct { position: f64, color: Color };
 
-/// Paint.NET's four gradient types: `linear` projects onto the axis, `radial`
-/// expands from the start point, `reflected` mirrors the linear ramp around it
-/// and `conic` sweeps the angle around it. All of them interpolate in
-/// premultiplied space and honour both a rectangular selection and a mask.
 pub fn gradientMasked(surface: *Surface, start: Point, end: Point, first: Color, last: Color, selection: ?Rect, mask: ?*const @import("selection.zig").Selection) !void {
     return gradientMaskedKind(surface, start, end, first, last, selection, mask, .linear);
 }
@@ -243,6 +245,10 @@ pub fn gradientMaskedKind(surface: *Surface, start: Point, end: Point, first: Co
 }
 
 pub fn gradientMaskedStops(surface: *Surface, start: Point, end: Point, stops: []const GradientStop, selection: ?Rect, mask: ?*const @import("selection.zig").Selection, kind: GradientKind, dither: bool) !void {
+    return gradientWithOptions(surface, start, end, stops, selection, mask, .{ .kind = kind, .dither = dither });
+}
+
+pub fn gradientWithOptions(surface: *Surface, start: Point, end: Point, stops: []const GradientStop, selection: ?Rect, mask: ?*const @import("selection.zig").Selection, options: GradientOptions) !void {
     try validatePoint(start);
     try validatePoint(end);
     if (stops.len < 2 or stops[0].position != 0 or stops[stops.len - 1].position != 1) return error.InvalidGradientStops;
@@ -258,15 +264,28 @@ pub fn gradientMaskedStops(surface: *Surface, start: Point, end: Point, stops: [
     for (0..surface.height) |row| for (0..surface.width) |column| {
         const center_horizontal = @as(f64, @floatFromInt(column)) + 0.5 - start.horizontal;
         const center_vertical = @as(f64, @floatFromInt(row)) + 0.5 - start.vertical;
-        const projected = (center_horizontal * delta_horizontal + center_vertical * delta_vertical) / length;
-        const fraction = switch (kind) {
-            .linear => std.math.clamp(projected / length, 0, 1),
-            .reflected => @min(1, @abs(projected) / length),
-            .radial => @min(1, @sqrt(center_horizontal * center_horizontal + center_vertical * center_vertical) / length),
-            .conic => sub: {
-                const turn = std.math.atan2(center_vertical, center_horizontal) - angle;
-                break :sub @mod(turn, 2 * std.math.pi) / (2 * std.math.pi);
+        const projected = (center_horizontal * delta_horizontal + center_vertical * delta_vertical) / length_squared;
+        const position = switch (options.kind) {
+            .linear => projected,
+            .reflected => @abs(projected),
+            .diamond => @abs(projected) + @abs(center_vertical * delta_horizontal - center_horizontal * delta_vertical) / length_squared,
+            .radial => @sqrt(center_horizontal * center_horizontal + center_vertical * center_vertical) / length,
+            .conic, .spiral_cw, .spiral_ccw => angular: {
+                if (center_horizontal == 0 and center_vertical == 0) break :angular @as(f64, 0);
+                const turn = (std.math.atan2(center_vertical, center_horizontal) - angle) / (2 * std.math.pi);
+                const radius = @sqrt(center_horizontal * center_horizontal + center_vertical * center_vertical) / length;
+                const phase = switch (options.kind) {
+                    .spiral_cw => radius - turn,
+                    .spiral_ccw => radius + turn,
+                    else => turn,
+                };
+                break :angular @mod(phase, 1) * (if (options.repeat == .mirror) @as(f64, 2) else 1);
             },
+        };
+        const fraction = switch (options.repeat) {
+            .none => std.math.clamp(position, 0, 1),
+            .wrap => @mod(position, 1),
+            .mirror => 1 - @abs(@mod(position, 2) - 1),
         };
         var stop_index: usize = 1;
         while (stop_index + 1 < stops.len and fraction > stops[stop_index].position) : (stop_index += 1) {}
@@ -277,7 +296,7 @@ pub fn gradientMaskedStops(surface: *Surface, start: Point, end: Point, stops: [
         var value: Color = .{ .alpha = @intFromFloat(@round(alpha)) };
         if (alpha > 0) inline for (.{ "red", "green", "blue" }) |field| {
             const channel = ((1 - local_fraction) * @as(f64, @floatFromInt(@as(u32, @field(left.color, field)) * left.color.alpha)) + local_fraction * @as(f64, @floatFromInt(@as(u32, @field(right.color, field)) * right.color.alpha))) / alpha;
-            @field(value, field) = @intFromFloat(@round(channel + if (dither) bayerOffset(column, row) else 0));
+            @field(value, field) = @intFromFloat(@round(channel + if (options.dither) bayerOffset(column, row) else 0));
         };
         const coverage: u8 = if (mask) |active| active.coverage(@intCast(column), @intCast(row)) else 255;
         try apply(surface, @intCast(column), @intCast(row), .{ .color = value, .selection = selection }, coverage);
@@ -566,6 +585,39 @@ test "gradient kinds follow Paint.NET geometry and honour a soft selection mask"
     try std.testing.expectEqual(128, surface.get(2, 2).alpha);
     try std.testing.expectEqual(0, surface.get(3, 2).alpha);
     try std.testing.expectError(error.InvalidGradient, gradientMaskedKind(&surface, start, start, .white, .black, null, null, .radial));
+}
+
+test "diamond follows the drag axis and spiral directions are mirror images" {
+    var surface = try Surface.init(std.testing.allocator, 17, 17);
+    defer surface.deinit();
+    const start: Point = .{ .horizontal = 8.5, .vertical = 8.5 };
+    const end: Point = .{ .horizontal = 16.5, .vertical = 8.5 };
+    try gradientMaskedKind(&surface, start, end, .black, .white, null, null, .diamond);
+    try std.testing.expectEqual(128, surface.get(10, 10).red);
+    try std.testing.expectEqual(surface.get(12, 8).red, surface.get(6, 6).red);
+    try gradientMaskedKind(&surface, start, end, .black, .white, null, null, .spiral_cw);
+    try std.testing.expectEqual(64, surface.get(8, 12).red);
+    try std.testing.expectEqual(191, surface.get(8, 4).red);
+    try gradientMaskedKind(&surface, start, end, .black, .white, null, null, .spiral_ccw);
+    try std.testing.expectEqual(191, surface.get(8, 12).red);
+    try std.testing.expectEqual(64, surface.get(8, 4).red);
+}
+
+test "gradient repetition handles negative positions and exact endpoints" {
+    var surface = try Surface.init(std.testing.allocator, 13, 1);
+    defer surface.deinit();
+    const start: Point = .{ .horizontal = 4.5, .vertical = 0.5 };
+    const end: Point = .{ .horizontal = 8.5, .vertical = 0.5 };
+    const stops = [_]GradientStop{ .{ .position = 0, .color = .black }, .{ .position = 1, .color = .white } };
+    try gradientWithOptions(&surface, start, end, &stops, null, null, .{ .repeat = .wrap });
+    try std.testing.expectEqual(191, surface.get(3, 0).red);
+    try std.testing.expectEqual(0, surface.get(8, 0).red);
+    try std.testing.expectEqual(64, surface.get(9, 0).red);
+    try gradientWithOptions(&surface, start, end, &stops, null, null, .{ .repeat = .mirror });
+    try std.testing.expectEqual(64, surface.get(3, 0).red);
+    try std.testing.expectEqual(255, surface.get(8, 0).red);
+    try std.testing.expectEqual(191, surface.get(9, 0).red);
+    try std.testing.expectEqual(0, surface.get(12, 0).red);
 }
 
 test "gradient colour stops interpolate and ordered dithering changes quantization" {
