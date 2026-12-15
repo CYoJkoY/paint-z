@@ -322,7 +322,7 @@ assert.equal(stopRamp[(8) * 4], 255, 'middle colour stop is reached at its posit
 assert.ok(stopRamp[(8) * 4 + 1] < stopRamp[(15) * 4 + 1], 'ramp continues through later stops');
 assert.throws(() => command({ op: 'gradient', horizontal: 0, vertical: 0, right: 16, bottom: 0, gradient_stops: [{ position: 0, color: { red: 0, green: 0, blue: 0, alpha: 255 } }] }), /InvalidGradientStops/);
 command({ op: 'new', width: 16, height: 1 });
-command({ op: 'fill', color: '#785a3c' });
+command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 16, bottom: 1, filled: true, color: '#785a3c' });
 command({ op: 'gradient', horizontal: 0, vertical: 0, right: 16, bottom: 0, color: '#ff0000ff', secondary: '#ff0000ff', gradient_transparency: true });
 const faded = render();
 assert.deepEqual(faded.slice(0, 3), [120, 90, 60], 'transparency gradient keeps the layer colour at the opaque end');
@@ -330,7 +330,7 @@ assert.ok(faded[3] >= 240, 'transparency gradient keeps alpha near the opaque en
 assert.ok(faded[15 * 4 + 3] <= 16, 'transparency gradient clears alpha at the transparent end');
 assert.deepEqual(faded.slice(8 * 4, 8 * 4 + 3), [120, 90, 60], 'transparency gradient never recolours pixels');
 assert.ok(faded[8 * 4 + 3] > 0 && faded[8 * 4 + 3] < 255, 'transparency gradient ramps alpha in between');
-command({ op: 'fill', color: '#785a3c' });
+command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 16, bottom: 1, filled: true, color: '#785a3c' });
 command({ op: 'gradient', horizontal: 0, vertical: 0, right: 16, bottom: 0, color: '#ff0000ff', secondary: '#ff0000ff', gradient_transparency: true, gradient_reverse: true });
 const reversed = render();
 assert.ok(reversed[0 * 4 + 3] <= 16, 'reverse fades to transparent at the start');
