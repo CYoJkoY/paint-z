@@ -125,6 +125,19 @@ export fn pz_histogram() u32 {
     return 1;
 }
 
+export fn pz_curve_table(pointer: usize, length: usize) u32 {
+    var points: [32]core.effects.CurvePoint = undefined;
+    if (length < 4 or length > points.len * 2 or length % 2 != 0) return failure(error.InvalidCurve);
+    const bytes = input(pointer, length);
+    const curve = points[0 .. length / 2];
+    for (curve, 0..) |*point, index| {
+        point.* = .{ .input = bytes[index * 2], .output = bytes[index * 2 + 1] };
+    }
+    const table = core.effects.curveTable(curve) catch |err| return failure(err);
+    replaceOutput(allocator.dupe(u8, &table) catch |err| return failure(err));
+    return 1;
+}
+
 export fn pz_render() u32 {
     const active = current() catch |err| return failure(err);
     replaceOutput(active.render(allocator) catch |err| return failure(err));

@@ -334,9 +334,12 @@ alpha-weighted RGB and luminance bins (multiplied by selection coverage) for
 the UI, and is exposed through the read-only `pz_histogram` Wasm entry point.
 
 `curves` is also available: `curveTable` validates 2–32 monotonic control
-points that span input 0 to 255 and interpolates them piecewise-linearly into a
-256-entry lookup, and the `channel` option (`rgb`, `red`, `green`, `blue`)
-restricts the curve to one channel. The browser histogram panel can show any
+points that span input 0 to 255 and interpolates them with monotone cubic
+Hermite tangents into a 256-entry lookup. The `channel` option (`rgb`, `red`,
+`green`, `blue`) restricts the curve to one channel. The browser curve editor
+draws the same lookup through `pz_curve_table`, so its line matches rendered
+pixels; mouse and keyboard edits continue through the existing text command
+field and cancellable preview flow. The browser histogram panel can show any
 single channel or luminance, not just the combined view.
 
 ## Colour management

@@ -1,3 +1,5 @@
+import { createCurveEditor } from './curve-editor.js';
+
 const element = (id) => document.getElementById(id);
 const canvas = element('canvas');
 const context = canvas.getContext('2d');
@@ -34,6 +36,7 @@ let hoverPosition = null;
 let previewWorker = null;
 let gridSubdivision = 2;
 let gradientHandles = null;
+let curveEditor = null;
 
 const tools = [
   ['stroke', '画笔', 'B', '●'], ['pencil', '铅笔', 'P', '\u270E'], ['erase', '橡皮', 'E', '▰'], ['picker', '取色', 'K', '◉'],
@@ -1219,13 +1222,24 @@ element('text-dialog').addEventListener('close', () => {
   const operation = { op: 'text', as_layer: textIsNew, name: '文字', content: element('text-content').value, size: +element('text-size').value, font_family: element('text-font').value, bold: element('text-bold').checked, italic: element('text-italic').checked, alignment: element('text-alignment').value, horizontal: +element('text-x').value, vertical: +element('text-y').value, color: element('color').value };
   command(operation, textRgba(operation));
 });
-element('effects').onclick = () => { element('effects-dialog').showModal(); effectsPreview(); };
+element('effects').onclick = () => {
+  element('effects-dialog').showModal();
+  const curves = element('effect-kind').value === 'curves';
+  element('curve-editor').hidden = !curves;
+  element('effect-settings').hidden = curves;
+  if (curves) curveEditor?.sync(element('curve-points').value);
+  effectsPreview();
+};
 element('effect-kind').onchange = () => {
   const defaults = { gamma: 1, levels: 0, posterize: 6, threshold: 128, saturation: 1, brightness: 20, contrast: 0.25, noise: 20, vignette: 0.5, sharpen: 0.3, hue: 45 };
   element('effect-amount').value = defaults[element('effect-kind').value] ?? 0;
+  const curves = element('effect-kind').value === 'curves';
+  element('curve-editor').hidden = !curves;
+  element('effect-settings').hidden = curves;
+  if (curves) curveEditor?.draw();
   effectsPreview();
 };
-for (const id of ['effect-amount', 'effect-radius', 'effect-seed', 'effect-black', 'effect-white', 'effect-gamma', 'curve-points', 'curve-channel']) element(id).oninput = effectsPreview;
+for (const id of ['effect-amount', 'effect-radius', 'effect-seed', 'effect-black', 'effect-white', 'effect-gamma', 'curve-channel']) element(id).oninput = effectsPreview;
 element('layer-offset-x').onchange = () => command({ op: 'layer', offset_x: +element('layer-offset-x').value });
 element('layer-offset-y').onchange = () => command({ op: 'layer', offset_y: +element('layer-offset-y').value });
 element('histogram-channel').onchange = drawHistogram;
@@ -1304,6 +1318,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 window.addEventListener('blur', () => { spaceDown = false; endGesture(null, true); });
 window.addEventListener('keydown', (event) => {
   if (!wasm || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName) || document.querySelector('dialog[open]')) return;
+  if (event.target.isContentEditable || event.target.closest?.('[tabindex]')) return;
   if (event.key === 'Escape') { endGesture(null, true); return; }
   if (event.code === 'Space') { event.preventDefault(); spaceDown = true; return; }
   const key = event.key.toLowerCase();
@@ -1325,6 +1340,7 @@ try {
   if (!response.ok) throw new Error(`无法加载 paint-z.wasm (${response.status})；先运行 zig build web`);
   const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
   wasm = instance.exports;
+  curveEditor = createCurveEditor({ element, wasm, decoder, resultBytes, check, onInput: effectsPreview });
   sessionDatabase = await openSessionDatabase();
   const recovered = await restoreSession();
   refresh(); renderTabs(); applyPreferences();

@@ -68,6 +68,15 @@ check(wasm.pz_histogram());
 const bins = JSON.parse(new TextDecoder().decode(result()));
 assert.ok(bins.red[255] > 0);
 assert.equal(bins.total_weight, 32 * 24 * 255);
+const curvePoints = new Uint8Array([0, 0, 128, 192, 255, 255]);
+input(curvePoints, (pointer, length) => check(wasm.pz_curve_table(pointer, length)));
+const curveLookup = result();
+assert.equal(curveLookup[0], 0);
+assert.equal(curveLookup[128], 192);
+assert.equal(curveLookup[255], 255);
+input(new Uint8Array([0, 0, 128, 192, 128, 200]), (pointer, length) => {
+  assert.equal(wasm.pz_curve_table(pointer, length), 0, 'curve table rejects unordered input points');
+});
 command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 32, bottom: 24, filled: true, color: '#808080' });
 command({ op: 'effect', effect: 'levels', black: 32, white: 224, gamma: 1 });
 assert.equal(render()[0], 128);

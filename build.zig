@@ -49,7 +49,7 @@ pub fn build(builder: *std.Build) void {
     wasm.stack_size = 4 * 1024 * 1024;
     const web_step = builder.step("web", "Build the browser editor and Zig WebAssembly core");
     web_step.dependOn(&builder.addInstallFileWithDir(wasm.getEmittedBin(), .{ .custom = "web" }, "paint-z.wasm").step);
-    inline for (.{ "index.html", "app.js", "style.css", "preview-worker.js" }) |file| {
+    inline for (.{ "index.html", "app.js", "curve-editor.js", "style.css", "preview-worker.js" }) |file| {
         web_step.dependOn(&builder.addInstallFileWithDir(builder.path("web/" ++ file), .{ .custom = "web" }, file).step);
     }
 }
