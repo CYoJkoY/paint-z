@@ -40,7 +40,7 @@ assert.deepEqual(JSON.parse(fileTypeList.stdout), {
 const fileTypeHost = (request) => spawnSync(dotnet, [host, paintNetDirectory, fileTypeSample], {
   input: JSON.stringify({ protocolVersion: 3, typeName: fileTypeFactory, fileTypeName, ...request }),
   encoding: 'utf8',
-  env: { ...process.env, DOTNET_ReadyToRun: '0' },
+  env: { ...process.env, DOTNET_ReadyToRun: '0', PAINTZ_DEBUG_STACK: '1' },
 });
 const fileTypePixels = Buffer.from([
   10, 20, 30, 255, 40, 50, 60, 128,
