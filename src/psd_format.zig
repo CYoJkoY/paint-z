@@ -20,6 +20,7 @@ const LayerInfo = struct {
     channels: []Channel,
     mask: ?LayerMask = null,
     section: SectionKind = .normal,
+    clipping: bool = false,
 };
 
 const Reader = struct {
@@ -84,7 +85,7 @@ fn readLayer(allocator: Allocator, reader: *Reader) !LayerInfo {
     const clipping = try reader.integer(u8);
     const flags = try reader.integer(u8);
     try reader.skip(1);
-    if (clipping != 0) return error.UnsupportedPsdClipping;
+    if (clipping > 1) return error.UnsupportedPsdClipping;
     const extra_length = try reader.integer(u32);
     if (extra_length > reader.bytes.len - reader.offset) return error.InvalidPsdLayer;
     const extra_end = reader.offset + extra_length;
@@ -157,6 +158,7 @@ fn readLayer(allocator: Allocator, reader: *Reader) !LayerInfo {
         .channels = channels,
         .mask = mask,
         .section = section,
+        .clipping = clipping == 1,
     };
 }
 
@@ -369,6 +371,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
         document_indices[file_index] = document.active;
         const layer = &document.layers.items[document.active];
         layer.group = info.section == .group;
+        layer.clipping = info.clipping;
         layer.offset_x = info.left;
         layer.offset_y = info.top;
         layer.opacity = info.opacity;
@@ -488,7 +491,7 @@ fn appendLayerInfo(bytes: *std.ArrayList(u8), allocator: Allocator, layer: @impo
     try bytes.appendSlice(allocator, "8BIM");
     try bytes.appendSlice(allocator, try modeKey(layer.mode));
     try appendInteger(bytes, allocator, u8, layer.opacity);
-    try appendInteger(bytes, allocator, u8, 0);
+    try appendInteger(bytes, allocator, u8, @intFromBool(layer.clipping));
     try appendInteger(bytes, allocator, u8, if (layer.visible) 0 else 2);
     try appendInteger(bytes, allocator, u8, 0);
     const unicode_name = try utf8ToUtf16(allocator, layer.name);
@@ -636,7 +639,7 @@ pub fn encode(allocator: Allocator, document: Document) ![]u8 {
     return psd.toOwnedSlice(allocator);
 }
 
-fn appendLayerRecord(bytes: *std.ArrayList(u8), allocator: Allocator, name: []const u8, unicode_name: ?[]const u16, with_mask: bool, sample_bytes: u8, packbits: bool) !void {
+fn appendLayerRecord(bytes: *std.ArrayList(u8), allocator: Allocator, name: []const u8, unicode_name: ?[]const u16, with_mask: bool, sample_bytes: u8, packbits: bool, clipping: u8) !void {
     try appendInteger(bytes, allocator, i32, 0);
     try appendInteger(bytes, allocator, i32, 0);
     try appendInteger(bytes, allocator, i32, 2);
@@ -649,7 +652,7 @@ fn appendLayerRecord(bytes: *std.ArrayList(u8), allocator: Allocator, name: []co
         try appendInteger(bytes, allocator, u32, payload_size);
     }
     try bytes.appendSlice(allocator, "8BIMnorm");
-    try bytes.appendSlice(allocator, &.{ 173, 0, 0, 0 });
+    try bytes.appendSlice(allocator, &.{ 173, clipping, 0, 0 });
     const padded_name = (1 + name.len + 3) & ~@as(usize, 3);
     var unicode_length: usize = 0;
     if (unicode_name) |units| unicode_length = 12 + 4 + units.len * 2;
@@ -709,7 +712,7 @@ fn makeGroupedPsd(allocator: Allocator) ![]u8 {
     try appendInteger(&layer_info, allocator, i16, 5);
     try appendSectionRecord(&layer_info, allocator, "Folder", 3);
     try appendSectionRecord(&layer_info, allocator, "Nested", 3);
-    try appendLayerRecord(&layer_info, allocator, "Child", null, false, 1, false);
+    try appendLayerRecord(&layer_info, allocator, "Child", null, false, 1, false, 0);
     try appendSectionRecord(&layer_info, allocator, "</Layer group>", 1);
     try appendSectionRecord(&layer_info, allocator, "</Layer group>", 2);
     for ([_][]const u8{ &.{ 255, 0 }, &.{ 0, 128 }, &.{ 0, 255 }, &.{ 255, 200 } }) |channel| {
@@ -756,7 +759,7 @@ fn makeTestPsd(allocator: Allocator, depth: u16, packbits: bool) ![]u8 {
     var layer_info: std.ArrayList(u8) = .empty;
     defer layer_info.deinit(allocator);
     try appendInteger(&layer_info, allocator, i16, 1);
-    try appendLayerRecord(&layer_info, allocator, "Ink", null, true, sample_bytes, packbits);
+    try appendLayerRecord(&layer_info, allocator, "Ink", null, true, sample_bytes, packbits, 0);
     const channel_data = if (depth == 16) [_][]const u8{
         &.{ 128, 0, 255, 255 },
         &.{ 0, 0, 64, 0 },
@@ -806,7 +809,7 @@ fn makeUnicodeNamedPsd(allocator: Allocator) ![]u8 {
     var layer_info: std.ArrayList(u8) = .empty;
     defer layer_info.deinit(allocator);
     try appendInteger(&layer_info, allocator, i16, 1);
-    try appendLayerRecord(&layer_info, allocator, "Layer 1", &.{ '墨', '层' }, false, 1, false);
+    try appendLayerRecord(&layer_info, allocator, "Layer 1", &.{ '墨', '层' }, false, 1, false, 0);
     for ([_][]const u8{ &.{ 0, 10 }, &.{ 0, 20 }, &.{ 0, 30 }, &.{ 0, 255 } }) |channel| {
         try appendInteger(&layer_info, allocator, u16, 0);
         try layer_info.appendSlice(allocator, channel);

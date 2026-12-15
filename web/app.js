@@ -390,7 +390,7 @@ function updateLayers() {
     const name = document.createElement('span');
     name.textContent = layer.name;
     const kind = document.createElement('small');
-    kind.textContent = `${layer.group ? '组' : layer.text ? 'T' : 'RGBA'}${layer.locked ? ' 锁' : ''} · ${layer.offset_x},${layer.offset_y}`;
+    kind.textContent = `${layer.group ? '组' : layer.text ? 'T' : 'RGBA'}${layer.locked ? ' 锁' : ''}${layer.clipping ? ' 剪' : ''} · ${layer.offset_x},${layer.offset_y}`;
     row.style.paddingLeft = `${8 + layerDepth(layer.id, state.layers) * 14}px`;
     const preview = layer.group ? null : layerPreview(layer);
     row.append(visibility, ...(preview ? [preview] : []), name, kind);
@@ -411,6 +411,7 @@ function updateLayers() {
   element('layer-opacity').value = layer.opacity;
   element('layer-opacity-value').value = `${Math.round(layer.opacity / 255 * 100)}%`;
   element('layer-lock').checked = layer.locked;
+  element('layer-clipping').checked = layer.clipping;
   element('layer-offset-x').value = layer.offset_x;
   element('layer-offset-y').value = layer.offset_y;
   element('edit-text').disabled = !layer.text;
@@ -1130,6 +1131,7 @@ element('layer-blend').onchange = () => command({ op: 'layer', mode: element('la
 element('layer-opacity').oninput = () => { element('layer-opacity-value').value = `${Math.round(+element('layer-opacity').value / 255 * 100)}%`; };
 element('layer-opacity').onchange = () => command({ op: 'layer', opacity: +element('layer-opacity').value });
 element('layer-lock').onchange = () => command({ op: 'layer', locked: element('layer-lock').checked });
+element('layer-clipping').onchange = () => command({ op: 'layer', clipping: element('layer-clipping').checked });
 element('edit-text').onclick = () => openText(null, false);
 element('text-dialog').addEventListener('close', () => {
   if (element('text-dialog').returnValue !== 'ok') return;

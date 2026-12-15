@@ -47,7 +47,8 @@ the group chain by `offset`, so a child is drawn shifted relative to its
 group's origin. `PZDOC004` persists the ids, parents, group flag, offsets, the
 document colour profile and an optional ICC byte blob. `PZDOC005` adds editable
 text font family, bold/italic flags and alignment; older project versions
-decode with the default text style.
+decode with the default text style. `PZDOC006` adds the per-layer clipping flag;
+a clipping layer's alpha is multiplied by the base layer's alpha and opacity.
 
 The web layer panel requests `Session.state`, which embeds a 32-pixel
 aspect-preserving base64 RGBA thumbnail per non-group layer, produced by
@@ -348,10 +349,10 @@ grayscale/RGB/RGBA/palette samples, and orientations 1-8. It rejects tiled,
 planar, multi-page and non-integer sample data. `encode` writes one
 uncompressed 8-bit RGBA image in a single little-endian IFD with a single
 strip, which the decoder accepts back.
-`src/project.zig` defines the native `PZDOC001`-`PZDOC005` formats with
+`src/project.zig` defines the native `PZDOC001`-`PZDOC006` formats with
 a CRC32 trailer and length validation on decode; `PZDOC004` adds layer ids,
 group parents, offsets, the colour profile and an optional ICC blob, while
-`PZDOC005` persists editable text style.
+`PZDOC005` persists editable text style and `PZDOC006` persists the clipping flag.
 
 `src/openraster.zig` adds OpenRaster (`.ora`) layered interchange.
 `src/ora_zip.zig` is a strict ZIP reader (stored/deflate, data descriptors,
@@ -393,9 +394,11 @@ unbalanced or overly deep group structures. Standard 20-byte 8/16-bit user masks
 are applied to layer alpha during import, including default coverage, relative
 position, disabled and inverted mask flags. The mask itself is baked into the
 raster alpha and is not retained as an editable object. It rejects PSB, other
-color modes/depths, extended mask parameters, clipping, blending ranges and
+color modes/depths, extended mask parameters, blending ranges and
 unsupported blend keys rather than silently changing the render. Layer channel
 data is stored in layer-local coordinates and the layer rectangle becomes the document offset.
+The clipping byte of each layer record is read into the document layer, so
+clipped layers composite against the alpha of the layer below.
 The same file also writes PSD v1: raw
 R/G/B/A channels per raster layer, `luni` names, opacity, visibility, offsets
 and the blend modes that have a Photoshop key, plus a flattened composite.

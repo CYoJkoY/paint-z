@@ -7,14 +7,15 @@ const magic_v1 = "PZDOC001";
 const magic_v2 = "PZDOC002";
 const magic_v3 = "PZDOC003";
 const magic_v4 = "PZDOC004";
-const magic = "PZDOC005";
+const magic_v5 = "PZDOC005";
+const magic = "PZDOC006";
 pub const max_file_size = 256 * 1024 * 1024;
 
 pub fn encode(allocator: Allocator, document: Document) ![]u8 {
     const pixels: u64 = @as(u64, document.width) * document.height * 4;
     var total: u64 = 37 + if (document.icc) |bytes| @as(u64, @intCast(bytes.len)) else 0;
     for (document.layers.items) |layer| {
-        total += pixels + layer.name.len + 23;
+        total += pixels + layer.name.len + 24;
         if (layer.text) |text| total += 22 + text.content.len;
     }
     if (document.selection != null) total += pixels / 4;
@@ -47,9 +48,10 @@ pub fn encode(allocator: Allocator, document: Document) ![]u8 {
         std.mem.writeInt(u32, bytes[cursor..][0..4], layer.id, .little);
         std.mem.writeInt(u32, bytes[cursor + 4 ..][0..4], layer.parent orelse 0, .little);
         bytes[cursor + 8] = @intFromBool(layer.group);
-        std.mem.writeInt(i32, bytes[cursor + 9 ..][0..4], layer.offset_x, .little);
-        std.mem.writeInt(i32, bytes[cursor + 13 ..][0..4], layer.offset_y, .little);
-        cursor += 17;
+        bytes[cursor + 9] = @intFromBool(layer.clipping);
+        std.mem.writeInt(i32, bytes[cursor + 10 ..][0..4], layer.offset_x, .little);
+        std.mem.writeInt(i32, bytes[cursor + 14 ..][0..4], layer.offset_y, .little);
+        cursor += 18;
         std.mem.writeInt(u16, bytes[cursor..][0..2], @intCast(layer.name.len), .little);
         cursor += 2;
         bytes[cursor] = @intFromBool(layer.visible);
@@ -103,9 +105,10 @@ const Cursor = struct {
 
 pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
     if (bytes.len > max_file_size) return error.ProjectTooLarge;
-    if (bytes.len < 24 or (!std.mem.startsWith(u8, bytes, magic) and !std.mem.startsWith(u8, bytes, magic_v4) and !std.mem.startsWith(u8, bytes, magic_v3) and !std.mem.startsWith(u8, bytes, magic_v2) and !std.mem.startsWith(u8, bytes, magic_v1))) return error.InvalidProject;
+    if (bytes.len < 24 or (!std.mem.startsWith(u8, bytes, magic) and !std.mem.startsWith(u8, bytes, magic_v5) and !std.mem.startsWith(u8, bytes, magic_v4) and !std.mem.startsWith(u8, bytes, magic_v3) and !std.mem.startsWith(u8, bytes, magic_v2) and !std.mem.startsWith(u8, bytes, magic_v1))) return error.InvalidProject;
     if (std.hash.Crc32.hash(bytes[0 .. bytes.len - 4]) != std.mem.readInt(u32, bytes[bytes.len - 4 ..][0..4], .little)) return error.ProjectChecksumMismatch;
-    const version_five = std.mem.startsWith(u8, bytes, magic);
+    const version_six = std.mem.startsWith(u8, bytes, magic);
+    const version_five = version_six or std.mem.startsWith(u8, bytes, magic_v5);
     const version_four = version_five or std.mem.startsWith(u8, bytes, magic_v4);
     const version_three = version_four or std.mem.startsWith(u8, bytes, magic_v3);
     const version_two = version_three or std.mem.startsWith(u8, bytes, magic_v2);
@@ -138,9 +141,10 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
         const id = if (version_four) try cursor.integer(u32) else @as(u32, @intCast(index + 1));
         const parent_id = if (version_four) try cursor.integer(u32) else 0;
         const group = if (version_four) try cursor.integer(u8) else 0;
+        const clipping = if (version_six) try cursor.integer(u8) else 0;
         const offset_x = if (version_four) try cursor.integer(i32) else 0;
         const offset_y = if (version_four) try cursor.integer(i32) else 0;
-        if (id == 0 or group > 1 or @abs(@as(i64, offset_x)) > 1000000 or @abs(@as(i64, offset_y)) > 1000000) return error.InvalidProject;
+        if (id == 0 or group > 1 or clipping > 1 or @abs(@as(i64, offset_x)) > 1000000 or @abs(@as(i64, offset_y)) > 1000000) return error.InvalidProject;
         const name_length = try cursor.integer(u16);
         const metadata = try cursor.take(4);
         if (metadata[0] > 1 or metadata[2] >= std.enums.values(Mode).len or metadata[3] > (if (version_three) @as(u8, 3) else 0)) return error.InvalidProject;
@@ -151,6 +155,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
         layer.id = id;
         layer.parent = if (parent_id == 0) null else parent_id;
         layer.group = group == 1;
+        layer.clipping = clipping == 1;
         layer.offset_x = offset_x;
         layer.offset_y = offset_y;
         layer.visible = metadata[0] != 0;
@@ -259,7 +264,7 @@ test "project v5 preserves editable text style" {
     try document.setText(text, null);
     const bytes = try encode(std.testing.allocator, document);
     defer std.testing.allocator.free(bytes);
-    try std.testing.expect(std.mem.startsWith(u8, bytes, "PZDOC005"));
+    try std.testing.expect(std.mem.startsWith(u8, bytes, "PZDOC006"));
     var decoded = try decode(std.testing.allocator, bytes);
     defer decoded.deinit();
     const actual = decoded.layers.items[0].text.?;
@@ -267,6 +272,19 @@ test "project v5 preserves editable text style" {
     try std.testing.expectEqual(@import("text.zig").FontFamily.monospace, actual.font_family);
     try std.testing.expect(actual.bold and actual.italic);
     try std.testing.expectEqual(@import("text.zig").Alignment.center, actual.alignment);
+}
+
+test "project v6 preserves clipping layers" {
+    var document = try Document.init(std.testing.allocator, 2, 1);
+    defer document.deinit();
+    try document.addLayer("Clip");
+    document.layers.items[document.active].clipping = true;
+    const bytes = try encode(std.testing.allocator, document);
+    defer std.testing.allocator.free(bytes);
+    var decoded = try decode(std.testing.allocator, bytes);
+    defer decoded.deinit();
+    try std.testing.expect(decoded.layers.items[1].clipping);
+    try std.testing.expect(!decoded.layers.items[0].clipping);
 }
 
 test "project v4 text opens with default style" {
@@ -278,11 +296,16 @@ test "project v4 text opens with default style" {
     try document.setText(text, null);
     const current = try encode(std.testing.allocator, document);
     defer std.testing.allocator.free(current);
-    const style_offset = 61 + 18;
-    const legacy = try std.testing.allocator.alloc(u8, current.len - 4);
+    // Drop both the v6 clipping byte and the v5 text-style bytes.
+    const legacy = try std.testing.allocator.alloc(u8, current.len - 5);
     defer std.testing.allocator.free(legacy);
-    @memcpy(legacy[0..style_offset], current[0..style_offset]);
-    @memcpy(legacy[style_offset..], current[style_offset + 4 ..]);
+    // v4 has no clipping byte in the layer header and no text style after the content length.
+    const clipping_offset = 42;
+    const legacy_style = 79;
+    const current_style = 80;
+    @memcpy(legacy[0..clipping_offset], current[0..clipping_offset]);
+    @memcpy(legacy[clipping_offset..legacy_style], current[clipping_offset + 1 .. current_style]);
+    @memcpy(legacy[legacy_style..], current[current_style + 4 ..]);
     @memcpy(legacy[0..8], magic_v4);
     std.mem.writeInt(u32, legacy[legacy.len - 4 ..][0..4], std.hash.Crc32.hash(legacy[0 .. legacy.len - 4]), .little);
     var decoded = try decode(std.testing.allocator, legacy);

@@ -18,6 +18,7 @@ pub const Layer = struct {
     id: u32 = 0,
     parent: ?u32 = null,
     group: bool = false,
+    clipping: bool = false,
     offset_x: i32 = 0,
     offset_y: i32 = 0,
 
@@ -32,7 +33,7 @@ pub const Layer = struct {
         errdefer allocator.free(name);
         var pixels = try self.pixels.clone();
         errdefer pixels.deinit();
-        return .{ .name = name, .pixels = pixels, .visible = self.visible, .opacity = self.opacity, .mode = self.mode, .locked = self.locked, .id = self.id, .parent = self.parent, .group = self.group, .offset_x = self.offset_x, .offset_y = self.offset_y, .text = if (self.text) |text| try text.clone(allocator) else null };
+        return .{ .name = name, .pixels = pixels, .visible = self.visible, .opacity = self.opacity, .mode = self.mode, .locked = self.locked, .id = self.id, .parent = self.parent, .group = self.group, .clipping = self.clipping, .offset_x = self.offset_x, .offset_y = self.offset_y, .text = if (self.text) |text| try text.clone(allocator) else null };
     }
 };
 
@@ -116,7 +117,7 @@ pub const Document = struct {
         if (self.active == 0) return error.NoLayerBelow;
         const lower = &self.layers.items[self.active - 1];
         const upper = &self.layers.items[self.active];
-        if (lower.group or upper.group or lower.parent != upper.parent or lower.offset_x != upper.offset_x or lower.offset_y != upper.offset_y) return error.IncompatibleMerge;
+        if (lower.group or upper.group or lower.parent != upper.parent or lower.clipping != upper.clipping or lower.offset_x != upper.offset_x or lower.offset_y != upper.offset_y) return error.IncompatibleMerge;
         if (lower.locked or upper.locked) return error.LayerLocked;
         if (!lower.visible or !upper.visible or lower.mode != .normal or lower.opacity != 255) return error.IncompatibleMerge;
         var merged = try lower.pixels.clone();
@@ -264,7 +265,10 @@ pub const Document = struct {
         return self.compositeChildren(group.id, group.offset_x, group.offset_y, 1);
     }
 
-    fn compositeSurface(result: *Surface, source: Surface, offset_x: i32, offset_y: i32, mode: blend.Mode, opacity: u8) !void {
+    /// Alpha coverage taken from the layer a clipping layer is attached to.
+    const Clip = struct { pixels: Surface, offset_x: i32, offset_y: i32, opacity: u8 };
+
+    fn compositeSurface(result: *Surface, source: Surface, offset_x: i32, offset_y: i32, mode: blend.Mode, opacity: u8, clip: ?Clip) !void {
         if (source.width == 0 or source.height == 0) return;
         for (0..source.tiles.len) |tile_index| {
             if (!source.hasAllocatedTile(tile_index)) continue;
@@ -280,7 +284,11 @@ pub const Document = struct {
                 const destination_x = source_x +| offset_x;
                 const destination_y = source_y +| offset_y;
                 if (destination_x < 0 or destination_y < 0 or destination_x >= result.width or destination_y >= result.height) continue;
-                const foreground = source.get(source_x, source_y);
+                var foreground = source.get(source_x, source_y);
+                if (clip) |coverage| {
+                    const mask = coverage.pixels.get(destination_x - coverage.offset_x, destination_y - coverage.offset_y);
+                    foreground.alpha = @intCast((@as(u32, foreground.alpha) * @as(u32, @import("color.zig").scale(mask.alpha, coverage.opacity)) + 127) / 255);
+                }
                 if (foreground.alpha == 0) continue;
                 try result.set(destination_x, destination_y, blend.composite(result.get(destination_x, destination_y), foreground, mode, opacity));
             };
@@ -306,17 +314,35 @@ pub const Document = struct {
         if (depth > 32) return error.InvalidParent;
         var result = try Surface.init(self.allocator, self.width, self.height);
         errdefer result.deinit();
+        var clip_base: ?Clip = null;
+        var owned_clip: ?Surface = null;
+        defer if (owned_clip) |*pixels| pixels.deinit();
         for (self.layers.items) |layer| {
             if (layer.parent != parent) continue;
-            if (!layer.visible or layer.opacity == 0) continue;
             const horizontal_offset = offset_x +| layer.offset_x;
             const vertical_offset = offset_y +| layer.offset_y;
             var children: ?Surface = if (layer.group) try self.compositeChildren(layer.id, horizontal_offset, vertical_offset, depth + 1) else null;
-            defer if (children) |*pixels| pixels.deinit();
+            var kept = false;
+            defer if (children) |*pixels| if (!kept) pixels.deinit();
+            if (layer.visible and layer.opacity != 0) {
+                const clip: ?Clip = if (layer.clipping) clip_base else null;
+                if (children) |pixels| {
+                    try compositeSurface(&result, pixels, 0, 0, layer.mode, layer.opacity, clip);
+                } else {
+                    try compositeSurface(&result, layer.pixels, horizontal_offset, vertical_offset, layer.mode, layer.opacity, clip);
+                }
+            }
+            if (layer.clipping) continue;
+            if (owned_clip) |*pixels| {
+                pixels.deinit();
+                owned_clip = null;
+            }
             if (children) |pixels| {
-                try compositeSurface(&result, pixels, 0, 0, layer.mode, layer.opacity);
+                owned_clip = pixels;
+                clip_base = .{ .pixels = pixels, .offset_x = 0, .offset_y = 0, .opacity = if (layer.visible) layer.opacity else 0 };
+                kept = true;
             } else {
-                try compositeSurface(&result, layer.pixels, horizontal_offset, vertical_offset, layer.mode, layer.opacity);
+                clip_base = .{ .pixels = layer.pixels, .offset_x = horizontal_offset, .offset_y = vertical_offset, .opacity = if (layer.visible) layer.opacity else 0 };
             }
         }
         return result;
@@ -389,6 +415,24 @@ test "groups composite child offsets and inherit edit locks" {
     defer output.deinit();
     try std.testing.expectEqual(@as(u8, 255), output.get(3, 1).red);
     try std.testing.expectEqual(@as(u8, 0), output.get(0, 1).alpha);
+}
+
+test "clipping layers are masked by the base layer alpha" {
+    var doc = try Document.init(std.testing.allocator, 2, 1);
+    defer doc.deinit();
+    try doc.activePixels().set(0, 0, .white);
+    try doc.addLayer("Ink");
+    doc.layers.items[doc.active].clipping = true;
+    try doc.activePixels().fill(.black);
+    var output = try doc.composite();
+    defer output.deinit();
+    try std.testing.expectEqual(@as(u8, 255), output.get(0, 0).alpha);
+    try std.testing.expectEqual(@as(u8, 0), output.get(0, 0).red);
+    try std.testing.expectEqual(@as(u8, 0), output.get(1, 0).alpha);
+    doc.layers.items[1].clipping = false;
+    var unclipped = try doc.composite();
+    defer unclipped.deinit();
+    try std.testing.expectEqual(@as(u8, 255), unclipped.get(1, 0).alpha);
 }
 
 test "merged sampling maps the visible composite into the active layer coordinates" {

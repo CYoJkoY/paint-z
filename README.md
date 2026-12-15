@@ -250,7 +250,7 @@ See `docs/ARCHITECTURE.md`. In short:
   chained, plus an alpha-weighted RGB/luminance histogram.
 - `src/transform.zig` - resize (nearest/bilinear/bicubic), crop, flip, rotate, affine selection transforms and aspect-preserving thumbnails.
 - `src/codec.zig` - hand-written PNG encoder/decoder and BMP/TGA/PPM codecs.
-- `src/project.zig` - `PZDOC001`-`PZDOC005` project format with CRC32 integrity check.
+- `src/project.zig` - `PZDOC001`-`PZDOC006` project format with CRC32 integrity check.
 - `src/profile.zig` - ICC profile validation and sRGB/Display P3 conversion.
 - `src/pdn_format.zig` - Paint.NET `.pdn` import and export (NRBF metadata,
   gzip/raw chunked BGRA surfaces, layers and blend modes).
@@ -270,8 +270,10 @@ by a little-endian CRC32 of everything before it. `PZDOC002` adds the
 selection mask; `PZDOC003` adds layer lock flags and editable text records.
 `PZDOC004` adds stable layer ids, group parents, layer offsets, the document
 colour profile and an optional ICC profile blob. `PZDOC005` adds text font
-family, bold/italic flags and alignment. Older versions still decode; text
-without stored styles receives sans-serif, regular, left-aligned defaults.
+family, bold/italic flags and alignment. `PZDOC006` adds the per-layer clipping
+flag (a layer clipped to the alpha of the layer below it). Older versions still
+decode; text without stored styles receives sans-serif, regular, left-aligned
+defaults.
 Files are capped at 256 MiB and documents at 256 layers / 64 million pixels.
 
 ## OpenRaster
@@ -329,7 +331,8 @@ imported layer alpha; mask editing and mask-preserving export are unsupported.
 PSD v1 RGB 8-bit documents can also be exported with
 the same layer structure, offsets, names, opacity, visibility and mapped blend
 modes. Import rejects PSB, non-RGB and depths other than 8/16-bit; export is 8-bit.
-Both directions reject extended mask parameters, clipping layers, blending ranges and unsupported blend modes;
+Both directions reject extended mask parameters, blending ranges and unsupported blend modes;
+clipping layers keep their flag on import and export and are masked by the base layer alpha when composited;
 Photoshop/GIMP/Krita GUI interoperability has not yet been verified.
 
 ## Tests
