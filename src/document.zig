@@ -257,6 +257,13 @@ pub const Document = struct {
         return self.compositeChildren(null, 0, 0, 0);
     }
 
+    pub fn compositeGroupContents(self: Document, index: usize) !Surface {
+        if (index >= self.layers.items.len) return error.InvalidLayer;
+        const group = self.layers.items[index];
+        if (!group.group or group.parent != null) return error.InvalidLayer;
+        return self.compositeChildren(group.id, group.offset_x, group.offset_y, 1);
+    }
+
     fn compositeSurface(result: *Surface, source: Surface, offset_x: i32, offset_y: i32, mode: blend.Mode, opacity: u8) !void {
         if (source.width == 0 or source.height == 0) return;
         for (0..source.tiles.len) |tile_index| {

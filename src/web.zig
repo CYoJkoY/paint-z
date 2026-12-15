@@ -154,6 +154,10 @@ export fn pz_encode(format: u32) u32 {
         replaceOutput(core.project.encode(allocator, active.editor.document) catch |err| return failure(err));
     } else if (format == 5) {
         replaceOutput(core.openraster.encode(allocator, active.editor.document) catch |err| return failure(err));
+    } else if (format == 9 or format == 10) {
+        replaceOutput(core.formats.encode(allocator, active.editor.document, if (format == 9) "export.pdn" else "export.psd") catch |err| return failure(err));
+    } else if (format == 11) {
+        replaceOutput(core.pdn_format.encodeRasterizedGroups(allocator, active.editor.document) catch |err| return failure(err));
     } else {
         const selected: core.codec.Format = switch (format) {
             1 => .png,

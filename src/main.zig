@@ -12,7 +12,7 @@ const usage =
     \\  paint-z export <input> <output>
     \\  paint-z script <commands.txt> [output.png]
     \\  paint-z demo [output.png]
-    \\  paint-z convert <input> <output>
+    \\  paint-z convert <input> <output> [--rasterize-groups]
     \\  paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=number|true|false|Member ...]
     \\  paint-z pdn-list <dotnet> <host.dll> <paint.net-dir> <plugin.dll>
     \\  paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
@@ -89,7 +89,8 @@ fn exportDocument(init: std.process.Init, output: []const u8, document: paintz.D
 }
 
 fn saveProject(init: std.process.Init, path: []const u8, document: paintz.Document) !void {
-    if (!paintz.openraster.isPath(path) and !std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".pzdoc")) return error.UnsupportedOutput;
+    const extension = std.fs.path.extension(path);
+    if (!paintz.openraster.isPath(path) and !std.ascii.eqlIgnoreCase(extension, ".pzdoc") and !std.ascii.eqlIgnoreCase(extension, ".pdn") and !std.ascii.eqlIgnoreCase(extension, ".psd")) return error.UnsupportedOutput;
     try exportDocument(init, path, document);
 }
 
@@ -618,9 +619,16 @@ pub fn main(init: std.process.Init) !void {
             demo(init, if (arguments.len == 3) arguments[2] else null) catch |err| break :result err;
             break :result {};
         } else if (std.mem.eql(u8, command, "convert")) {
-            if (arguments.len != 4) break :result error.InvalidArguments;
+            const rasterize = arguments.len == 5 and std.mem.eql(u8, arguments[4], "--rasterize-groups") and std.ascii.eqlIgnoreCase(std.fs.path.extension(arguments[3]), ".pdn");
+            if (arguments.len != 4 and !rasterize) break :result error.InvalidArguments;
             var document = openProject(init, arguments[2]) catch |err| break :result err;
             defer document.deinit();
+            if (rasterize) {
+                const bytes = paintz.pdn_format.encodeRasterizedGroups(init.gpa, document) catch |err| break :result err;
+                defer init.gpa.free(bytes);
+                writeFile(init, arguments[3], bytes) catch |err| break :result err;
+                break :result {};
+            }
             exportDocument(init, arguments[3], document) catch |err| break :result err;
             break :result {};
         } else if (std.mem.eql(u8, command, "import-layers")) {
