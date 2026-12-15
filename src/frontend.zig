@@ -126,6 +126,8 @@ pub const Command = struct {
     gradient_repeat: core.tools.GradientRepeat = .none,
     gradient_stops: []const core.tools.GradientStop = &.{},
     gradient_dither: bool = false,
+    gradient_transparency: bool = false,
+    gradient_reverse: bool = false,
     perspective_corners: ?[4]core.tools.Point = null,
     grid_points: ?[]const core.tools.Point = null,
     grid_columns: usize = 2,
@@ -319,7 +321,7 @@ pub const Session = struct {
                 }, .{
                     .horizontal = @floatFromInt(command.right),
                     .vertical = @floatFromInt(command.bottom),
-                }, stops, null, mask, .{ .kind = command.gradient_kind, .repeat = command.gradient_repeat, .dither = command.gradient_dither });
+                }, stops, null, mask, .{ .kind = command.gradient_kind, .repeat = command.gradient_repeat, .dither = command.gradient_dither, .transparency = command.gradient_transparency, .reverse = command.gradient_reverse });
             },
             .clone_stamp => {
                 const target = try document.editablePixels();
