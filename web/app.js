@@ -33,6 +33,7 @@ let transformCorner = null;
 let hoverPosition = null;
 let previewWorker = null;
 let gridSubdivision = 2;
+let gradientHandles = null;
 
 const tools = [
   ['stroke', '画笔', 'B', '●'], ['pencil', '铅笔', 'P', '\u270E'], ['erase', '橡皮', 'E', '▰'], ['picker', '取色', 'K', '◉'],
@@ -112,6 +113,7 @@ function refresh() {
     canvas.width = overlay.width = state.width;
     canvas.height = overlay.height = state.height;
     cloneSource = cloneOffset = null;
+    gradientHandles = null;
   }
   restoreImage();
   layoutCanvas();
@@ -317,6 +319,23 @@ function drawOverlay() {
     }
     overlayContext.setLineDash([]);
   }
+  if (currentTool === 'gradient' && gradientHandles && !gesture) {
+    const { start, end } = gradientHandles;
+    overlayContext.strokeStyle = '#d23e36';
+    overlayContext.fillStyle = '#fff';
+    overlayContext.setLineDash([5 / zoom, 3 / zoom]);
+    overlayContext.beginPath();
+    overlayContext.moveTo(start.horizontal, start.vertical);
+    overlayContext.lineTo(end.horizontal, end.vertical);
+    overlayContext.stroke();
+    overlayContext.setLineDash([]);
+    for (const handle of [start, end]) {
+      overlayContext.beginPath();
+      overlayContext.arc(handle.horizontal, handle.vertical, 5 / zoom, 0, Math.PI * 2);
+      overlayContext.fill();
+      overlayContext.stroke();
+    }
+  }
   if (['move_pixels', 'move_selection', 'perspective', 'grid_warp'].includes(currentTool)) {
     overlayContext.strokeStyle = '#d23e36';
     overlayContext.fillStyle = '#fff';
@@ -445,6 +464,7 @@ function layerDepth(id, layers) {
 }
 
 function selectTool(tool) {
+  if (tool !== currentTool && tool !== 'gradient') gradientHandles = null;
   currentTool = tool;
   for (const button of element('tools').querySelectorAll('[data-tool]')) {
     const selected = button.dataset.tool === tool;
@@ -538,9 +558,12 @@ function gestureCommand() {
   const operation = { ...gesture.settings, op: gesture.operation || gesture.tool, points: gesture.points, combine: gesture.combine, pressure: 1 };
   if (gesture.tool === 'gradient') Object.assign(operation, {
     horizontal: Math.round(start.horizontal), vertical: Math.round(start.vertical), right: Math.round(end.horizontal), bottom: Math.round(end.vertical),
-    gradient_repeat: element('gradient-repeat').value, gradient_stops: parseGradientStops(), gradient_dither: element('gradient-dither').checked,
-    gradient_transparency: element('gradient-transparency').checked,
-    gradient_reverse: element('gradient-reverse').checked,
+    gradient_kind: gesture.gradientOptions?.gradient_kind ?? gesture.settings.gradient_kind,
+    gradient_repeat: gesture.gradientOptions?.gradient_repeat ?? element('gradient-repeat').value,
+    gradient_stops: gesture.gradientOptions?.gradient_stops ?? parseGradientStops(),
+    gradient_dither: gesture.gradientOptions?.gradient_dither ?? element('gradient-dither').checked,
+    gradient_transparency: gesture.gradientOptions?.gradient_transparency ?? element('gradient-transparency').checked,
+    gradient_reverse: gesture.gradientOptions?.gradient_reverse ?? element('gradient-reverse').checked,
   });
   else if (gesture.tool === 'move_pixels' || gesture.tool === 'move_selection') {
     Object.assign(operation, { horizontal: Math.round(end.horizontal - start.horizontal), vertical: Math.round(end.vertical - start.vertical) });
@@ -582,6 +605,13 @@ overlay.addEventListener('pointerdown', (event) => {
   let perspectiveHandle = null;
   let gridHandle = null;
   let gridPoints = defaultGridPoints();
+  let gradientHandle = null;
+  if (currentTool === 'gradient' && gradientHandles) {
+    const reach = 8 / zoom;
+    const handles = [gradientHandles.start, gradientHandles.end];
+    const hit = handles.findIndex(({ horizontal, vertical }) => Math.hypot(start.horizontal - horizontal, start.vertical - vertical) <= reach);
+    if (hit >= 0) gradientHandle = hit === 0 ? 'start' : 'end';
+  }
   const transformBounds = state.bounds || { left: 0, top: 0, right: state.width, bottom: state.height };
   if (currentTool === 'perspective') {
     const reach = 7 / zoom;
@@ -623,7 +653,13 @@ overlay.addEventListener('pointerdown', (event) => {
   }
   overlay.setPointerCapture(event.pointerId);
   start.pressure = event.pointerType === 'pen' ? event.pressure : 1;
-  gesture = { pointer: event.pointerId, tool: currentTool, operation: tonalBurn ? 'burn' : currentTool, points: [start], settings: brushSettings(), bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, gridColumns: gridSubdivision, gridRows: gridSubdivision, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey && !tonalDirection ? 'subtract' : event.shiftKey ? 'add' : element('combine').value };
+  const points = gradientHandle ? [gradientHandles.start, gradientHandles.end].map((item) => ({ ...item })) : [start];
+  if (gradientHandle === 'start') points[0] = start;
+  if (gradientHandle === 'end') points[1] = start;
+  const gradientOptions = gradientHandle ? gradientHandles.options : null;
+  const settings = brushSettings();
+  if (gradientOptions) Object.assign(settings, { color: gradientOptions.color, secondary: gradientOptions.secondary, gradient_kind: gradientOptions.gradient_kind });
+  gesture = { pointer: event.pointerId, tool: currentTool, operation: tonalBurn ? 'burn' : currentTool, points, settings, gradientHandle, gradientOptions, bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, gridColumns: gridSubdivision, gridRows: gridSubdivision, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey && !tonalDirection ? 'subtract' : event.shiftKey ? 'add' : element('combine').value };
   queuePreview();
 });
 
@@ -643,8 +679,10 @@ overlay.addEventListener('pointermove', (event) => {
     const next = point(sample);
     next.pressure = sample.pointerType === 'pen' ? sample.pressure : 1;
     const previous = gesture.points.at(-1);
-    if (Math.hypot(next.horizontal - previous.horizontal, next.vertical - previous.vertical) < 0.5) continue;
-    if (['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify', 'select_lasso'].includes(gesture.tool)) gesture.points.push(next);
+    if (!gesture.gradientHandle && Math.hypot(next.horizontal - previous.horizontal, next.vertical - previous.vertical) < 0.5) continue;
+    if (gesture.gradientHandle === 'start') gesture.points[0] = next;
+    else if (gesture.gradientHandle === 'end') gesture.points[1] = next;
+    else if (['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify', 'select_lasso'].includes(gesture.tool)) gesture.points.push(next);
     else gesture.points = [gesture.points[0], next];
   }
   queuePreview();
@@ -655,11 +693,19 @@ function endGesture(event, cancel = false) {
   if (!gesture || (event && event.pointerId !== gesture.pointer)) return;
   if (frame) { cancelAnimationFrame(frame); frame = 0; }
   const operation = gesture.pan ? null : gestureCommand();
+  const completedGesture = gesture;
   if (overlay.hasPointerCapture(gesture.pointer)) overlay.releasePointerCapture(gesture.pointer);
   gesture = null;
   transformCorner = null;
   overlay.style.cursor = currentTool === 'hand' ? 'grab' : currentTool === 'text' ? 'text' : 'crosshair';
-  if (operation && !cancel) command(operation);
+  if (operation && !cancel) {
+    if (completedGesture.tool === 'gradient') gradientHandles = {
+      start: { horizontal: operation.horizontal, vertical: operation.vertical },
+      end: { horizontal: operation.right, vertical: operation.bottom },
+      options: { color: operation.color, secondary: operation.secondary, gradient_kind: operation.gradient_kind, gradient_repeat: operation.gradient_repeat, gradient_stops: operation.gradient_stops, gradient_dither: operation.gradient_dither, gradient_transparency: operation.gradient_transparency, gradient_reverse: operation.gradient_reverse },
+    };
+    command(operation);
+  }
   else { restoreImage(); drawOverlay(); }
 }
 overlay.addEventListener('pointerup', (event) => endGesture(event));
@@ -836,6 +882,7 @@ function showDocument(index) {
   if (element('sample-layer').value.startsWith('layer:')) element('sample-layer').value = '';
   historyPreviews.clear();
   cloneSource = cloneOffset = null;
+  gradientHandles = null;
   refresh();
   renderTabs();
   scheduleSessionSave();
