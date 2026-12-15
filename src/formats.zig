@@ -62,7 +62,7 @@ test "document format dispatch preserves layers and rejects unknown outputs" {
     var document = try Document.init(std.testing.allocator, 2, 3);
     defer document.deinit();
     try document.addLayer("Ink");
-    for ([_][]const u8{ "test.ORA", "test.PZDOC", "test.PDN", "test.PSD", "test.png", "test.bmp", "test.ppm", "test.tga", "test.WEBP" }) |path| {
+    for ([_][]const u8{ "test.ORA", "test.PZDOC", "test.PDN", "test.PSD", "test.png", "test.bmp", "test.ppm", "test.tga", "test.WEBP", "test.DDS" }) |path| {
         const bytes = try encode(std.testing.allocator, document, path);
         defer std.testing.allocator.free(bytes);
         var decoded = try decode(std.testing.allocator, bytes);

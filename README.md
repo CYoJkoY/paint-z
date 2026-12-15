@@ -374,7 +374,8 @@ python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
   animated WebP, AVIF and SVG. Layered import (PZDOC, PDN, PSD and ORA) and
   raster-only import-as-layer are supported. Animated WebP opens as a still.
 - DDS import supports masked 24/32-bit RGB and DXT1/DXT3/DXT5 2D textures;
-  export, DX10 formats, arrays, cubemaps and volume textures are not supported.
+  DDS export writes one uncompressed 32-bit BGRA 2D texture. DX10 formats,
+  arrays, cubemaps, volume textures and compressed export are not supported.
 - TIFF import supports baseline single-IFD strips: uncompressed, LZW and
   PackBits, horizontal predictor 2, 1/2/4-bit grayscale or palette,
   8/16-bit grayscale/RGB/RGBA/palette, and orientation 1-8. Tiled, planar,

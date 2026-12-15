@@ -75,6 +75,40 @@ fn read32(bytes: []const u8, offset: usize) u32 {
     return std.mem.readInt(u32, bytes[offset..][0..4], .little);
 }
 
+/// Writes an uncompressed 32-bit BGRA 2D DDS texture.
+pub fn encode(allocator: Allocator, source: Surface) ![]u8 {
+    try validateDimensions(source.width, source.height);
+    const pitch = std.math.mul(usize, @as(usize, source.width), 4) catch return error.InvalidDds;
+    const data_size = std.math.mul(usize, pitch, @as(usize, source.height)) catch return error.InvalidDds;
+    const total = std.math.add(usize, 128, data_size) catch return error.InvalidDds;
+    const bytes = try allocator.alloc(u8, total);
+    errdefer allocator.free(bytes);
+    @memset(bytes, 0);
+    @memcpy(bytes[0..4], magic);
+    std.mem.writeInt(u32, bytes[4..8], 124, .little);
+    std.mem.writeInt(u32, bytes[8..12], 0x1 | 0x2 | 0x4 | ddsd_linear_size, .little);
+    std.mem.writeInt(u32, bytes[12..16], source.height, .little);
+    std.mem.writeInt(u32, bytes[16..20], source.width, .little);
+    std.mem.writeInt(u32, bytes[20..24], @intCast(pitch), .little);
+    std.mem.writeInt(u32, bytes[76..80], 32, .little);
+    std.mem.writeInt(u32, bytes[80..84], ddpf_rgb | 0x1, .little);
+    std.mem.writeInt(u32, bytes[88..92], 32, .little);
+    std.mem.writeInt(u32, bytes[92..96], 0x00ff0000, .little);
+    std.mem.writeInt(u32, bytes[96..100], 0x0000ff00, .little);
+    std.mem.writeInt(u32, bytes[100..104], 0x000000ff, .little);
+    std.mem.writeInt(u32, bytes[104..108], 0xff000000, .little);
+    std.mem.writeInt(u32, bytes[108..112], 0x1000, .little);
+    for (0..@as(usize, source.height)) |y| for (0..@as(usize, source.width)) |x| {
+        const pixel = source.get(@intCast(x), @intCast(y));
+        const offset = 128 + y * pitch + x * 4;
+        bytes[offset] = pixel.blue;
+        bytes[offset + 1] = pixel.green;
+        bytes[offset + 2] = pixel.red;
+        bytes[offset + 3] = pixel.alpha;
+    };
+    return bytes;
+}
+
 fn extract(pixel: u32, mask: u32, fallback: u8) u8 {
     if (mask == 0) return fallback;
     const shift: u5 = @intCast(@ctz(mask));
@@ -206,4 +240,20 @@ test "DDS rejects truncated and unsupported headers" {
     var bytes: [128]u8 = @splat(0);
     @memcpy(bytes[0..4], magic);
     try std.testing.expectError(error.InvalidDds, decode(std.testing.allocator, &bytes));
+}
+
+test "DDS encodes 32-bit BGRA and round trips through the decoder" {
+    var image = try Surface.init(std.testing.allocator, 3, 2);
+    defer image.deinit();
+    try image.set(0, 0, Color.rgba(10, 20, 30, 40));
+    try image.set(2, 1, Color.rgba(200, 150, 100, 255));
+    const bytes = try encode(std.testing.allocator, image);
+    defer std.testing.allocator.free(bytes);
+    try std.testing.expect(isDds(bytes));
+    try std.testing.expectEqual(@as(usize, 128 + 3 * 2 * 4), bytes.len);
+    var decoded = try decode(std.testing.allocator, bytes);
+    defer decoded.deinit();
+    try std.testing.expect(decoded.get(0, 0).eql(image.get(0, 0)));
+    try std.testing.expect(decoded.get(2, 1).eql(image.get(2, 1)));
+    try std.testing.expect(decoded.get(1, 0).eql(Color.transparent));
 }

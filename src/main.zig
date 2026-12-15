@@ -18,6 +18,7 @@ const usage =
     \\  paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
     \\  paint-z effects
     \\  Image formats: PZDOC, ORA, PDN, PSD, PNG, PPM, BMP, TGA, JPEG, GIF, lossless WebP.
+    \\  Import only: TIFF (baseline), DDS (masked RGB and DXT1/3/5). DDS also exports as 32-bit BGRA.
     \\
     \\Script commands (one per line, a line starting with '#' is a comment):
     \\  new <width> <height>
