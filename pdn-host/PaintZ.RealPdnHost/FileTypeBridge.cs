@@ -5,6 +5,8 @@ using PaintDotNet.Imaging;
 using PaintDotNet.Rendering;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using IFileType = PaintDotNet.FileTypes.IFileType;
+using IFileTypeFactory = PaintDotNet.FileTypes.IFileTypeFactory;
 
 static class FileTypeBridge
 {
