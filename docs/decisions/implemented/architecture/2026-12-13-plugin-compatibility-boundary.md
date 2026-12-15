@@ -34,6 +34,8 @@ Paint.NET 5.2.1 便携包的 `Effects` 目录为空。两个经典插件均来�
 
 15. `0.7.23` 扩展真实经典宿主的协议 3。CLI 使用 `name:=json` 显式传递数组，保留 `name=value` 的标量解析。Zig 限制数组为两个有限数，拒绝重复属性名。宿主仅对 `PaintDotNet.PropertySystem.DoubleVectorProperty` 读取 `ValueX/Y`、`MinValueX/Y`、`MaxValueX/Y`。两个轴均通过范围校验后才写入并回读，失败时丢弃配置。`pdn-describe` 返回机器可读的默认向量和每轴边界，Zig 拒绝缺失、非有限或相互矛盾的边界。直接使用 Paint.NET 公共属性避免依赖不同版本的向量内部存储。示例 `VectorOffset` 和 `tests/pdn-real.mjs` 验证两个方向与越界回滚。其余复合属性仍不支持。
 
+16. `0.7.26` 增加真实 FileType 工厂发现 `filetype-list`。宿主在插件 ALC 中识别 `IFileTypeFactory`，将 Paint.NET API 身份共享给默认上下文，并通过最小宿主代理实例化工厂，返回 FileType 名称与读写扩展名。工厂执行意味着此动作仅适用于可信 DLL。CI 样例编译于真实 Paint.NET API 并通过 5.2.1 宿主验证。代理没有 document factory 或图形服务，因此只证明工厂与元数据发现；文档加载/保存仍未实现。详见 `docs/decisions/implemented/feature/2026-12-15-pdn-filetype-discovery.md`。
+
 ## Alternatives considered
 
 - 直接把 `PaintDotNet.*` 替代类型嵌入 Zig 核心：会让 CLR 生命周期和兼容代码污染平台无关核心，浏览器与 Wasm 也无法承载任意 .NET 程序集，因此保留为隔离宿主。
@@ -57,8 +59,8 @@ Paint.NET 5.2.1 便携包的 `Effects` 目录为空。两个经典插件均来�
 - 属性编辑器、IndirectUI 与持久化 UI，以及记录每个插件版本、API 能力与像素差异的版本化兼容矩阵。当前 CLI 接受数值、布尔、字符串和枚举；更复杂的 Paint.NET 属性对象仍不支持。
 - ROI 只表达选择边界框。Zig 客户端持有逐像素覆盖率，回写时与内置效果共用预乘 Alpha 插值。覆盖率为零时还原原像素（包括选区空洞），满覆盖时直接使用插件结果，避免半透明像素重复叠加。属性 UI（IndirectUI）仍未实现，属性只能通过请求映射设置。
 - 实现设置持久化，再评估 WinForms 窗口和 FileType/GPU API 的可行范围。
-- 加入更多公开插件样本与版本化兼容矩阵。目前样本为 BoltBait 的经典 `Flip.dll` 与属性型 `GaussianBlurPlus.dll`。
-- 已加入 CI：GitHub Actions 通过 `actions/setup-dotnet` 安装 .NET 11，下载并校验 Paint.NET 5.2.1 官方便携版 x64 包后设置 `PAINTNET_DIR`，再运行 `tests/pdn-host.mjs` 与 `tests/pdn-real.mjs`。CI 使用 `PAINTZ_REQUIRE_PDN_SAMPLES=1` 强制 GaussianBlurPlus 样本存在，防止真实属性插件用例意外静默跳过。该样本只覆盖经典 `Effect` API；PDNv5 `BitmapEffect`/`GpuEffect`、IndirectUI、FileType 和第三方插件依赖仍缺真实样本与适配器。
+- 加入更多公开插件样本与版本化兼容矩阵。目前样本为 BoltBait 的经典 `Flip.dll`、属性型 `GaussianBlurPlus.dll` 与自编 FileType 工厂。
+- 已加入 CI：GitHub Actions 通过 `actions/setup-dotnet` 安装 .NET 11，下载并校验 Paint.NET 5.2.1 官方便携版 x64 包后设置 `PAINTNET_DIR`，再运行 `tests/pdn-host.mjs` 与 `tests/pdn-real.mjs`。CI 使用 `PAINTZ_REQUIRE_PDN_SAMPLES=1` 强制 GaussianBlurPlus 样本存在，防止真实属性插件用例意外静默跳过。经典样本只覆盖 `Effect` API；PDNv5 `BitmapEffect`/`GpuEffect`、IndirectUI、FileType 文档读写和第三方插件依赖仍缺真实样本与适配器，FileType 目前只有工厂发现样例。
 
 `node tests/pdn-host.mjs`（自定义 ABI：构建独立进程宿主及样本插件，检查反相像素值、`Amount` 属性的部分强度结果、越界属性值拒绝、RGBA 长度校验和失败时无部分输出）。真实插件测试为 `PAINTNET_DIR=<Paint.NET 目录> PAINTZ_DOTNET=<.NET 11 SDK dotnet> node tests/pdn-real.mjs`：覆盖 `Flip.dll` 水平翻转逐字节断言、无属性效果描述为空、越界 ROI 与未知属性拒绝、失败原子性，以及属性型 `GaussianBlurPlus.dll` 的属性发现与半径属性像素结果。CI 现已提供固定版本的 .NET 11 与 Paint.NET 便携版，但按用户要求不在本机编译或测试；本地结果记为 NOT RUN，只有远程 GitHub Actions 通过才算验证。
 

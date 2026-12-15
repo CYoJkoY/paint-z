@@ -67,6 +67,10 @@ snapshots restore open documents on reload, without history or clipboard.
   a developer machine. Both DLLs come from the separately downloaded,
   SHA-256 pinned [BoltBait Pack 611](https://www.boltbait.com/pdn/).
   CI requires both in `PAINTNET_DIR/Effects` and never launches the installer.
+  The same isolated host can enumerate Paint.NET FileType factories and their
+  names and extensions with `action: "filetype-list"`. A CI sample verifies
+  this metadata path against Paint.NET 5.2.1. It does not yet load or save
+  documents through FileType plugins.
 
 The Zig CLI can invoke the real classic effect host with `pdn-effect`, passing
 named effect properties as trailing `name=value` arguments. The host also has
@@ -85,7 +89,7 @@ Real discovery is asserted for the sample GaussianBlurPlus plugin in
   the `Paint.NET.Plugin.SDK` `BitmapEffect` (CPU) as the replacement for the
   classic `Effect` base class and adds `GpuEffect` (Direct2D) APIs, none of
   which this host implements; property UI (IndirectUI),
-  `EffectConfigDialog`, FileType and GPU effects,
+  `EffectConfigDialog`, FileType document loading/saving and GPU effects,
 per-pixel selection coverage and region-limited rendering, and non-Windows
 platforms remain unsupported. The process
 boundary manages lifecycle and timeouts but is not a security sandbox. See
@@ -150,8 +154,9 @@ the same channel. Use the underlying value, never the list index. The host rejec
 unknown members, wrong JSON kinds, non-integers for integer properties and
 out-of-range values before rendering, without returning partial output. The
 paint-z custom `IPaintZEffect` host keeps its numeric property protocol.
-IndirectUI settings dialogs, FileType, BitmapEffect
-and GPU plugins are not implemented. Managed plugin dependencies are resolved
+IndirectUI settings dialogs, BitmapEffect
+and GPU plugins are not implemented. FileType plugins can be enumerated
+(`filetype-list`) but their documents are not loaded or saved. Managed plugin dependencies are resolved
 from the plugin directory in a collectible load context. PaintDotNet API assemblies
 stay shared with the default context. Offset layers map the selection into layer coordinates.
 

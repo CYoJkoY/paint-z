@@ -184,7 +184,12 @@ which is the rollback path.
   to the pinned 5.1.12 compile references. Only the newer installation supplies
   runtime API assemblies, including when loading the classic sample DLL.
   This covers only the classic `Effect` API; the Paint.NET 5 SDK's
-  `BitmapEffect`/`GpuEffect` APIs have no adapter here yet.
+  `BitmapEffect`/`GpuEffect` APIs have no adapter here yet. The host also has a
+  `filetype-list` discovery operation: it loads public `IFileTypeFactory`
+  implementations in the same collectible context, supplies a minimal host
+  proxy, and reports each created FileType's name and load/save extensions.
+  The CI sample proves factory discovery only; document factory services,
+  FileType loading/saving, and metadata conversion remain unsupported.
 
 The CLI `pdn-effect [name=value ...]` command dispatches one classic effect
 against the active layer through the isolated host. It commits one history
@@ -206,7 +211,8 @@ coordinates.
 
 The real-PDN host verifies two BoltBait classic `Effect` plugins. Full Paint.NET
 compatibility remains open. Property values are
-passed, but property UI (IndirectUI), WinForms/`EffectConfigDialog`, FileType and GPU APIs,
+passed, but property UI (IndirectUI), WinForms/`EffectConfigDialog`, FileType document
+loading/saving and GPU APIs,
 region rendering, cancellation and non-Windows deployment remain
 unimplemented, and a separate process is a lifecycle boundary, not a security
 sandbox. The CLI dispatches classic effects; the Wasm editor cannot load .NET
@@ -217,6 +223,16 @@ types by shared CLR `Effect` identity, visibility and a public parameterless
 constructor. It skips abstract and open generic classes and orders names ordinally.
 `pdn-list` checks the response version and unique, nonempty type names before
 printing. Discovery runs no effect constructors. Loading a DLL still requires trust.
+
+Protocol 3 also supports `action: "filetype-list"`. It finds public, concrete
+`IFileTypeFactory` implementations with public parameterless constructors,
+invokes them with a minimal `IFileTypeHost` proxy, then reports FileType names
+and load/save extensions. Unlike classic-effect `list`, this action executes
+plugin factory code and constructors, so only trusted DLLs may be inspected.
+`PaintZ.FileTypeSample` and `tests/pdn-real.mjs` exercise the metadata path
+against the pinned Paint.NET 5.2.1 assemblies. The proxy does not implement
+Paint.NET imaging, Direct2D or document-factory services; the action does not
+load or save image documents.
 
 The real host protocol also supports `action: "describe"`. It creates the
 effect's property collection and returns names, primitive kinds, current

@@ -29,10 +29,17 @@ try
     LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Effects.Legacy");
     var effectsCoreAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Effects.Core");
     var primitiveAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Primitives");
+    var fileTypesAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.FileTypes");
     var pluginLoadContext = new PluginLoadContext(pluginPath, paintNetDirectory);
     try
     {
         var pluginAssembly = pluginLoadContext.LoadFromAssemblyPath(pluginPath);
+        if (request.Action == "filetype-list")
+        {
+            var fileTypes = DescribeFileTypes(pluginAssembly, fileTypesAssembly);
+            await JsonSerializer.SerializeAsync(Console.OpenStandardOutput(), new FileTypeListResponse(1, fileTypes), jsonOptions);
+            return 0;
+        }
         var classicEffect = effectsCoreAssembly.GetType("PaintDotNet.Effects.Effect", throwOnError: true)!;
         if (request.Action == "list")
         {
@@ -122,10 +129,55 @@ static bool IsClassicEffect(Type type, Type classicEffect) =>
     type.IsVisible && !type.IsAbstract && !type.ContainsGenericParameters && type.FullName is { Length: > 0 and <= 256 }
     && type.IsSubclassOf(classicEffect) && type.GetConstructor(Type.EmptyTypes) is not null;
 
+static FileTypeDescriptor[] DescribeFileTypes(Assembly pluginAssembly, Assembly fileTypesAssembly)
+{
+    var factoryContract = fileTypesAssembly.GetType("PaintDotNet.FileTypes.IFileTypeFactory", throwOnError: true)!;
+    var hostContract = fileTypesAssembly.GetType("PaintDotNet.FileTypes.IFileTypeHost", throwOnError: true)!;
+    var servicesContract = fileTypesAssembly.GetType("PaintDotNet.FileTypes.IFileTypeServiceProvider", throwOnError: true)!;
+    var host = DispatchProxy.Create(hostContract, typeof(PdnHostProxy));
+    var services = DispatchProxy.Create(servicesContract, typeof(PdnHostProxy));
+    ((PdnHostProxy)host).Services = services;
+    var descriptors = new List<FileTypeDescriptor>();
+
+    foreach (var factoryType in pluginAssembly.GetExportedTypes()
+                 .Where(type => type.IsClass && !type.IsAbstract && !type.ContainsGenericParameters &&
+                     factoryContract.IsAssignableFrom(type) && type.GetConstructor(Type.EmptyTypes) is not null)
+                 .OrderBy(type => type.FullName, StringComparer.Ordinal))
+    {
+        var factory = Activator.CreateInstance(factoryType)!;
+        using var factoryLifetime = factory as IDisposable;
+        var instances = factoryContract.GetMethod("CreateFileTypes")!.Invoke(factory, [host]) as System.Collections.IEnumerable
+            ?? throw new InvalidDataException($"FileType factory returned no list: {factoryType.FullName}");
+        foreach (var fileType in instances)
+        {
+            if (fileType is null) throw new InvalidDataException($"FileType factory returned a null entry: {factoryType.FullName}");
+            using var lifetime = fileType as IDisposable;
+            using var info = fileType.GetType().GetProperty("Info")!.GetValue(fileType) as IDisposable;
+            var infoType = info!.GetType();
+            var name = infoType.GetProperty("Name")?.GetValue(info) as string
+                ?? throw new InvalidDataException($"FileType has no name: {factoryType.FullName}");
+            descriptors.Add(new FileTypeDescriptor(
+                factoryType.FullName!,
+                name,
+                ReadStringList(infoType.GetProperty("LoadExtensions", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(info)),
+                ReadStringList(infoType.GetProperty("SaveExtensions", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(info))));
+        }
+    }
+
+    return descriptors.ToArray();
+}
+
+static string[] ReadStringList(object? value)
+{
+    if (value is not System.Collections.IEnumerable values) return [];
+    return values.Cast<object?>().Select(item => item as string ??
+        throw new InvalidDataException("A FileType extension must be a string.")).ToArray();
+}
+
 static void Validate(Request request)
 {
     if (request.ProtocolVersion != 3) throw new InvalidDataException("Unsupported protocol version.");
-    if (request.Action == "list") return;
+    if (request.Action is "list" or "filetype-list") return;
     if (string.IsNullOrWhiteSpace(request.TypeName) || request.TypeName.Length > 256) throw new InvalidDataException("Invalid effect type name.");
     if (request.Action is not ("render" or "describe")) throw new InvalidDataException("Unsupported operation.");
     if (request.Action == "describe") return;
@@ -412,6 +464,22 @@ sealed record Response(int ProtocolVersion, int Width, int Height, string Pixels
 sealed record PropertyDescriptor(string Name, string Kind, string DefaultValue, string[] Choices, double? MinimumValue, double? MaximumValue,
     double[]? VectorDefault = null, double[]? VectorMinimum = null, double[]? VectorMaximum = null);
 sealed record DescribeResponse(int ProtocolVersion, string TypeName, PropertyDescriptor[] Properties);
+sealed record FileTypeDescriptor(string FactoryTypeName, string Name, string[] LoadExtensions, string[] SaveExtensions);
+sealed record FileTypeListResponse(int ProtocolVersion, FileTypeDescriptor[] FileTypes);
+
+sealed class PdnHostProxy : DispatchProxy
+{
+    public object? Services { get; set; }
+
+    protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+    {
+        if (targetMethod?.Name == "get_Services") return Services;
+        if (targetMethod?.Name == "GetService") return null;
+        if (targetMethod?.ReturnType == typeof(void)) return null;
+        if (targetMethod?.ReturnType.IsValueType == true) return Activator.CreateInstance(targetMethod.ReturnType);
+        throw new NotSupportedException($"The discovery host does not provide {targetMethod?.DeclaringType?.FullName}.{targetMethod?.Name}.");
+    }
+}
 
 sealed class EffectServiceProvider(object enumLocalizerFactory) : IServiceProvider
 {
