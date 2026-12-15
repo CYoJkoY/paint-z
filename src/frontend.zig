@@ -195,6 +195,7 @@ pub const Session = struct {
             destination.mode = source_layer.mode;
             destination.locked = source_layer.locked;
             destination.group = source_layer.group;
+            destination.clipping = source_layer.clipping;
             destination.offset_x = try std.math.add(i32, source_layer.offset_x, left);
             destination.offset_y = try std.math.add(i32, source_layer.offset_y, top);
             if (@abs(destination.offset_x) > 1000000 or @abs(destination.offset_y) > 1000000) return error.InvalidCoordinate;
@@ -744,6 +745,32 @@ test "layer import preserves hierarchy and appearance in one atomic clipped edit
     try std.testing.expectError(error.ProjectChecksumMismatch, session.importLayers(bytes[0 .. bytes.len - 1]));
     try std.testing.expectEqual(current_layers, session.editor.document.layers.items.len);
     try std.testing.expectEqual(current_history, session.editor.nodes.items.len);
+}
+
+test "appending PSD and PZDOC preserves the clipping base across undo and redo" {
+    var source = try core.Document.init(std.testing.allocator, 4, 2);
+    defer source.deinit();
+    try source.activePixels().set(1, 0, .white);
+    try source.addLayer("Clipped ink");
+    source.layers.items[source.active].clipping = true;
+    try source.activePixels().fill(.black);
+    for ([_][]const u8{ "stack.psd", "stack.pzdoc" }) |path| {
+        const bytes = try core.formats.encode(std.testing.allocator, source, path);
+        defer std.testing.allocator.free(bytes);
+        var session = try Session.init(std.testing.allocator, 3, 2);
+        defer session.deinit();
+        try session.importLayers(bytes);
+        try session.apply(.{ .op = .undo }, &.{});
+        try std.testing.expectEqual(1, session.editor.document.layers.items.len);
+        try session.apply(.{ .op = .redo }, &.{});
+        const document = &session.editor.document;
+        try std.testing.expect(document.layers.items[2].clipping);
+        try std.testing.expect(document.layers.items[2].pixels.get(0, 0).eql(.black));
+        var output = try document.composite();
+        defer output.deinit();
+        try std.testing.expect(output.get(0, 0).eql(.transparent));
+        try std.testing.expect(output.get(1, 0).eql(.black));
+    }
 }
 
 test "layer import shares the document decoders for project exchange formats" {

@@ -337,6 +337,20 @@ try {
   assert.equal((await state()).layers[2].text.bold, true);
   assert.equal((await state()).layers[2].text.italic, true);
   assert.equal((await state()).layers[2].text.alignment, 'center');
+  await page.locator('#layer-clipping').check();
+  await page.locator('#export').click();
+  await page.locator('#export-format').selectOption('psd');
+  const clippedDownload = page.waitForEvent('download');
+  await page.locator('#export-dialog button[value="ok"]').click();
+  const clippedChunks = [];
+  for await (const chunk of await (await clippedDownload).createReadStream()) clippedChunks.push(chunk);
+  await command({ op: 'undo' });
+  await page.locator('#import').click();
+  await page.locator('#file-input').setInputFiles({ name: 'clipped.psd', mimeType: 'image/vnd.adobe.photoshop', buffer: Buffer.concat(clippedChunks) });
+  await page.waitForFunction(() => window.paintZ.getState().layers.length === 6);
+  assert.equal((await state()).layers[5].clipping, true);
+  await command({ op: 'undo' });
+  assert.equal((await state()).layers.length, 3);
   await page.locator('#export').click();
   await page.locator('#export-format').selectOption('ora');
   await page.locator('#export-name').fill('layer-exchange');
@@ -348,6 +362,7 @@ try {
   for await (const chunk of await oraDownload.createReadStream()) oraChunks.push(chunk);
   const ora = Buffer.concat(oraChunks);
   const beforeOraPixels = await page.evaluate(() => [...document.getElementById('canvas').getContext('2d').getImageData(0, 0, 320, 240).data]);
+  await page.locator('#open').click();
   await page.locator('#file-input').setInputFiles({ name: 'layer-exchange.ora', mimeType: 'image/openraster', buffer: ora });
   await page.waitForFunction(() => window.paintZ.getState().layers[2].text === null);
   assert.equal((await state()).layers.length, 3);
