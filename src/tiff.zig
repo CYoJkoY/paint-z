@@ -156,6 +156,64 @@ pub fn isTiff(bytes: []const u8) bool {
     return bytes[0] == 'M' and bytes[1] == 'M' and bytes[2] == 0 and bytes[3] == 42;
 }
 
+/// Writes a baseline little-endian TIFF: one IFD, 8-bit RGBA strips.
+pub fn encode(allocator: Allocator, source: Surface) ![]u8 {
+    try validateDimensions(source.width, source.height);
+    const row_bytes = std.math.mul(usize, @as(usize, source.width), 4) catch return error.TiffTooLarge;
+    const data_size = std.math.mul(usize, row_bytes, @as(usize, source.height)) catch return error.TiffTooLarge;
+    if (data_size > max_value_bytes) return error.TiffTooLarge;
+    const entry_count: u32 = 11;
+    const ifd_size = 2 + entry_count * 12 + 4;
+    const bits_offset: u32 = 8 + ifd_size;
+    const pixel_offset: u32 = bits_offset + 8;
+    const total = std.math.add(usize, @as(usize, pixel_offset), data_size) catch return error.TiffTooLarge;
+    const bytes = try allocator.alloc(u8, total);
+    errdefer allocator.free(bytes);
+    @memset(bytes, 0);
+    bytes[0] = 'I';
+    bytes[1] = 'I';
+    std.mem.writeInt(u16, bytes[2..4], 42, .little);
+    std.mem.writeInt(u32, bytes[4..8], 8, .little);
+    std.mem.writeInt(u16, bytes[8..10], @intCast(entry_count), .little);
+    const IfdEntry = struct { tag: u16, kind: u16, count: u32, value: u32 };
+    const entries = [_]IfdEntry{
+        .{ .tag = 256, .kind = 3, .count = 1, .value = source.width },
+        .{ .tag = 257, .kind = 3, .count = 1, .value = source.height },
+        .{ .tag = 258, .kind = 3, .count = 4, .value = bits_offset },
+        .{ .tag = 259, .kind = 3, .count = 1, .value = 1 },
+        .{ .tag = 262, .kind = 3, .count = 1, .value = 2 },
+        .{ .tag = 273, .kind = 4, .count = 1, .value = pixel_offset },
+        .{ .tag = 277, .kind = 3, .count = 1, .value = 4 },
+        .{ .tag = 278, .kind = 4, .count = 1, .value = source.height },
+        .{ .tag = 279, .kind = 4, .count = 1, .value = @intCast(data_size) },
+        .{ .tag = 284, .kind = 3, .count = 1, .value = 1 },
+        .{ .tag = 338, .kind = 3, .count = 1, .value = 2 },
+    };
+    var offset: usize = 10;
+    for (entries) |entry| {
+        std.mem.writeInt(u16, bytes[offset..][0..2], entry.tag, .little);
+        std.mem.writeInt(u16, bytes[offset + 2 ..][0..2], entry.kind, .little);
+        std.mem.writeInt(u32, bytes[offset + 4 ..][0..4], entry.count, .little);
+        if (entry.kind == 3 and entry.count == 1) {
+            std.mem.writeInt(u16, bytes[offset + 8 ..][0..2], @truncate(entry.value), .little);
+        } else {
+            std.mem.writeInt(u32, bytes[offset + 8 ..][0..4], entry.value, .little);
+        }
+        offset += 12;
+    }
+    std.mem.writeInt(u32, bytes[offset..][0..4], 0, .little);
+    for (0..4) |index| std.mem.writeInt(u16, bytes[bits_offset + index * 2 ..][0..2], 8, .little);
+    for (0..@as(usize, source.height)) |y| for (0..@as(usize, source.width)) |x| {
+        const pixel = source.get(@intCast(x), @intCast(y));
+        const position = @as(usize, pixel_offset) + y * row_bytes + x * 4;
+        bytes[position] = pixel.red;
+        bytes[position + 1] = pixel.green;
+        bytes[position + 2] = pixel.blue;
+        bytes[position + 3] = pixel.alpha;
+    };
+    return bytes;
+}
+
 pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
     if (bytes.len > max_file_size) return error.TiffTooLarge;
     if (!isTiff(bytes)) return error.InvalidTiffHeader;
@@ -631,4 +689,21 @@ test "TIFF rejects truncated and unsupported input" {
     const bytes = try buildTiff(std.testing.allocator, 1, 1, &entries, &.{ 0, 0, 0 });
     defer std.testing.allocator.free(bytes);
     try std.testing.expectError(error.UnsupportedTiffCompression, decode(std.testing.allocator, bytes));
+}
+
+test "TIFF encodes 8-bit RGBA and round trips" {
+    var image = try Surface.init(std.testing.allocator, 3, 2);
+    defer image.deinit();
+    try image.set(0, 0, Color.rgba(10, 20, 30, 40));
+    try image.set(2, 1, Color.rgba(200, 150, 100, 255));
+    const bytes = try encode(std.testing.allocator, image);
+    defer std.testing.allocator.free(bytes);
+    try std.testing.expect(isTiff(bytes));
+    var decoded = try decode(std.testing.allocator, bytes);
+    defer decoded.deinit();
+    try std.testing.expectEqual(image.width, decoded.width);
+    try std.testing.expectEqual(image.height, decoded.height);
+    try std.testing.expect(decoded.get(0, 0).eql(image.get(0, 0)));
+    try std.testing.expect(decoded.get(2, 1).eql(image.get(2, 1)));
+    try std.testing.expect(decoded.get(1, 0).eql(Color.transparent));
 }

@@ -904,8 +904,8 @@ function exportImage() {
   const name = element('export-name').value.replace(/[<>:"/\\|?*]/g, '_') || 'painting';
   try {
     const rasterize = format === 'pdn' && element('rasterize-groups').checked;
-    check(wasm.pz_encode({ png: 1, bmp: 2, tga: 3, ppm: 4, ora: 5, jpeg: 6, gif: 7, webp: 8, pdn: rasterize ? 11 : 9, psd: 10, dds: 12 }[format]));
-    const type = { ora: 'image/openraster', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', dds: 'image/vnd-ms.dds' }[format];
+    check(wasm.pz_encode({ png: 1, bmp: 2, tga: 3, ppm: 4, ora: 5, jpeg: 6, gif: 7, webp: 8, pdn: rasterize ? 11 : 9, psd: 10, dds: 12, tiff: 13 }[format]));
+    const type = { ora: 'image/openraster', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', dds: 'image/vnd-ms.dds', tiff: 'image/tiff' }[format];
     download(resultBytes(), `${name}.${format === 'jpeg' ? 'jpg' : format}`, type);
     const layered = { ora: 'OpenRaster', pdn: 'PDN', psd: 'PSD' }[format];
     status(layered ? `已导出 ${layered} 图层${rasterize ? '，每个顶层组已合并为一层' : '，文字转为像素'}` : `已导出 ${format.toUpperCase()} 合成图像`);
