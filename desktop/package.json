@@ -1,0 +1,57 @@
+{
+  "name": "paint-z-desktop",
+  "version": "0.7.33",
+  "private": true,
+  "description": "Desktop shell for the paint-z WebAssembly editor",
+  "main": "main.mjs",
+  "scripts": {
+    "build:win": "electron-builder --win nsis portable --x64",
+    "build:mac": "electron-builder --mac dmg",
+    "build:linux": "electron-builder --linux AppImage deb"
+  },
+  "devDependencies": {
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "io.github.daijiaojiajing.paintz",
+    "productName": "paint-z",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.mjs",
+      "package.json"
+    ],
+    "win": {
+      "icon": "../assets/icon.ico",
+      "target": ["nsis", "portable"]
+    },
+    "linux": {
+      "icon": "../assets/icon.png",
+      "target": ["AppImage", "deb"],
+      "artifactName": "${productName}-${version}-linux-${arch}.${ext}"
+    },
+    "mac": {
+      "icon": "icon.icns",
+      "target": ["dmg"],
+      "artifactName": "${productName}-${version}-macos-${arch}.${ext}"
+    },
+    "extraResources": [
+      {
+        "from": "web",
+        "to": "web",
+        "filter": ["**/*"]
+      }
+    ],
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "${productName}-${version}-windows-${arch}-setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-windows-${arch}-portable.${ext}"
+    }
+  }
+}

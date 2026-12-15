@@ -7,6 +7,11 @@
 /node_modules/
 /package.json
 /package-lock.json
+/desktop/node_modules/
+/desktop/dist/
+/desktop/package-lock.json
+/desktop/web/
+/desktop/icon.icns
 
 # Compiled artifacts
 *.o

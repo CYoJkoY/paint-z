@@ -26,11 +26,43 @@ zig build --release=safe
 zig build web          # compile the Wasm core and copy the browser UI to zig-out/web
 ```
 
-Push a `vX.Y.Z` tag matching `build.zig.zon` to compile the CLI for Windows,
-Linux and macOS (x86_64 and ARM64) and package the WebAssembly editor. After
-all seven builds succeed, the workflow publishes their versioned archives to
-the repository's GitHub Releases page. `paint-z --version` prints the package
-version. The optional Windows Paint.NET host is built separately.
+Push a `vX.Y.Z` tag matching `build.zig.zon` to build the CLI for Windows,
+Linux and macOS (x86_64 and ARM64), package the WebAssembly editor, and create
+desktop downloads. The GitHub Release includes Windows x64 per-user setup and
+portable apps, macOS x64 and arm64 disk images, and Linux x64 AppImage and deb
+packages, alongside the CLI archives. The optional Windows Paint.NET host is
+built separately.
+
+For most users, download the desktop package for your system from the
+[latest release](https://github.com/CYoJkoY/paint-z/releases/latest):
+
+- **Windows:** run the setup file for a per-user install, or double-click the
+  portable `.exe` without installing; its `paint-z-data` folder beside the
+  executable keeps documents and preferences together. Files are named
+  `paint-z-<version>-windows-x64-setup.exe` and
+  `paint-z-<version>-windows-x64-portable.exe`. When Windows signing secrets
+  are not configured, SmartScreen may ask you to approve the first launch.
+- **macOS:** open the `.dmg` and drag paint-z into Applications. The release
+  build is signed and notarized when the repository has the Apple signing
+  secrets configured; otherwise macOS requires approving it once in Privacy &
+  Security before the first launch. Downloads are named
+  `paint-z-<version>-macos-x64.dmg` or
+  `paint-z-<version>-macos-arm64.dmg`.
+- **Linux:** double-click the `.AppImage` after allowing it to run as an
+  application, or open the `.deb` in your desktop package installer, which
+  installs required system libraries. Downloads
+  are named `paint-z-<version>-linux-x64.AppImage` and
+  `paint-z-<version>-linux-x64.deb`.
+
+These desktop packages open the drawing workspace directly. You do not need
+to install Zig or Node.js or start a local web server. The WebAssembly archive
+is intended for web hosting; browsers cannot open its modules and Wasm directly
+from `file://`.
+
+Repository owners can enable trusted installs by adding the signing secrets
+`WINDOWS_CERTIFICATE` (base64 PFX) and `WINDOWS_CERTIFICATE_PASSWORD`, plus
+the Apple signing and notarization secrets documented in
+[Release builds](docs/ARCHITECTURE.md#release-builds).
 
 The browser editor is served over HTTP (module scripts and WebAssembly cannot
 be loaded from `file://`):

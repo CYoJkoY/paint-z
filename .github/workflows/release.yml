@@ -9,6 +9,8 @@ on:
       - '.github/workflows/release.yml'
       - 'build.zig'
       - 'build.zig.zon'
+      - 'desktop/**'
+      - 'web/**'
 
 permissions:
   contents: read
@@ -93,16 +95,95 @@ jobs:
           for file in index.html app.js curve-editor.js preview-worker.js style.css paint-z.wasm; do
             test -s "zig-out/web/$file"
           done
-          tar -czf 'paint-z-web-${{ needs.version.outputs.tag }}.tar.gz' LICENSE -C zig-out/web .
+          tar -czf 'paint-z-web-${{ needs.version.outputs.tag }}.tar.gz' LICENSE README.md -C zig-out/web .
       - uses: actions/upload-artifact@v6
         with:
           name: paint-z-web-${{ needs.version.outputs.tag }}
           path: paint-z-web-*.tar.gz
           if-no-files-found: error
 
+  desktop:
+    needs: version
+    name: Desktop ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            runner: windows-latest
+            platform: win
+            arch: x64
+          - name: macos-arm64
+            runner: macos-latest
+            platform: mac
+            arch: arm64
+          - name: macos-x64
+            runner: macos-latest
+            platform: mac
+            arch: x64
+          - name: linux-x64
+            runner: ubuntu-latest
+            platform: linux
+            arch: x64
+    steps:
+      - uses: actions/checkout@v5
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build browser editor
+        run: zig build web
+      - name: Sync desktop package version and web resources
+        run: node desktop/prepare.mjs
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci
+      - name: Build unpacked Windows app
+        if: matrix.platform == 'win'
+        working-directory: desktop
+        run: npx electron-builder --win --x64 --dir
+      - name: Smoke test Windows app
+        if: matrix.platform == 'win'
+        run: "& '${{ github.workspace }}\\desktop\\dist\\win-unpacked\\paint-z.exe' --smoke-test"
+      - name: Package Windows installers
+        if: matrix.platform == 'win'
+        working-directory: desktop
+        run: npx electron-builder --win nsis portable --x64
+        env:
+          CSC_LINK: ${{ secrets.WINDOWS_CERTIFICATE }}
+          CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      - name: Create macOS app icon
+        if: matrix.platform == 'mac'
+        working-directory: desktop
+        run: sips -s format icns ../assets/icon.png --out icon.icns
+      - name: Package macOS disk image
+        if: matrix.platform == 'mac'
+        working-directory: desktop
+        run: npx electron-builder --mac dmg --${{ matrix.arch }}
+        env:
+          CSC_LINK: ${{ secrets.APPLE_CERTIFICATE }}
+          CSC_KEY_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - name: Package Linux installers
+        if: matrix.platform == 'linux'
+        working-directory: desktop
+        run: npx electron-builder --linux AppImage deb --x64
+      - uses: actions/upload-artifact@v6
+        with:
+          name: paint-z-desktop-${{ matrix.name }}-${{ needs.version.outputs.tag }}
+          path: desktop/dist/*
+          if-no-files-found: error
+
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [version, build, web]
+    needs: [version, build, web, desktop]
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -110,24 +191,43 @@ jobs:
     env:
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Download all release archives
+      - name: Download all release artifacts
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir release-assets
           gh run download "$GITHUB_RUN_ID" --dir release-assets
-          mapfile -t assets < <(find release-assets -type f -name '*.tar.gz' -print | sort)
-          if [[ ${#assets[@]} -ne 7 ]]; then
-            echo "::error::Expected seven release archives, found ${#assets[@]}"
+          version="${GITHUB_REF_NAME#v}"
+          expected=(
+            "paint-z-windows-x86_64-$GITHUB_REF_NAME.tar.gz"
+            "paint-z-windows-aarch64-$GITHUB_REF_NAME.tar.gz"
+            "paint-z-linux-x86_64-$GITHUB_REF_NAME.tar.gz"
+            "paint-z-linux-aarch64-$GITHUB_REF_NAME.tar.gz"
+            "paint-z-macos-x86_64-$GITHUB_REF_NAME.tar.gz"
+            "paint-z-macos-aarch64-$GITHUB_REF_NAME.tar.gz"
+            "paint-z-web-$GITHUB_REF_NAME.tar.gz"
+            "paint-z-$version-windows-x64-setup.exe"
+            "paint-z-$version-windows-x64-portable.exe"
+            "paint-z-$version-macos-arm64.dmg"
+            "paint-z-$version-macos-x64.dmg"
+            "paint-z-$version-linux-x64.AppImage"
+            "paint-z-$version-linux-x64.deb"
+          )
+          missing=()
+          for name in "${expected[@]}"; do
+            if ! find release-assets -type f -name "$name" -print -quit | grep -q .; then missing+=("$name"); fi
+          done
+          if [[ ${#missing[@]} -gt 0 ]]; then
+            printf '::error::Missing expected release artifacts:\n%s\n' "${missing[*]}"
             exit 1
           fi
-          printf '%s\n' "${assets[@]}"
+          find release-assets -type f -print | sort
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
         run: |
-          mapfile -t assets < <(find release-assets -type f -name '*.tar.gz' -print | sort)
+          mapfile -t assets < <(find release-assets -type f -print | sort)
           title="paint-z ${TAG#v}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${assets[@]}" --clobber
