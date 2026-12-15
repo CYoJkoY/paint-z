@@ -1,6 +1,6 @@
 # paint-z 与成熟绘图编辑器的能力对比
 
-分析日期为 2026-12-15，目标版本为 `0.7.26`。已核对三个上游仓库的 HEAD，均与下列提交一致。Paint.NET v5 API 另引用官方 SDK 示例。
+分析日期为 2026-12-15，目标版本为 `0.7.27`。上游能力按下列固定提交的 README、插件说明和相关源码核对；Paint.NET v5 API 另引用官方 SDK 示例。这里比较公开声明与代码结构，不把上游自报数量当作复测结果。
 
 ## 结论
 
@@ -15,7 +15,7 @@ ICC 基础、逐采样笔压与修复/涂抹、图层组与偏移、后台可取
 官方便携版和独立的 [BoltBait Pack 611](https://www.boltbait.com/pdn/)，运行 `Flip.dll` 逐字节测试和属性型 `GaussianBlurPlus.dll` 像素测试。
 0.5.0 修复了偏移图层的选区坐标，宿主使用插件专用的可回收 `AssemblyLoadContext`，复用 Paint.NET API 程序集以保持 CLR 类型身份。[主分支 Actions](https://github.com/CYoJkoY/paint-z/actions/runs/49352498623) 已通过真实经典插件测试。0.6.0 增加 `pdn-list`，可从一个 DLL 发现多个经典效果，并提供引用真实 API 和独立依赖的示例。Paint.NET 官方 v5 SDK 将 `BitmapEffect` 作为经典 `Effect`
 的替代，并提供需要 Direct2D 的 GPU API；paint-z 还未实现这两个新 API 面、设置窗、
-FileType 或硬隔离。剩余缺口包括完整 Paint.NET API/FileType/GPU
+FileType 文档读写或对不可信插件的安全隔离。剩余缺口包括完整 Paint.NET API/FileType/GPU
 插件兼容（FileType 目前只发现工厂与元数据）、原生 GUI、原生中文/系统字体渲染与大图性能验证。
 
 0.6.0 的 [Windows CI](https://github.com/CYoJkoY/paint-z/actions/runs/49358165970) 使用 5.1.12 编译经典示例，在 5.2.1 上验证枚举、像素、构造失败和依赖缺失。0.7.0 将标签切换改为切换独立编辑会话，同名文档也能保留各自的撤销分支。0.7.1 的 [Windows CI](https://github.com/CYoJkoY/paint-z/actions/runs/49361520340) 首次在 CI 运行大画布基准，并断言撤销与标签切换后合成结果逐字节不变。0.7.2 将图层合成限制在实际分配的 tile 和非透明像素上；新的 Windows CI 基准会量化改进并运行偏移裁剪回归测试。0.7.3 把属性值转换改为严格校验：布尔只接受 0/1，整数属性必须是范围内的整数值，溢出、非有限浮点与未定义枚举值在渲染前失败，且失败不返回部分输出。0.7.4 核对 PSD 读写实现与用户文档，将分层 RGB 8-bit、嵌套组的既有支持和未支持格式边界明确记录。0.7.5 增加基于共享格式解码器的分层文件导入：浏览器可将 PZDOC、PDN、PSD、ORA 直接追加到当前画布，CLI 也提供脚本与单次命令入口；导入保留图层语义、裁切像素并作为单个历史事务。0.7.6 让经典 Effect 的属性值按声明类型传递：数值、布尔以及枚举成员名或序数都由宿主校验后再渲染，非法成员、错误类型与越界值在产生任何像素前失败。0.7.7 修正分层导入窗口：把负图层/组偏移下被裁掉但仍可见的像素、文字锚点与单步撤销一并保留。0.7.9 扩展经典属性桥，支持字符串属性的发现、JSON 类型校验和真实像素配置；Windows CI 样本同时覆盖数值、布尔、字符串与非连续枚举。
@@ -34,13 +34,13 @@ FileType 或硬隔离。剩余缺口包括完整 Paint.NET API/FileType/GPU
 0.7.20 增加多色渐变停靠点（有序、首尾必须位于 0 与 1、仍为预乘插值）与可选 8×8 有序抖动，用于减少低色深下的色带。核心新增 `gradientMaskedStops`，原来的双颜色入口保持兼容；CLI 的 `gradient` 支持 `dither` 与 `stops:<position>:<color>,...` 参数，浏览器渐变工具的「色标」与「抖动」控件随偏好保存，并新增核心、前端、Wasm 与 Playwright 断言。
 0.7.21 把曲线效果从分段线性改为单调三次 Hermite 插值（Fritsch–Carlson 切线限制）：控制点之间平滑过渡，局部极值处切线水平，因此不会在相邻控制点间过冲。控制点格式、2 至 32 个点与首尾 0/255 的校验不变，仅两个控制点时仍等价线性；新增单调段、极值段与端点映射的核心测试，浏览器曲线对话框文案同步更新。
 
-0.7.22 参照 [Paint.NET 渐变工具](https://www.getpaint.net/doc/latest/GradientTool.html) 增加菱形、顺逆时针螺旋，以及循环与镜像重复。修正 CLI 把终点纵坐标当成类型、忽略图层偏移及浏览器双色渐变忽略抖动的问题。角度和螺旋本身按周期计算，普通与循环模式相同。尚缺放开鼠标后的端点调整和与 Paint.NET 的逐像素比对。
+0.7.22 参照 [Paint.NET 渐变工具](https://www.getpaint.net/doc/latest/GradientTool.html) 增加菱形、顺逆时针螺旋，以及循环与镜像重复。修正 CLI 把终点纵坐标当成类型、忽略图层偏移及浏览器双色渐变忽略抖动的问题。角度和螺旋本身按周期计算，普通与循环模式相同。尚缺放开鼠标后的端点调整、多色标透明度控制点和与 Paint.NET 的逐像素比对。
 
 0.7.23 新增 [DoubleVectorProperty](https://paintdotnet.github.io/apidocs/api/PaintDotNet.PropertySystem.DoubleVectorProperty.html) 的发现和赋值。经典示例 `VectorOffset` 使用两个轴的不同范围，CI 检查水平与垂直位移的实际像素、非法输入拒绝与输出文件保留。只覆盖这个具体复合类型。`BitmapEffect` 的虚拟化位图和 `GpuEffect` 的 Direct2D 设备仍需独立适配。
 
 0.7.24 修正 PSD 和 PZDOC 追加图层时丢失裁剪标志的问题。导入后可关闭裁剪，重新显示基层范围之外的原始像素。该能力与导入后烘焙进 alpha 的 PSD 用户蒙版不同。
 
-0.7.25 增加渐变的仅透明度模式：只渐隐活动图层的 alpha，RGB 不变，起点取主色 alpha、终点取次色 alpha 的反值，`reverse` 对应 Paint.NET 的右键反向拖动；多色标时取首尾 alpha，选区羽化作为权重。CLI 接受 `transparency` 与 `reverse` 修饰词，浏览器增加「仅透明度」勾选框。0.7.26 在真实 PDN 隔离宿主中加入 `IFileTypeFactory` 发现：运行工厂并报告 FileType 名称和读写扩展名，CI 使用 Paint.NET 5.2.1 和样例插件验证；它不实例化文档服务，也不代表 FileType 加载/保存已兼容。
+0.7.25 增加渐变的仅透明度模式：只渐隐活动图层的 alpha，RGB 不变，起点取主色 alpha、终点取次色 alpha 的反值，`reverse` 对应 Paint.NET 的右键反向拖动；多色标时取首尾 alpha，选区羽化作为权重。CLI 接受 `transparency` 与 `reverse` 修饰词，浏览器增加「仅透明度」勾选框。0.7.26 在真实 PDN 宿主中加入 `IFileTypeFactory` 发现：运行工厂并报告 FileType 名称和读写扩展名，CI 使用 Paint.NET 5.2.1 和样例插件验证；它不实例化文档服务，也不代表 FileType 加载/保存已兼容。
 
 ## 依据与边界
 
@@ -71,7 +71,7 @@ FileType 或硬隔离。剩余缺口包括完整 Paint.NET API/FileType/GPU
   `src/transform.zig`、`src/history.zig`、`src/frontend.zig`、`src/effects.zig`、
   `src/codec.zig`、`src/main.zig`、`src/web.zig` 与 `web/app.js`。
 
-本对比不是竞品全量源码审计，也不是速度、画质或兼容性的实测排名。
+本对比不是竞品全量源码审计，也不是速度、画质或兼容性的实测排名。矩阵描述 paint-z 当前仓库实现；只有明确标注 CI 或样例的内容才代表运行验证，不从 API 类型可见性推导完整兼容性。
 Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不复制参考项目代码。
 
 ## 能力矩阵（本轮改进后）
@@ -82,12 +82,12 @@ Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不�
 | 选区 | 矩形/椭圆/套索/魔棒、五种组合、反选/扩展/羽化；移动选区与移动像素分离；仿射手柄、独立四角透视与可细分网格变形工具 | 网格为 2×2 至 8×8，双线性正向映射并以牛顿迭代求逆；共享控制点让格线位置连续，切线仍不保证连续；细分设置随浏览器偏好恢复，透视角点不保存 | P1 |
 | 变换 | 整图最近邻/双线性/双三次缩放、裁剪/翻转/90°旋转；选区仿射、四角透视与连续网格变形同步处理图层像素和选区蒙版；另有独立液化笔刷 | 液化覆盖推挤、收缩、膨胀、旋转和平滑；网格是分片双线性映射，尚非连续样条或基于能量的自由形变，单次操作遍历画布，仍缺大型画布性能证据 | P1 |
 | 历史 | 各标签保留独立分支与当前位置，按稳定 id 跳转，增量记录变化 tile，默认预算为根节点外 64 步，可点击历史缩略图 | 与 paint.c 相比仍缺历史分块落盘。多标签会累加内存占用，关闭和刷新后不保留撤销树 | P1 |
-| 绘制 | 软笔刷、逐采样笔压、命名预设、铅笔、橡皮、形状、桶、修复、涂抹。图章可选当前层、合成图或指定层，支持对齐。左栏「明暗」工具左键提亮、右键压暗，可限定色调。七种渐变几何、三种重复设置、多色标、8×8 有序抖动和羽化边缘 | 明暗采用 HSL 明度调整。渐变仍缺仅透明度模式和释放后的手柄编辑 | P1 |
+| 绘制 | 软笔刷、逐采样笔压、命名预设、铅笔、橡皮、形状、桶、修复、涂抹。图章可选当前层、合成图或指定层，支持对齐。左栏「明暗」工具左键提亮、右键压暗，可限定色调。七种渐变几何、三种重复设置、多色标、8×8 有序抖动、羽化边缘与仅透明度模式 | 明暗采用 HSL 明度调整。渐变仍缺释放后的端点手柄编辑；仅透明度多色标只取首尾颜色的 alpha | P1 |
 | 色彩/效果 | 19 效果（含色阶、曲线、通道）、选区混合、最多 64 阶段 pipeline、后台可取消 Web Worker 预览、每通道直方图、ICC 校验与 sRGB/Display P3 转换 | 曲线为单调三次插值，UI 仍是文本控制点而非可拖动图表；paint.rs 在更完整的工具链和整体编辑体验上仍领先 | P1 |
 | 文字 | 浏览器支持可编辑的字体族选择、粗体/斜体、对齐与样式持久化；原文和渲染像素同时保存；CLI 内置 ASCII 位图字体 | 原生渲染仍不支持系统字体及中文，浏览器字体依赖本机安装 | P1 |
 | 文件 | Zig PNG/BMP/TGA/PPM/JPEG/GIF、无损 WebP 导入/导出；DDS 掩码 24/32-bit RGB 与 DXT1/3/5 导入、32-bit BGRA 导出；TIFF 导入（基线无压缩/LZW/PackBits、预测器 2、1–16-bit 灰度/RGB/RGBA/调色板、orientation 1–8）与无压缩 8-bit RGBA 导出；CRC 工程 PZDOC001–006；OpenRaster `.ora` 图层导入/导出；Paint.NET `.pdn` 图层导入/导出，导出使用 gzip 分块；PSD v1 分层 RGB 8/16-bit 导入与 8-bit 导出，支持嵌套组、raw/PackBits、`luni` 名称、标准 8/16-bit 用户蒙版(alpha 烘焙)、偏移、不透明度、裁剪层和可映射混合模式；PZDOC/PDN/PSD/ORA 可以追加到现有文档 | WebP 已验证 Pillow/libwebp 双向像素互操作和 Chromium 读取，原生有损/动画 WebP、AVIF 仍缺；TIFF 导出固定单 IFD 与无压缩 8-bit RGBA，不支持 tile、planar、多页、浮点样本或压缩导出；DDS 仅导出未压缩 32-bit BGRA，不支持 DX10、数组、立方体、体纹理或压缩导出；GIF 导出为单帧。PSD 16-bit 导入按比例舍入为 8-bit，导出固定 8-bit；用户蒙版导入后烘焙为 alpha，不能继续编辑或保留导出；扩展蒙版参数、混合范围、PSB、32-bit/CMYK 和主流 GUI 验证仍缺。JPEG 已支持 8-bit Huffman 基线、渐进扫描、DRI 重启标记、Adobe CMYK 与 YCCK，尚缺 12-bit。PDN 导出覆盖 Paint.NET 4 的 14 种混合模式；默认拒绝图层组，显式合并时每个顶层组写为一个位图层。`.ora` 保留嵌套组、偏移与透明度，文字转为像素。导入裁切到目标画布大小，并对负累计偏移补偿源窗口、本地图层偏移和可编辑文字锚点；更广泛的画布外图层像素模型仍未实现 | P1 |
 | 性能 | 稀疏存储及 COW 快照；composite 仅处理分配 tile 中的非透明像素；后台可取消预览；`tests/benchmark.mjs` 在 CI 记录 512x512 composite（中位 4.1ms）、工程编码（3.0ms）、四层 2048x2048 稀疏渲染（10.2ms，0.7.1 为 139ms）、8px 笔划+撤销（1.4ms）与 1000 次标签往返（0.04ms），并断言撤销/切标签后整幅合成逐字节不变 | 多数其他算法仍扫描全画布；无局部重绘、GPU；大图基准仅覆盖 Windows runner 的 Wasm 单线程 | P1 |
-| 插件 | .NET 8 自定义 `IPaintZEffect` 宿主及 .NET 11 真实经典 `Effect` 宿主。支持效果枚举、属性发现、数值、布尔、字符串、枚举、二维向量、范围校验、局部 ROI、独立依赖与 CLI 回滚；FileType 工厂发现返回名称与扩展名。CI 固定 Paint.NET 5.2.1 并验证 `Flip.dll`、`GaussianBlurPlus.dll`、自编经典效果和 FileType 工厂样例 | paint.rs 用嵌入式 CLR 和替代 API 支持更多插件。本项目仍缺 `BitmapEffect`、GPU、IndirectUI/WinForms、FileType 文档加载/保存与设置持久化。paint.c 和 paintdotjs 分别使用自身 C/JS API。当前行为兼容证据限于经典效果，FileType 只有工厂元数据发现 | P0 |
+| 插件 | .NET 8 自定义 `IPaintZEffect` 宿主及 .NET 11 真实经典 `Effect` 宿主。支持效果枚举、属性发现、数值、布尔、字符串、枚举、二维向量、范围校验、局部 ROI、独立依赖与 CLI 回滚；FileType 工厂发现返回名称与扩展名。CI 固定 Paint.NET 5.2.1 并验证 `Flip.dll`、`GaussianBlurPlus.dll`、自编经典效果和 FileType 工厂样例 | paint.rs 用嵌入式 CLR 和替代 API 支持更多插件。本项目仍缺 `BitmapEffect`、GPU、IndirectUI/WinForms、FileType 文档加载/保存与设置持久化。FileType 的官方加载契约是 `Stream → IFileTypeDocument`，保存契约是 `IReadOnlyFileTypeDocument → Stream`；文档工厂还需提供文档、图层、元数据及像素格式能力，因此当前空服务代理只能证明工厂元数据发现，不能证明格式读写。paint.c 和 paintdotjs 分别使用自身 C/JS API。当前像素级兼容证据限于经典效果 | P0 |
 | 交互/交付 | 暗色 Web 多文档标签、标尺/网格/缩放、CLI；偏好跨刷新保留；IndexedDB 自动保存全部打开文档的 PZDOC 快照并在启动时恢复活动标签 | 无原生 GUI、安装包、离线运行；浏览器本地存储仍受配额与用户清理影响，撤销历史不进入恢复快照；paintdotjs 是有价值的 Web 工作流参照 | P2 |
 
 ## 本轮选择及架构理由
@@ -115,7 +115,12 @@ Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不�
    覆盖率加权，只读、不进入历史，浏览器面板可切换各通道或亮度。
 
 不选择先增加几十个效果：那不能修复编辑基础的断层。
-**Paint.NET 插件兼容仍是当前最高优先级架构缺口之一。** paint.rs 的证据表明，
+**Paint.NET 插件兼容仍是当前最高优先级架构缺口之一。** 官方 FileType API 进一步表明，
+加载器接收 `Stream` 并返回可变 `IFileTypeDocument`，保存器接收只读文档并写入 `Stream`；
+文档工厂创建文档及图层、元数据对象，并声明可用像素格式。因而真实 FileType
+兼容不能停在工厂实例化或扩展名列表，还必须桥接文档工厂、位图像素存取、图层属性、
+元数据与保存选项，并以真实格式样本往返验证。
+paint.rs 的证据表明，
 兼容不是把 DLL 交给 CLR 反射即可：当前宿主按经典 `Effect` 族调用六参数 `Render`，
 通过 `PropertyCollection` 应用属性并发现基础元数据。官方 SDK 示例将 `BitmapEffect`
 列为经典 `Effect` 的替代品，另有依赖 Direct2D 的 GPU 效果；它们需要独立适配器和
