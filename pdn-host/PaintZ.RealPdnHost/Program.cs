@@ -14,7 +14,6 @@ try
     if (args.Length != 2) throw new InvalidDataException("Usage: PaintZ.RealPdnHost <Paint.NET directory> <plugin DLL>");
     var request = await JsonSerializer.DeserializeAsync<Request>(Console.OpenStandardInput(), jsonOptions)
         ?? throw new InvalidDataException("Missing render request.");
-    Validate(request);
     var paintNetDirectory = Path.GetFullPath(args[0]);
     var pluginPath = Path.GetFullPath(args[1]);
     if (!File.Exists(Path.Combine(paintNetDirectory, "PaintDotNet.Core.dll"))) throw new FileNotFoundException("Paint.NET API assemblies were not found.");
@@ -37,6 +36,9 @@ try
     var effectsCoreAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Effects.Core");
     var primitiveAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Primitives");
     var fileTypesAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.FileTypes");
+    // Validation of FileType requests resolves Paint.NET enums, so it must run
+    // after the API assemblies are loaded into the default context.
+    Validate(request);
     var pluginLoadContext = new PluginLoadContext(pluginPath, paintNetDirectory);
     try
     {
