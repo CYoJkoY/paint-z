@@ -36,6 +36,15 @@ try
     try
     {
         var pluginAssembly = pluginLoadContext.LoadFromAssemblyPath(pluginPath);
+        if (request.Action is "filetype-load" or "filetype-save")
+        {
+            var servicesContract = fileTypesAssembly.GetType("PaintDotNet.FileTypes.IFileTypeServiceProvider", throwOnError: true)!;
+            var hostContract = fileTypesAssembly.GetType("PaintDotNet.FileTypes.IFileTypeHost", throwOnError: true)!;
+            var host = CreateFileTypeProxy(hostContract, CreateFileTypeProxy(servicesContract, null));
+            var response = FileTypeBridge.Execute(pluginAssembly, host, request);
+            await JsonSerializer.SerializeAsync(Console.OpenStandardOutput(), response, response.GetType(), jsonOptions);
+            return 0;
+        }
         if (request.Action == "filetype-list")
         {
             var fileTypes = DescribeFileTypes(pluginAssembly, fileTypesAssembly);
@@ -237,6 +246,11 @@ static void Validate(Request request)
 {
     if (request.ProtocolVersion != 3) throw new InvalidDataException("Unsupported protocol version.");
     if (request.Action is "list" or "filetype-list") return;
+    if (request.Action is "filetype-load" or "filetype-save")
+    {
+        FileTypeBridge.Validate(request);
+        return;
+    }
     if (string.IsNullOrWhiteSpace(request.TypeName) || request.TypeName.Length > 256) throw new InvalidDataException("Invalid effect type name.");
     if (request.Action is not ("render" or "describe")) throw new InvalidDataException("Unsupported operation.");
     if (request.Action == "describe") return;
@@ -518,7 +532,8 @@ static void UnpackBgra(uint bgra, byte[] rgba, int offset)
 }
 
 sealed record Roi(int X, int Y, int Width, int Height);
-sealed record Request(int ProtocolVersion, string TypeName, int Width, int Height, Roi Roi, Dictionary<string, JsonElement> Properties, string Pixels, string Action = "render");
+sealed record Request(int ProtocolVersion, string TypeName, int Width, int Height, Roi Roi, Dictionary<string, JsonElement> Properties, string Pixels, string Action = "render",
+    string? FileTypeName = null, string? Data = null, FileTypeLayerData[]? Layers = null);
 sealed record Response(int ProtocolVersion, int Width, int Height, string Pixels);
 sealed record PropertyDescriptor(string Name, string Kind, string DefaultValue, string[] Choices, double? MinimumValue, double? MaximumValue,
     double[]? VectorDefault = null, double[]? VectorMinimum = null, double[]? VectorMaximum = null);

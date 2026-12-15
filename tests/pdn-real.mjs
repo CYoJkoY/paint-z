@@ -32,9 +32,75 @@ assert.deepEqual(JSON.parse(fileTypeList.stdout), {
     factoryTypeName: 'PaintZ.FileTypeSample.PaintZFileTypeFactory',
     name: 'PaintZ FileType Sample',
     loadExtensions: ['.pzsample'],
-    saveExtensions: [],
+    saveExtensions: ['.pzsample'],
   }],
 });
+
+const fileTypeHost = (request) => spawnSync(dotnet, [host, paintNetDirectory, fileTypeSample], {
+  input: JSON.stringify({ protocolVersion: 3, typeName: 'PaintZ.FileTypeSample.PaintZFileTypeFactory', fileTypeName: 'PaintZ FileType Sample', ...request }),
+  encoding: 'utf8',
+  env: { ...process.env, DOTNET_ReadyToRun: '0' },
+});
+const fileTypePixels = Buffer.from([
+  10, 20, 30, 255, 40, 50, 60, 128,
+  70, 80, 90, 64, 0, 0, 0, 0,
+]);
+const savedFileType = fileTypeHost({
+  action: 'filetype-save',
+  width: 2,
+  height: 2,
+  layers: [{ name: 'Base', visible: true, opacity: 0.75, blendMode: 'Normal', pixels: fileTypePixels.toString('base64') }],
+});
+assert.equal(savedFileType.status, 0, savedFileType.stderr);
+assert.equal(savedFileType.stdout.includes('\n'), false, 'the bridge must not return partial output');
+const savedFileTypeBytes = Buffer.from(JSON.parse(savedFileType.stdout).data, 'base64');
+assert.equal(savedFileTypeBytes.subarray(0, 4).toString('latin1'), 'mine');
+assert.equal(savedFileTypeBytes.readInt32LE(4), 2);
+assert.equal(savedFileTypeBytes.readInt32LE(8), 2);
+assert.equal(savedFileTypeBytes.length, 12 + 16 + 16);
+assert.deepEqual([...savedFileTypeBytes.subarray(28)], [
+  30, 20, 10, 255, 60, 50, 40, 128,
+  90, 80, 70, 64, 0, 0, 0, 0,
+]);
+
+const loadedFileType = fileTypeHost({ action: 'filetype-load', data: savedFileTypeBytes.toString('base64') });
+assert.equal(loadedFileType.status, 0, loadedFileType.stderr);
+const loadedDocument = JSON.parse(loadedFileType.stdout);
+assert.equal(loadedDocument.protocolVersion, 1);
+assert.equal(loadedDocument.width, 2);
+assert.equal(loadedDocument.height, 2);
+assert.equal(loadedDocument.layers.length, 1);
+assert.deepEqual(Buffer.from(loadedDocument.layers[0].pixels, 'base64'), fileTypePixels);
+
+const corruptFileType = Buffer.from(savedFileTypeBytes);
+corruptFileType[0] = 0;
+for (const [label, request] of [
+  ['a corrupt header', { action: 'filetype-load', data: corruptFileType.toString('base64') }],
+  ['truncated pixel data', { action: 'filetype-load', data: savedFileTypeBytes.subarray(0, -1).toString('base64') }],
+  ['an oversized document', { action: 'filetype-load', data: (() => {
+    const header = Buffer.from(savedFileTypeBytes.subarray(0, 44));
+    header.writeInt32LE(32768, 4);
+    header.writeInt32LE(32768, 8);
+    return header.toString('base64');
+  })() }],
+  ['invalid base64', { action: 'filetype-load', data: '!' }],
+  ['an unknown FileType', { action: 'filetype-load', fileTypeName: 'Missing', data: savedFileTypeBytes.toString('base64') }],
+  ['a mismatched layer length', { action: 'filetype-save', width: 2, height: 2,
+    layers: [{ name: 'Base', visible: true, opacity: 1, blendMode: 'Normal', pixels: fileTypePixels.subarray(0, -4).toString('base64') }] }],
+  ['an invalid layer opacity', { action: 'filetype-save', width: 2, height: 2,
+    layers: [{ name: 'Base', visible: true, opacity: 1.5, blendMode: 'Normal', pixels: fileTypePixels.toString('base64') }] }],
+  ['an invalid blend mode', { action: 'filetype-save', width: 2, height: 2,
+    layers: [{ name: 'Base', visible: true, opacity: 1, blendMode: 'Nope', pixels: fileTypePixels.toString('base64') }] }],
+  ['multiple layers for a single-layer sample', { action: 'filetype-save', width: 2, height: 2,
+    layers: [
+      { name: 'Base', visible: true, opacity: 1, blendMode: 'Normal', pixels: fileTypePixels.toString('base64') },
+      { name: 'Top', visible: true, opacity: 1, blendMode: 'Normal', pixels: fileTypePixels.toString('base64') },
+    ] }],
+]) {
+  const failure = fileTypeHost(request);
+  assert.notEqual(failure.status, 0, `${label} must be rejected`);
+  assert.equal(failure.stdout, '', `${label} must not return partial output`);
+}
 
 const pluginDirectory = `${output}/real-plugin`;
 mkdirSync(pluginDirectory, { recursive: true });

@@ -8,4 +8,7 @@
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(PAINTNET_DIR)/PaintDotNet.*.dll" Private="false" />
+  </ItemGroup>
 </Project>

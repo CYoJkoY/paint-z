@@ -188,8 +188,17 @@ which is the rollback path.
   `filetype-list` discovery operation: it loads public `IFileTypeFactory`
   implementations in the same collectible context, supplies a minimal host
   proxy, and reports each created FileType's name and load/save extensions.
-  The CI sample proves factory discovery only; document factory services,
-  FileType loading/saving, and metadata conversion remain unsupported.
+  Protocol 3 also exposes `filetype-load` and `filetype-save`. The bridge
+  supplies Paint.NET's real document factory through a typed load context,
+  calls the plugin's loader or saver, and converts same-size BGRA32 bitmap
+  layers to and from JSON RGBA buffers while preserving layer name,
+  visibility, opacity and blend mode in the bridge response. A CI sample
+  performs a `.pzsample` byte and pixel round trip; that sample format stores
+  one layer only. The bridge depends on internal Paint.NET 5.2.1 concrete
+  factory and context types, so SDK or runtime changes require renewed
+  compatibility checks. It does not transfer metadata, color profiles, layer
+  groups, non-BGRA32 data or save options, and the CLI/browser do not yet
+  expose these host actions as document import/export commands.
 
 The CLI `pdn-effect [name=value ...]` command dispatches one classic effect
 against the active layer through the isolated host. It commits one history
@@ -211,8 +220,8 @@ coordinates.
 
 The real-PDN host verifies two BoltBait classic `Effect` plugins. Full Paint.NET
 compatibility remains open. Property values are
-passed, but property UI (IndirectUI), WinForms/`EffectConfigDialog`, FileType document
-loading/saving and GPU APIs,
+passed, but property UI (IndirectUI), WinForms/`EffectConfigDialog`, FileType
+metadata conversion and GPU APIs,
 region rendering, cancellation and non-Windows deployment remain
 unimplemented, and a separate process is a lifecycle boundary, not a security
 sandbox. The CLI dispatches classic effects; the Wasm editor cannot load .NET
@@ -231,8 +240,12 @@ and load/save extensions. Unlike classic-effect `list`, this action executes
 plugin factory code and constructors, so only trusted DLLs may be inspected.
 `PaintZ.FileTypeSample` and `tests/pdn-real.mjs` exercise the metadata path
 against the pinned Paint.NET 5.2.1 assemblies. The proxy does not implement
-Paint.NET imaging, Direct2D or document-factory services; the action does not
-load or save image documents.
+Paint.NET imaging or Direct2D services. The separate load/save actions use the
+real document factory and document contexts, but depend on internal Paint.NET
+5.2.1 types and accept only bounded BGRA32 bitmap layers. They do not yet
+convert document/layer metadata, ICC profiles, groups or save options, nor are
+they wired to a CLI/browser file workflow. CI asserts sample round-trip bytes
+and pixels and rejects malformed or unsupported requests.
 
 The real host protocol also supports `action: "describe"`. It creates the
 effect's property collection and returns names, primitive kinds, current
