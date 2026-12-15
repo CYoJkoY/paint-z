@@ -84,8 +84,8 @@ const configuredSave = fileTypeHost({
 assert.equal(configuredSave.status, 0, configuredSave.stderr);
 const configuredBytes = Buffer.from(JSON.parse(configuredSave.stdout).data, 'base64');
 assert.deepEqual([...configuredBytes.subarray(28)], [
-  55, 20, 10, 255, 85, 50, 40, 255,
-  115, 80, 70, 255, 25, 0, 0, 255,
+  30, 20, 35, 255, 60, 50, 65, 255,
+  90, 80, 95, 255, 0, 0, 25, 255,
 ]);
 
 const loadedFileType = fileTypeHost({ action: 'filetype-load', data: savedFileTypeBytes.toString('base64') });
@@ -126,12 +126,17 @@ if (cli) {
   cliRun(['pdn-filetype-options', cliPresetOutput, ...cliArgs]);
   const cliPresetJson = JSON.parse(readFileSync(cliPresetOutput, 'utf8'));
   assert.deepEqual(cliPresetJson.options, { AlphaMode: 'preserve', RedOffset: '0' });
-  cliPresetJson.options.AlphaMode = 'opaque';
+  cliPresetJson.options.RedOffset = '25';
   writeFileSync(cliPreset, JSON.stringify(cliPresetJson));
+  const normalizedPresetOutput = `${cliFixture}/normalized-options.json`;
+  cliRun(['pdn-filetype-options', normalizedPresetOutput, ...cliArgs, cliPreset]);
+  assert.deepEqual(JSON.parse(readFileSync(normalizedPresetOutput, 'utf8')).options,
+    { AlphaMode: 'preserve', RedOffset: '25' });
   const configuredPluginFile = `${cliFixture}/configured.pzsample`;
   cliRun(['pdn-filetype-save', sourceProject, configuredPluginFile, ...cliArgs, cliPreset]);
   const configuredPluginBytes = readFileSync(configuredPluginFile);
-  assert.equal(configuredPluginBytes[31], 255, 'CLI save options must reach the FileType saver');
+  assert.deepEqual([...configuredPluginBytes.subarray(28)],
+    [50, 40, 55, 255], 'CLI save options must reach the FileType saver');
   const tamperedPreset = `${cliFixture}/tampered-options.json`;
   writeFileSync(tamperedPreset, JSON.stringify({ ...cliPresetJson, options: { ...cliPresetJson.options, Unknown: '1' } }));
   const tampered = spawnSync(cli, ['pdn-filetype-save', sourceProject, `${cliFixture}/rejected.pzsample`, ...cliArgs, tamperedPreset], { encoding: 'utf8' });

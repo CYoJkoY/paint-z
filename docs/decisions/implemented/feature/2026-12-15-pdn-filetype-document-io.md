@@ -16,7 +16,7 @@ Status: implemented
 - 宿主通过 Paint.NET 实际提供的 `FileTypeDocumentFactory` 单例取得 `IFileTypeDocumentFactory`，并用组件模型的 `CreateRef` 管理引用。该具体类型与上下文类型由反射取得，因为它们是内部实现，不是公开构造函数。
 - 加载直接调用插件的 `IFileTypeLoader.Load(Stream)`；保存调用 `IFileTypeSaver.Save(Stream, document, options, progress)`。保存选项来自 `IFileTypeSaver.CreateDefaultSaveOptions()`，并可通过 `filetype-options` 操作导出：宿主用文档工厂的属性包调用公开的 `IFileTypeSaveOptions.SerializeTo`，保存时用 `DeserializeFrom` 复用。预设记录协议版本、工厂类型、FileType 名称、插件程序集 SHA-256 与规范化键值；只接受插件默认选项里存在的键，并重新序列化确认选项确实被保留。保存选项实现 `ICloneable`，不实现 `IDisposable`，由组件创建后按 API 约定使用。
 - 桥只接受 BGRA32 文档和与文档同尺寸的 BGRA32 位图图层。图层名称、可见性、不透明度与混合模式在桥响应中保留；像素按 RGBA JSON/base64 传输，并在位图边界交换红蓝通道。
-- 上限为单边 32768、128 图层、像素总量 512 MiB，并限制文件与 base64 输入大小。请求中的保存预设也已计入基线的 1 MiB 大小上限。保存预设另限 1 MiB、128 个选项、单键 256 字符与单值 65536 字符。输出流包装为有上限的流，保存结果为空则失败。
+- 上限为单边 32768、128 图层、像素总量 512 MiB，并限制文件与 base64 输入大小。保存预设另限 1 MiB、128 个选项、单键 256 字符、单值 65536 字符与 UTF-8 总量 512 KiB。输出流包装为有上限的流，保存结果为空则失败。
 - CI 的 `PaintZ.FileTypeSample` 实现单图层 `.pzsample`（官方 “mine” 结构：magic、宽、高、像素格式 GUID、BGRA 行），保存后独立断言文件字节，再加载并断言像素。非法头、截断、超限尺寸、非法 base64、未知 FileType、错误图层长度、不透明度、混合模式和多图层保存均须非零退出且无部分输出。
 
 ## Alternatives considered

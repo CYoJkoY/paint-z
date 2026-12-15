@@ -362,8 +362,14 @@ fn parseFileTypePreset(allocator: Allocator, json: []const u8, factory: []const 
 
 pub fn fileTypeSaveOptions(allocator: Allocator, io: Io, options: Options, name: []const u8) ![]u8 {
     if (!validFileTypeId(options.type_name) or !validFileTypeId(name)) return error.InvalidTypeName;
-    const request = try std.fmt.allocPrint(allocator, "{{\"protocolVersion\":3,\"action\":\"filetype-options\",\"typeName\":{f},\"fileTypeName\":{f}}}", .{ std.json.fmt(options.type_name, .{}), std.json.fmt(name, .{}) });
-    defer allocator.free(request);
+    const preset = if (options.filetype_save_preset) |json| try parseFileTypePreset(allocator, json, options.type_name, name) else null;
+    defer if (preset) |parsed| parsed.deinit();
+    var buffer: Io.Writer.Allocating = .init(allocator);
+    defer buffer.deinit();
+    try buffer.writer.print("{{\"protocolVersion\":3,\"action\":\"filetype-options\",\"typeName\":{f},\"fileTypeName\":{f}", .{ std.json.fmt(options.type_name, .{}), std.json.fmt(name, .{}) });
+    if (preset) |parsed| try buffer.writer.print(",\"saveOptions\":{f}", .{std.json.fmt(parsed.value, .{})});
+    try buffer.writer.writeAll("}");
+    const request = buffer.written();
     const response = try runHost(allocator, io, options, request, maximum_save_preset_bytes);
     errdefer allocator.free(response);
     const parsed = try parseFileTypePreset(allocator, response, options.type_name, name);

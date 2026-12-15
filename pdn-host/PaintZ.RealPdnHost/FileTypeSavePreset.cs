@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Serialization;
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 sealed record FileTypeSavePreset(int ProtocolVersion, string TypeName, string FileTypeName, string PluginSha256,
     [property: JsonPropertyName("options")] Dictionary<string, string> Options)
 {
@@ -12,7 +13,7 @@ sealed record FileTypeSavePreset(int ProtocolVersion, string TypeName, string Fi
     {
         if (ProtocolVersion != 1 || TypeName != typeName || FileTypeName != fileTypeName ||
             PluginSha256 is not { Length: 64 } || !PluginSha256.All(char.IsAsciiHexDigit) ||
-            Options.Count > 128)
+            Options is null || Options.Count > 128)
             throw new InvalidDataException("Invalid FileType save preset identity or version.");
         ValidateBag(Options);
     }
@@ -39,16 +40,16 @@ sealed record FileTypeSavePreset(int ProtocolVersion, string TypeName, string Fi
 
     public void CheckPlugin(string pluginPath)
     {
-        if (!string.Equals(PluginSha256, HashPlugin(pluginPath), StringComparison.Ordinal))
+        if (!string.Equals(PluginSha256, HashPlugin(pluginPath), StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("FileType save preset belongs to a different plugin build. Export a new preset.");
     }
 
     public static Dictionary<string, string> Serialize(IFileTypeDocumentFactory factory, IFileTypeSaveOptions options)
     {
-        using var bag = factory.CreatePropertyBag().CreateRef<IFileTypePropertyBag>();
-        options.SerializeTo(bag.Value);
-        ValidateBag(bag.Value);
-        return bag.Value.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        var bag = factory.CreatePropertyBag();
+        options.SerializeTo(bag);
+        ValidateBag(bag);
+        return bag.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
     }
 
     public static IFileTypeSaveOptions CreateOptions(IFileTypeSaver saver, IFileTypeDocumentFactory factory, FileTypeSavePreset? preset)
@@ -59,10 +60,10 @@ sealed record FileTypeSavePreset(int ProtocolVersion, string TypeName, string Fi
         var defaults = Serialize(factory, options);
         if (preset.Options.Keys.Any(name => !defaults.ContainsKey(name)))
             throw new InvalidDataException("Unknown FileType save option.");
-        using var bag = factory.CreatePropertyBag().CreateRef<IFileTypePropertyBag>();
-        foreach (var (name, value) in defaults) bag.Value[name] = value;
-        foreach (var (name, value) in preset.Options) bag.Value[name] = value;
-        options.DeserializeFrom(bag.Value);
+        var bag = factory.CreatePropertyBag();
+        foreach (var (name, value) in defaults) bag[name] = value;
+        foreach (var (name, value) in preset.Options) bag[name] = value;
+        options.DeserializeFrom(bag);
         var normalized = Serialize(factory, options);
         var expected = new Dictionary<string, string>(defaults, StringComparer.Ordinal);
         foreach (var (name, value) in preset.Options) expected[name] = value;
