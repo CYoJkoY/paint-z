@@ -1,6 +1,6 @@
 # paint-z 与成熟绘图编辑器的能力对比
 
-分析日期为 2026-12-15，目标版本为 `0.7.24`。已核对三个上游仓库的 HEAD，均与下列提交一致。Paint.NET v5 API 另引用官方 SDK 示例。
+分析日期为 2026-12-15，目标版本为 `0.7.25`。已核对三个上游仓库的 HEAD，均与下列提交一致。Paint.NET v5 API 另引用官方 SDK 示例。
 
 ## 结论
 
@@ -34,11 +34,13 @@ FileType 或硬隔离。剩余缺口包括完整 Paint.NET API/FileType/GPU
 0.7.20 增加多色渐变停靠点（有序、首尾必须位于 0 与 1、仍为预乘插值）与可选 8×8 有序抖动，用于减少低色深下的色带。核心新增 `gradientMaskedStops`，原来的双颜色入口保持兼容；CLI 的 `gradient` 支持 `dither` 与 `stops:<position>:<color>,...` 参数，浏览器渐变工具的「色标」与「抖动」控件随偏好保存，并新增核心、前端、Wasm 与 Playwright 断言。
 0.7.21 把曲线效果从分段线性改为单调三次 Hermite 插值（Fritsch–Carlson 切线限制）：控制点之间平滑过渡，局部极值处切线水平，因此不会在相邻控制点间过冲。控制点格式、2 至 32 个点与首尾 0/255 的校验不变，仅两个控制点时仍等价线性；新增单调段、极值段与端点映射的核心测试，浏览器曲线对话框文案同步更新。
 
-0.7.22 参照 [Paint.NET 渐变工具](https://www.getpaint.net/doc/latest/GradientTool.html) 增加菱形、顺逆时针螺旋，以及循环与镜像重复。修正 CLI 把终点纵坐标当成类型、忽略图层偏移及浏览器双色渐变忽略抖动的问题。角度和螺旋本身按周期计算，普通与循环模式相同。尚缺仅透明度模式、放开鼠标后的端点调整和与 Paint.NET 的逐像素比对。
+0.7.22 参照 [Paint.NET 渐变工具](https://www.getpaint.net/doc/latest/GradientTool.html) 增加菱形、顺逆时针螺旋，以及循环与镜像重复。修正 CLI 把终点纵坐标当成类型、忽略图层偏移及浏览器双色渐变忽略抖动的问题。角度和螺旋本身按周期计算，普通与循环模式相同。尚缺放开鼠标后的端点调整和与 Paint.NET 的逐像素比对。
 
 0.7.23 新增 [DoubleVectorProperty](https://paintdotnet.github.io/apidocs/api/PaintDotNet.PropertySystem.DoubleVectorProperty.html) 的发现和赋值。经典示例 `VectorOffset` 使用两个轴的不同范围，CI 检查水平与垂直位移的实际像素、非法输入拒绝与输出文件保留。只覆盖这个具体复合类型。`BitmapEffect` 的虚拟化位图和 `GpuEffect` 的 Direct2D 设备仍需独立适配。
 
 0.7.24 修正 PSD 和 PZDOC 追加图层时丢失裁剪标志的问题。导入后可关闭裁剪，重新显示基层范围之外的原始像素。该能力与导入后烘焙进 alpha 的 PSD 用户蒙版不同。
+
+0.7.25 增加渐变的仅透明度模式：只渐隐活动图层的 alpha，RGB 不变，起点取主色 alpha、终点取次色 alpha 的反值，`reverse` 对应 Paint.NET 的右键反向拖动；多色标时取首尾 alpha，选区羽化作为权重。CLI 接受 `transparency` 与 `reverse` 修饰词，浏览器增加「仅透明度」勾选框。
 
 ## 依据与边界
 

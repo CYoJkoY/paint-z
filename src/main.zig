@@ -132,6 +132,12 @@ fn applyGradient(document: *paintz.Document, arguments: []const []const u8) !voi
         if (std.mem.eql(u8, token, "dither")) {
             if (options.dither) return error.InvalidGradientOption;
             options.dither = true;
+        } else if (std.mem.eql(u8, token, "transparency")) {
+            if (options.transparency) return error.InvalidGradientOption;
+            options.transparency = true;
+        } else if (std.mem.eql(u8, token, "reverse")) {
+            if (options.reverse) return error.InvalidGradientOption;
+            options.reverse = true;
         } else if (std.mem.startsWith(u8, token, "stops:")) {
             if (has_stops) return error.InvalidGradientOption;
             stops = try parseGradientStops(token["stops:".len..]);
@@ -815,7 +821,25 @@ test "CLI gradient coordinates precede optional kind and modifiers" {
     try std.testing.expectError(error.InvalidGradientOption, applyGradient(&document, &(axis ++ [_][]const u8{"repeat:invalid"})));
     try std.testing.expectError(error.InvalidGradientOption, applyGradient(&document, &(axis ++ [_][]const u8{ "repeat:wrap", "repeat:none" })));
     try std.testing.expectError(error.InvalidGradientOption, applyGradient(&document, &(axis ++ [_][]const u8{ "dither", "dither" })));
+    try std.testing.expectError(error.InvalidGradientOption, applyGradient(&document, &(axis ++ [_][]const u8{ "transparency", "transparency" })));
     try std.testing.expectError(error.InvalidGradientStops, applyGradient(&document, &(axis ++ [_][]const u8{"stops:0:#ffffff"})));
+}
+
+test "CLI transparency gradient only fades alpha" {
+    var document = try paintz.Document.init(std.testing.allocator, 16, 2);
+    defer document.deinit();
+    for (0..16) |column| try document.activePixels().set(@intCast(column), 0, Color.rgba(200, 100, 50, 255));
+    const arguments = [_][]const u8{ "#000000ff", "#000000ff", "0", "0.5", "16", "0.5", "transparency" };
+    try applyGradient(&document, &arguments);
+    const left = document.activePixels().get(0, 0);
+    const right = document.activePixels().get(15, 0);
+    try std.testing.expectEqual(@as(u8, 200), left.red);
+    try std.testing.expectEqual(@as(u8, 100), left.green);
+    try std.testing.expectEqual(@as(u8, 50), left.blue);
+    try std.testing.expect(left.alpha >= 240);
+    try std.testing.expectEqual(@as(u8, 200), right.red);
+    try std.testing.expect(right.alpha <= 16);
+    try std.testing.expect(document.activePixels().get(8, 0).alpha < 255 and document.activePixels().get(8, 0).alpha > 0);
 }
 
 test "CLI dodge brightens and burn darkens a painted point" {

@@ -253,6 +253,12 @@ result before committing it.
   in premultiplied space so transparent stops do not bleed dark fringes, and
   applies the selection mask as per-pixel coverage instead of a boolean clip so
   feathered selections stay soft.
+  `diamond` and the two `spiral` kinds, wrap/mirror repetition, ordered
+  dithering and multi-stop ramps share the same `gradientWithOptions` path.
+  Setting `transparency` fades the existing alpha from the primary colour's
+  alpha to the inverse of the secondary colour's alpha (Paint.NET transparency
+  mode) without touching RGB; `reverse` swaps the two ends, mirroring Paint.NET's
+  right-button drag.
 - `cloneStamp` copies from a snapshot of the surface so overlapping source and
   destination regions do not smear.
 - `retouch` implements both the healing brush (`healing = true`, sampling an

@@ -42,6 +42,8 @@
     <label id="gradient-repeat-label" hidden>重复 <select id="gradient-repeat"><option value="none">不重复</option><option value="wrap">循环</option><option value="mirror">镜像</option></select></label>
     <label id="gradient-stops-label" title="按位置递增填写，格式：0:#000000 0.5:#d23e36 1:#ffffff" hidden>色标 <input id="gradient-stops" type="text" placeholder="0:#000000 1:#ffffff" aria-label="渐变色标"></label>
     <label id="gradient-dither-label" title="使用有序抖动减少渐变色带" hidden><input id="gradient-dither" type="checkbox">抖动</label>
+    <label id="gradient-transparency-label" title="仅渐变透明度：保留图层颜色，只改变 Alpha" hidden><input id="gradient-transparency" type="checkbox">仅透明度</label>
+    <label id="gradient-reverse-label" title="反向渐变，等同 Paint.NET 的右键拖动" hidden><input id="gradient-reverse" type="checkbox">反向</label>
     <label>选区 <select id="combine"><option value="replace">替换</option><option value="add">相加</option><option value="subtract">减去</option><option value="intersect">相交</option><option value="xor">异或</option></select></label>
   </section>
   <main>

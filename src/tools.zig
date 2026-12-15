@@ -233,6 +233,8 @@ pub const GradientOptions = struct {
     kind: GradientKind = .linear,
     repeat: GradientRepeat = .none,
     dither: bool = false,
+    transparency: bool = false,
+    reverse: bool = false,
 };
 pub const GradientStop = struct { position: f64, color: Color };
 
@@ -293,6 +295,20 @@ pub fn gradientWithOptions(surface: *Surface, start: Point, end: Point, stops: [
         const right = stops[stop_index];
         const local_fraction = std.math.clamp((fraction - left.position) / (right.position - left.position), 0, 1);
         const alpha = (1 - local_fraction) * @as(f64, @floatFromInt(left.color.alpha)) + local_fraction * @as(f64, @floatFromInt(right.color.alpha));
+        if (options.transparency) {
+            const coverage: u8 = if (mask) |active| active.coverage(@intCast(column), @intCast(row)) else 255;
+            const original = surface.get(@intCast(column), @intCast(row));
+            const start_alpha = @as(f64, @floatFromInt(stops[0].color.alpha));
+            const end_alpha = @as(f64, @floatFromInt(stops[stops.len - 1].color.alpha));
+            const start_fade = if (options.reverse) 255 - start_alpha else start_alpha;
+            const end_fade = if (options.reverse) end_alpha else 255 - end_alpha;
+            const fade = (1 - fraction) * start_fade + fraction * end_fade;
+            const selected: u8 = if (selection) |rect| if (rect.contains(@intCast(column), @intCast(row))) 255 else 0 else 255;
+            const weight = @as(f64, @floatFromInt(scale(coverage, selected))) / 255;
+            const result_alpha: u8 = @intFromFloat(@round(@as(f64, @floatFromInt(original.alpha)) * (1 - weight + weight * fade / 255)));
+            try surface.set(@intCast(column), @intCast(row), .{ .red = original.red, .green = original.green, .blue = original.blue, .alpha = result_alpha });
+            continue;
+        }
         var value: Color = .{ .alpha = @intFromFloat(@round(alpha)) };
         if (alpha > 0) inline for (.{ "red", "green", "blue" }) |field| {
             const channel = ((1 - local_fraction) * @as(f64, @floatFromInt(@as(u32, @field(left.color, field)) * left.color.alpha)) + local_fraction * @as(f64, @floatFromInt(@as(u32, @field(right.color, field)) * right.color.alpha))) / alpha;
@@ -643,6 +659,30 @@ test "gradient colour stops interpolate and ordered dithering changes quantizati
     };
     try std.testing.expect(differs);
     try std.testing.expectError(error.InvalidGradientStops, gradientMaskedStops(&smooth, start, end, stops[0..1], null, null, .linear, false));
+}
+
+test "transparency gradient fades alpha and keeps color" {
+    var surface = try Surface.init(std.testing.allocator, 16, 2);
+    defer surface.deinit();
+    for (0..16) |column| try surface.set(@intCast(column), 0, Color.rgba(120, 60, 30, 255));
+    const stops = [_]GradientStop{ .{ .position = 0, .color = Color.rgba(255, 0, 0, 255) }, .{ .position = 1, .color = Color.rgba(255, 0, 0, 255) } };
+    try gradientWithOptions(&surface, .{ .horizontal = 0, .vertical = 0.5 }, .{ .horizontal = 16, .vertical = 0.5 }, &stops, null, null, .{ .transparency = true });
+    try std.testing.expectEqual(@as(u8, 120), surface.get(0, 0).red);
+    try std.testing.expect(surface.get(0, 0).alpha >= 240);
+    try std.testing.expect(surface.get(15, 0).alpha <= 16);
+    const middle = surface.get(8, 0);
+    try std.testing.expectEqual(120, middle.red);
+    try std.testing.expect(middle.alpha < 255 and middle.alpha > 0);
+    for (0..16) |column| try surface.set(@intCast(column), 0, Color.rgba(120, 60, 30, 255));
+    try gradientWithOptions(&surface, .{ .horizontal = 0, .vertical = 0.5 }, .{ .horizontal = 16, .vertical = 0.5 }, &stops, null, null, .{ .transparency = true, .reverse = true });
+    try std.testing.expect(surface.get(0, 0).alpha <= 16);
+    try std.testing.expect(surface.get(15, 0).alpha >= 239);
+    const partial = [_]GradientStop{ .{ .position = 0, .color = Color.rgba(255, 0, 0, 255) }, .{ .position = 1, .color = Color.rgba(255, 0, 0, 191) } };
+    for (0..16) |column| try surface.set(@intCast(column), 1, Color.rgba(10, 20, 30, 200));
+    try gradientWithOptions(&surface, .{ .horizontal = 0, .vertical = 1.5 }, .{ .horizontal = 16, .vertical = 1.5 }, &partial, null, null, .{ .transparency = true });
+    try std.testing.expect(surface.get(0, 1).alpha >= 190);
+    try std.testing.expect(surface.get(15, 1).alpha <= 55);
+    try std.testing.expectEqual(@as(u8, 10), surface.get(0, 1).red);
 }
 
 test "stroke uses per-sample pressure and retouch tools alter only painted pixels" {
