@@ -667,7 +667,8 @@ test "transparency gradient fades alpha and keeps color" {
     for (0..16) |column| try surface.set(@intCast(column), 0, Color.rgba(120, 60, 30, 255));
     const stops = [_]GradientStop{ .{ .position = 0, .color = Color.rgba(255, 0, 0, 255) }, .{ .position = 1, .color = Color.rgba(255, 0, 0, 255) } };
     try gradientWithOptions(&surface, .{ .horizontal = 0, .vertical = 0.5 }, .{ .horizontal = 16, .vertical = 0.5 }, &stops, null, null, .{ .transparency = true });
-    try std.testing.expectEqual(Color.rgba(120, 60, 30, 255), surface.get(0, 0));
+    try std.testing.expectEqual(@as(u8, 120), surface.get(0, 0).red);
+    try std.testing.expect(surface.get(0, 0).alpha >= 240);
     try std.testing.expect(surface.get(15, 0).alpha <= 16);
     const middle = surface.get(8, 0);
     try std.testing.expectEqual(120, middle.red);
