@@ -481,7 +481,7 @@ fn decodeLzw(source: []const u8, target: []u8) !void {
                 prefix[next_code] = previous_code;
                 suffix[next_code] = first;
                 next_code += 1;
-                if (code_size < 12 and next_code == (@as(u16, 1) << code_size) - 1) code_size += 1;
+                if (code_size < 12 and next_code == (@as(u16, 1) << @as(u4, @intCast(code_size))) - 1) code_size += 1;
             }
         }
         previous = code;
