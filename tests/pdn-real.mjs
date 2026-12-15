@@ -74,7 +74,7 @@ function checkCatalog(run) {
   const folder = `${output}/bin/PaintZ.ClassicSample/debug`;
   const sample = `${folder}/PaintZ.ClassicSample.dll`;
   const names = list(sample);
-  assert.deepEqual(names, ['PaintZ.ClassicSample.ConstructorProbe', 'PaintZ.ClassicSample.InvertRed', 'PaintZ.ClassicSample.SwapRedBlue', 'PaintZ.ClassicSample.TypedPropertyProbe']);
+  assert.deepEqual(names, ['PaintZ.ClassicSample.ConstructorProbe', 'PaintZ.ClassicSample.InvertRed', 'PaintZ.ClassicSample.SwapRedBlue', 'PaintZ.ClassicSample.TypedPropertyProbe', 'PaintZ.ClassicSample.VectorOffset']);
   assert.deepEqual(list(`${folder}/PaintZ.SampleChannels.dll`), []);
   const rejected = describe('PaintZ.ClassicSample.Unrelated', sample);
   assert.notEqual(rejected.status, 0);
@@ -184,6 +184,29 @@ function checkSamplePixels(run, sample, names) {
   });
   assert.notEqual(invalidBoolean.status, 0, 'boolean properties must not accept arbitrary non-zero values');
   assert.equal(invalidBoolean.stdout, '', 'invalid boolean properties must not return partial output');
+  const vector = 'PaintZ.ClassicSample.VectorOffset';
+  const description = run('pdn-describe', dotnet, host, paintNetDirectory, sample, vector);
+  assert.equal(description.status, 0, description.stderr);
+  const [offset] = JSON.parse(description.stdout).properties;
+  assert.equal(offset.kind, 'vector2');
+  assert.deepEqual(offset.vectorDefault, [0, 0]);
+  assert.deepEqual(offset.vectorMinimum, [-1, -2]);
+  assert.deepEqual(offset.vectorMaximum, [1, 2]);
+  const shifted = apply(sample, vector, 'Offset:=[-0.5,0]');
+  assert.equal(shifted.status, 0, shifted.stderr);
+  const shiftedPixels = ppm([120, 140, 160, 120, 140, 160]);
+  assert.deepEqual(readFileSync(image), shiftedPixels);
+  for (const value of ['[1.5,0]', '[0,-3]', '[0]', '[true,0]', '[[0],1]', '[1,2,3]', 'false']) {
+    assert.notEqual(apply(sample, vector, `Offset:=${value}`).status, 0, `invalid offset ${value}`);
+    assert.deepEqual(readFileSync(image), shiftedPixels);
+  }
+  const vertical = spawnSync(dotnet, [host, paintNetDirectory, sample], {
+    input: JSON.stringify({ ...typedRequest, typeName: vector, height: 2, roi: { x: 0, y: 0, width: 1, height: 2 },
+      properties: { Offset: [0, 2] }, pixels: Buffer.from([1, 2, 3, 255, 4, 5, 6, 255]).toString('base64') }),
+    encoding: 'utf8', env: { ...process.env, DOTNET_ReadyToRun: '0' },
+  });
+  assert.equal(vertical.status, 0, vertical.stderr);
+  assert.deepEqual([...Buffer.from(JSON.parse(vertical.stdout).pixels, 'base64')], [1, 2, 3, 255, 1, 2, 3, 255]);
   console.log('PASS: classic effect catalog, independent DLL, pixel output, dependency and constructor failures');
 }
 

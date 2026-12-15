@@ -50,18 +50,25 @@ fn validate(options: Options, surface: Surface) !void {
     if (options.type_name.len == 0 or options.type_name.len > maximum_type_name) return error.InvalidTypeName;
     if (options.dotnet.len == 0 or options.host.len == 0 or options.plugin.len == 0 or options.paint_net_directory.len == 0) return error.InvalidHostPath;
     if (options.properties.len > 128) return error.InvalidProperties;
-    for (options.properties) |property| {
+    for (options.properties, 0..) |property, index| {
         if (property.name.len == 0 or property.name.len > 128 or !validPropertyValue(property.value)) return error.InvalidProperties;
+        for (options.properties[0..index]) |previous| if (std.mem.eql(u8, property.name, previous.name)) return error.InvalidProperties;
     }
+}
+
+fn validPropertyNumber(value: std.json.Value) bool {
+    return switch (value) {
+        .float => |number| std.math.isFinite(number),
+        .integer => true,
+        else => false,
+    };
 }
 
 fn validPropertyValue(value: std.json.Value) bool {
     return switch (value) {
-        .float => |number| std.math.isFinite(number),
-        .integer => true,
-        .string => true,
-        .bool => true,
-        else => false,
+        .string, .bool => true,
+        .array => |pair| pair.items.len == 2 and validPropertyNumber(pair.items[0]) and validPropertyNumber(pair.items[1]),
+        else => validPropertyNumber(value),
     };
 }
 
@@ -76,6 +83,9 @@ const JsonProperty = struct {
     choices: []const []const u8,
     minimumValue: ?f64 = null,
     maximumValue: ?f64 = null,
+    vectorDefault: ?[2]f64 = null,
+    vectorMinimum: ?[2]f64 = null,
+    vectorMaximum: ?[2]f64 = null,
 };
 
 pub fn encodeRequest(allocator: Allocator, type_name: []const u8, surface: Surface, rgba: []const u8, roi: Roi, properties: []const PropertyValue) ![]u8 {
@@ -160,6 +170,17 @@ pub fn describe(allocator: Allocator, io: Io, options: Options) ![]u8 {
 }
 
 fn validPropertyBounds(property: JsonProperty) bool {
+    if (std.mem.eql(u8, property.kind, "vector2")) {
+        if (property.minimumValue != null or property.maximumValue != null) return false;
+        const defaults = property.vectorDefault orelse return false;
+        const minima = property.vectorMinimum orelse return false;
+        const maxima = property.vectorMaximum orelse return false;
+        for (defaults, minima, maxima) |value, minimum, maximum| {
+            if (!std.math.isFinite(value) or !std.math.isFinite(minimum) or !std.math.isFinite(maximum) or value < minimum or value > maximum) return false;
+        }
+        return true;
+    }
+    if (property.vectorDefault != null or property.vectorMinimum != null or property.vectorMaximum != null) return false;
     if (property.minimumValue == null and property.maximumValue == null) return true;
     if (!std.mem.eql(u8, property.kind, "number")) return false;
     if (property.minimumValue) |minimum| if (!std.math.isFinite(minimum)) return false;
@@ -168,6 +189,20 @@ fn validPropertyBounds(property: JsonProperty) bool {
         if (property.maximumValue) |maximum| if (minimum > maximum) return false;
     }
     return true;
+}
+
+test "vector properties require two numeric axes with independent bounds" {
+    var vector = JsonProperty{ .name = "Offset", .kind = "vector2", .defaultValue = "[0,0]", .choices = &.{}, .vectorDefault = .{ 0, 0 }, .vectorMinimum = .{ -1, -2 }, .vectorMaximum = .{ 1, 2 } };
+    try std.testing.expect(validPropertyBounds(vector));
+    vector.vectorDefault = .{ 0, 3 };
+    try std.testing.expect(!validPropertyBounds(vector));
+    vector.vectorMaximum = null;
+    try std.testing.expect(!validPropertyBounds(vector));
+    for ([_][]const u8{ "[0.5,-2]", "[1]", "[1,true]", "[0,1,2]" }, 0..) |text, index| {
+        const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, text, .{});
+        defer parsed.deinit();
+        try std.testing.expectEqual(index == 0, validPropertyValue(parsed.value));
+    }
 }
 
 test "classic effect property bounds must be finite ordered number metadata" {
@@ -211,7 +246,7 @@ test "classic effect catalog requires unique CLI-compatible names and a known pr
 }
 
 fn validPropertyKind(kind: []const u8) bool {
-    inline for (.{ "number", "boolean", "enum", "string", "unsupported" }) |candidate| {
+    inline for (.{ "number", "boolean", "enum", "string", "vector2", "unsupported" }) |candidate| {
         if (std.mem.eql(u8, kind, candidate)) return true;
     }
     return false;
