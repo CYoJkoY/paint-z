@@ -1,5 +1,7 @@
 const std = @import("std");
 const Surface = @import("surface.zig").Surface;
+const Document = @import("document.zig").Document;
+const Mode = @import("blend.zig").Mode;
 const Selection = @import("selection.zig").Selection;
 const effects = @import("effects.zig");
 const Allocator = std.mem.Allocator;
@@ -116,20 +118,25 @@ pub fn decodeResponse(allocator: Allocator, width: u32, height: u32, json: []con
     defer parsed.deinit();
     const response = parsed.value;
     if (response.protocolVersion != 1 or response.width != width or response.height != height) return error.InvalidHostResponse;
-    const expected = std.math.mul(usize, @as(usize, width), height) catch return error.InvalidHostResponse;
-    const expected_bytes = std.math.mul(usize, expected, 4) catch return error.InvalidHostResponse;
-    const decoded_length = std.base64.standard.Decoder.calcSizeForSlice(response.pixels) catch return error.InvalidHostResponse;
-    if (decoded_length != expected_bytes) return error.InvalidHostResponse;
     var surface = try Surface.init(allocator, width, height);
     errdefer surface.deinit();
+    try decodePixels(allocator, &surface, response.pixels);
+    return surface;
+}
+
+fn decodePixels(allocator: Allocator, surface: *Surface, pixels: []const u8) !void {
+    const width = surface.width;
+    const height = surface.height;
+    const expected_bytes = @as(usize, width) * height * 4;
+    const decoded_length = std.base64.standard.Decoder.calcSizeForSlice(pixels) catch return error.InvalidHostResponse;
+    if (decoded_length != expected_bytes) return error.InvalidHostResponse;
     const rgba = try allocator.alloc(u8, expected_bytes);
     defer allocator.free(rgba);
-    std.base64.standard.Decoder.decode(rgba, response.pixels) catch return error.InvalidHostResponse;
+    std.base64.standard.Decoder.decode(rgba, pixels) catch return error.InvalidHostResponse;
     for (0..height) |row| for (0..width) |column| {
         const offset = (row * width + column) * 4;
         try surface.set(@intCast(column), @intCast(row), .{ .red = rgba[offset], .green = rgba[offset + 1], .blue = rgba[offset + 2], .alpha = rgba[offset + 3] });
     };
-    return surface;
 }
 
 /// Renders `source` through a classic Paint.NET effect in a separate process.
@@ -261,14 +268,7 @@ pub fn render(allocator: Allocator, io: Io, options: Options, source: Surface) !
     const byte_count = std.math.mul(usize, pixel_count, 4) catch return error.InvalidDimensions;
     const rgba = try allocator.alloc(u8, byte_count);
     defer allocator.free(rgba);
-    for (0..source.height) |row| for (0..source.width) |column| {
-        const color = source.get(@intCast(column), @intCast(row));
-        const offset = (row * source.width + column) * 4;
-        rgba[offset] = color.red;
-        rgba[offset + 1] = color.green;
-        rgba[offset + 2] = color.blue;
-        rgba[offset + 3] = color.alpha;
-    };
+    copyPixels(source, rgba);
     const roi = roiFor(options.selection, source);
     const request_json = try encodeRequest(allocator, options.type_name, source, rgba, roi, options.properties);
     defer allocator.free(request_json);
@@ -290,7 +290,134 @@ pub fn render(allocator: Allocator, io: Io, options: Options, source: Surface) !
     return rendered;
 }
 
+fn copyPixels(source: Surface, rgba: []u8) void {
+    for (0..source.height) |row| for (0..source.width) |column| {
+        const color = source.get(@intCast(column), @intCast(row));
+        const offset = (row * source.width + column) * 4;
+        rgba[offset..][0..4].* = .{ color.red, color.green, color.blue, color.alpha };
+    };
+}
+
+pub const max_filetype_bytes = 512 * 1024 * 1024;
+const FileTypeLayer = struct { name: []const u8, visible: bool, opacity: f64, blendMode: []const u8, pixels: []const u8 };
+const FileTypeDocument = struct { protocolVersion: u32, width: u32, height: u32, layers: []const FileTypeLayer };
+const FileTypeInfo = struct { factoryTypeName: []const u8, name: []const u8, loadExtensions: []const []const u8, saveExtensions: []const []const u8 };
+const filetype_modes = [_]struct { Mode, []const u8 }{
+    .{ .normal, "Normal" },        .{ .multiply, "Multiply" },      .{ .additive, "Additive" },
+    .{ .color_burn, "ColorBurn" }, .{ .color_dodge, "ColorDodge" }, .{ .reflect, "Reflect" },
+    .{ .glow, "Glow" },            .{ .overlay, "Overlay" },        .{ .difference, "Difference" },
+    .{ .negation, "Negation" },    .{ .lighten, "Lighten" },        .{ .darken, "Darken" },
+    .{ .screen, "Screen" },        .{ .xor, "Xor" },
+};
+
+fn fileTypeMode(name: []const u8) !Mode {
+    for (filetype_modes) |pair| if (std.mem.eql(u8, pair[1], name)) return pair[0];
+    return error.UnsupportedPdnBlendMode;
+}
+
+fn fileTypeName(mode: Mode) ![]const u8 {
+    for (filetype_modes) |pair| if (pair[0] == mode) return pair[1];
+    return error.UnsupportedPdnBlendMode;
+}
+
+fn fileTypeLayerSize(width: u32, height: u32, count: usize) !usize {
+    try @import("surface.zig").validateDimensions(width, height);
+    const size = @as(usize, width) * height * 4;
+    if (count == 0 or count > 128 or count > max_filetype_bytes / size) return error.InvalidFileTypeLayers;
+    return size;
+}
+
+fn validFileTypeId(name: []const u8) bool {
+    return name.len > 0 and name.len <= 1024 and std.mem.indexOfScalar(u8, name, 0) == null and std.unicode.utf8ValidateSlice(name);
+}
+
+pub fn listFileTypes(allocator: Allocator, io: Io, options: Options) ![]u8 {
+    const response = try runHost(allocator, io, options, "{\"protocolVersion\":3,\"action\":\"filetype-list\"}", 1024 * 1024);
+    errdefer allocator.free(response);
+    const Catalog = struct { protocolVersion: u32, fileTypes: []const FileTypeInfo };
+    const parsed = std.json.parseFromSlice(Catalog, allocator, response, .{}) catch return error.InvalidHostResponse;
+    defer parsed.deinit();
+    if (parsed.value.protocolVersion != 1) return error.InvalidHostResponse;
+    for (parsed.value.fileTypes) |info| {
+        if (!validFileTypeId(info.factoryTypeName) or !validFileTypeId(info.name)) return error.InvalidHostResponse;
+    }
+    return response;
+}
+
+fn decodeFileTypeDocument(allocator: Allocator, response: []const u8) !Document {
+    const parsed = std.json.parseFromSlice(FileTypeDocument, allocator, response, .{}) catch return error.InvalidHostResponse;
+    defer parsed.deinit();
+    const source = parsed.value;
+    if (source.protocolVersion != 1) return error.InvalidHostResponse;
+    _ = try fileTypeLayerSize(source.width, source.height, source.layers.len);
+    var document: Document = .{ .allocator = allocator, .width = source.width, .height = source.height };
+    errdefer document.deinit();
+    for (source.layers) |data| {
+        if (!std.math.isFinite(data.opacity) or data.opacity < 0 or data.opacity > 1) return error.InvalidHostResponse;
+        try document.addLayer(if (data.name.len == 0) "Layer" else data.name);
+        const layer = &document.layers.items[document.active];
+        layer.mode = try fileTypeMode(data.blendMode);
+        layer.visible = data.visible;
+        layer.opacity = @intFromFloat(@round(data.opacity * 255));
+        try decodePixels(allocator, &layer.pixels, data.pixels);
+    }
+    return document;
+}
+
+pub fn loadFileType(allocator: Allocator, io: Io, options: Options, name: []const u8, bytes: []const u8) !Document {
+    if (!validFileTypeId(options.type_name) or !validFileTypeId(name)) return error.InvalidTypeName;
+    if (bytes.len == 0 or bytes.len > max_filetype_bytes) return error.InvalidFileTypeSize;
+    var request: Io.Writer.Allocating = .init(allocator);
+    defer request.deinit();
+    try request.writer.print("{{\"protocolVersion\":3,\"action\":\"filetype-load\",\"typeName\":{f},\"fileTypeName\":{f},\"data\":\"", .{ std.json.fmt(options.type_name, .{}), std.json.fmt(name, .{}) });
+    try std.base64.standard.Encoder.encodeWriter(&request.writer, bytes);
+    try request.writer.writeAll("\"}");
+    const response = try runHost(allocator, io, options, request.written(), maximum_response_bytes);
+    defer allocator.free(response);
+    return decodeFileTypeDocument(allocator, response);
+}
+
+fn writeFileTypeDocument(allocator: Allocator, writer: *Io.Writer, document: Document, factory: []const u8, name: []const u8) !void {
+    if (!validFileTypeId(factory) or !validFileTypeId(name)) return error.InvalidTypeName;
+    if (document.icc != null or document.profile != .srgb) return error.UnsupportedFileTypeProfile;
+    const size = try fileTypeLayerSize(document.width, document.height, document.layers.items.len);
+    const rgba = try allocator.alloc(u8, size);
+    defer allocator.free(rgba);
+    try writer.print("{{\"protocolVersion\":3,\"action\":\"filetype-save\",\"typeName\":{f},\"fileTypeName\":{f},\"width\":{d},\"height\":{d},\"layers\":[", .{ std.json.fmt(factory, .{}), std.json.fmt(name, .{}), document.width, document.height });
+    for (document.layers.items, 0..) |layer, index| {
+        if (layer.group or layer.parent != null or layer.clipping or layer.text != null or layer.offset_x != 0 or layer.offset_y != 0) return error.UnsupportedFileTypeLayer;
+        if (layer.pixels.width != document.width or layer.pixels.height != document.height) return error.InvalidDimensions;
+        if (index != 0) try writer.writeAll(",");
+        const opacity = @as(f64, @floatFromInt(layer.opacity)) / 255;
+        try writer.print("{{\"name\":{f},\"visible\":{},\"opacity\":{d},\"blendMode\":{f},\"pixels\":\"", .{ std.json.fmt(layer.name, .{}), layer.visible, opacity, std.json.fmt(try fileTypeName(layer.mode), .{}) });
+        copyPixels(layer.pixels, rgba);
+        try std.base64.standard.Encoder.encodeWriter(writer, rgba);
+        try writer.writeAll("\"}");
+    }
+    try writer.writeAll("]}");
+}
+
+pub fn saveFileType(allocator: Allocator, io: Io, options: Options, name: []const u8, document: Document) ![]u8 {
+    var request: Io.Writer.Allocating = .init(allocator);
+    defer request.deinit();
+    try writeFileTypeDocument(allocator, &request.writer, document, options.type_name, name);
+    const response = try runHost(allocator, io, options, request.written(), maximum_response_bytes);
+    defer allocator.free(response);
+    const File = struct { protocolVersion: u32, data: []const u8 };
+    const parsed = std.json.parseFromSlice(File, allocator, response, .{}) catch return error.InvalidHostResponse;
+    defer parsed.deinit();
+    if (parsed.value.protocolVersion != 1) return error.InvalidHostResponse;
+    const data = parsed.value.data;
+    const size = std.base64.standard.Decoder.calcSizeForSlice(data) catch return error.InvalidHostResponse;
+    if (size == 0 or size > max_filetype_bytes) return error.InvalidHostResponse;
+    const bytes = try allocator.alloc(u8, size);
+    errdefer allocator.free(bytes);
+    std.base64.standard.Decoder.decode(bytes, data) catch return error.InvalidHostResponse;
+    return bytes;
+}
+
 fn runHost(allocator: Allocator, io: Io, options: Options, request: []const u8, response_limit: usize) ![]u8 {
+    if (options.dotnet.len == 0 or options.host.len == 0 or options.plugin.len == 0 or options.paint_net_directory.len == 0) return error.InvalidHostPath;
     const argv = [_][]const u8{ options.dotnet, options.host, options.paint_net_directory, options.plugin };
     var child = try std.process.spawn(io, .{
         .argv = &argv,

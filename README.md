@@ -69,8 +69,14 @@ snapshots restore open documents on reload, without history or clipboard.
   CI requires both in `PAINTNET_DIR/Effects` and never launches the installer.
   The same isolated host can enumerate Paint.NET FileType factories and their
   names and extensions with `action: "filetype-list"`. A CI sample verifies
-  this metadata path against Paint.NET 5.2.1. It does not yet load or save
-  documents through FileType plugins.
+  this metadata path against Paint.NET 5.2.1. The host protocol also exposes
+  `filetype-load` and `filetype-save`: it transfers BGRA32 documents and layer
+  properties through real Paint.NET FileType loaders and savers. The CI sample
+  plugin exercises a one-layer format round trip. The CLI exposes this bridge
+  through `pdn-filetype-list`, `pdn-filetype-load` and `pdn-filetype-save`, and
+  CI checks that the CLI round trip preserves rendered pixels. This is a usable
+  file conversion path, not full Paint.NET plugin compatibility or a browser
+  file picker.
 
 The Zig CLI can invoke the real classic effect host with `pdn-effect`, passing
 named effect properties as trailing `name=value` arguments. The host also has
@@ -89,9 +95,11 @@ Real discovery is asserted for the sample GaussianBlurPlus plugin in
   the `Paint.NET.Plugin.SDK` `BitmapEffect` (CPU) as the replacement for the
   classic `Effect` base class and adds `GpuEffect` (Direct2D) APIs, none of
   which this host implements; property UI (IndirectUI),
-  `EffectConfigDialog`, FileType document loading/saving and GPU effects,
-per-pixel selection coverage and region-limited rendering, and non-Windows
-platforms remain unsupported. The process
+  `EffectConfigDialog`, per-pixel selection coverage inside the plugin and
+  non-Windows platforms remain unsupported. FileType bridging currently uses Paint.NET 5.2.1
+interfaces, accepts only BGRA32 documents with same-size bitmap layers, and
+does not yet transfer document/layer metadata, color profiles, groups, or save
+options. The process
 boundary manages lifecycle and timeouts but is not a security sandbox. See
 [`docs/decisions/implemented/architecture/2026-12-13-plugin-compatibility-boundary.md`](docs/decisions/implemented/architecture/2026-12-13-plugin-compatibility-boundary.md)
 for the verified scope and remaining compatibility gaps.
@@ -108,6 +116,9 @@ paint-z import-layers <input-project> <layers-file> <output-project>
 paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value ...]
 paint-z pdn-list <dotnet> <host.dll> <paint.net-dir> <plugin.dll>
 paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
+paint-z pdn-filetype-list <dotnet> <host.dll> <paint.net-dir> <plugin.dll>
+paint-z pdn-filetype-load <input> <output.pzdoc> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <factory-type> <filetype-name>
+paint-z pdn-filetype-save <input.pzdoc> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <factory-type> <filetype-name>
 paint-z effects
 ```
 
@@ -156,7 +167,9 @@ out-of-range values before rendering, without returning partial output. The
 paint-z custom `IPaintZEffect` host keeps its numeric property protocol.
 IndirectUI settings dialogs, BitmapEffect
 and GPU plugins are not implemented. FileType plugins can be enumerated
-(`filetype-list`) but their documents are not loaded or saved. Managed plugin dependencies are resolved
+(`pdn-filetype-list`) and loaded/saved through the CLI, within the BGRA32 and
+bitmap-layer limits above. The browser does not yet provide plugin-backed file
+dialogs. Managed plugin dependencies are resolved
 from the plugin directory in a collectible load context. PaintDotNet API assemblies
 stay shared with the default context. Offset layers map the selection into layer coordinates.
 

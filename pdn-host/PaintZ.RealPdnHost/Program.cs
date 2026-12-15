@@ -14,7 +14,6 @@ try
     if (args.Length != 2) throw new InvalidDataException("Usage: PaintZ.RealPdnHost <Paint.NET directory> <plugin DLL>");
     var request = await JsonSerializer.DeserializeAsync<Request>(Console.OpenStandardInput(), jsonOptions)
         ?? throw new InvalidDataException("Missing render request.");
-    Validate(request);
     var paintNetDirectory = Path.GetFullPath(args[0]);
     var pluginPath = Path.GetFullPath(args[1]);
     if (!File.Exists(Path.Combine(paintNetDirectory, "PaintDotNet.Core.dll"))) throw new FileNotFoundException("Paint.NET API assemblies were not found.");
@@ -24,7 +23,12 @@ try
     {
         if (name.Name is null) return null;
         var candidate = Path.Combine(paintNetDirectory, $"{name.Name}.dll");
-        return File.Exists(candidate) ? AssemblyLoadContext.Default.LoadFromAssemblyPath(candidate) : null;
+        if (!File.Exists(candidate)) return null;
+        // Compile-time references load from the Paint.NET directory at runtime, so
+        // return the already loaded instance and keep CLR type identity shared.
+        return AssemblyLoadContext.Default.Assemblies.FirstOrDefault(assembly =>
+            string.Equals(assembly.GetName().Name, name.Name, StringComparison.OrdinalIgnoreCase))
+            ?? AssemblyLoadContext.Default.LoadFromAssemblyPath(candidate);
     };
     var coreAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Core");
     LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Effects");
@@ -32,10 +36,23 @@ try
     var effectsCoreAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Effects.Core");
     var primitiveAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.Primitives");
     var fileTypesAssembly = LoadPdnAssembly(paintNetDirectory, "PaintDotNet.FileTypes");
+    // Validation of FileType requests resolves Paint.NET enums, so it must run
+    // after the API assemblies are loaded into the default context.
+    Validate(request);
     var pluginLoadContext = new PluginLoadContext(pluginPath, paintNetDirectory);
     try
     {
         var pluginAssembly = pluginLoadContext.LoadFromAssemblyPath(pluginPath);
+        if (request.Action is "filetype-load" or "filetype-save")
+        {
+            var documentFactory = FileTypeBridge.GetDocumentFactory(fileTypesAssembly);
+            var servicesContract = fileTypesAssembly.GetType("PaintDotNet.FileTypes.IFileTypeServiceProvider", throwOnError: true)!;
+            var hostContract = fileTypesAssembly.GetType("PaintDotNet.FileTypes.IFileTypeHost", throwOnError: true)!;
+            var host = CreateFileTypeProxy(hostContract, CreateFileTypeProxy(servicesContract, documentFactory));
+            var response = FileTypeBridge.Execute(pluginAssembly, host, documentFactory, request);
+            await JsonSerializer.SerializeAsync(Console.OpenStandardOutput(), response, response.GetType(), jsonOptions);
+            return 0;
+        }
         if (request.Action == "filetype-list")
         {
             var fileTypes = DescribeFileTypes(pluginAssembly, fileTypesAssembly);
@@ -218,6 +235,18 @@ static object CreateFileTypeProxy(Type contract, object? services)
         }
         else if (interfaceMethod.Name == "GetService")
         {
+            if (parameters.Length != 1 || parameters[0].ParameterType != typeof(Type) || interfaceMethod.ReturnType != typeof(object))
+                throw new NotSupportedException($"Unsupported FileType service lookup: {interfaceMethod}.");
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, servicesField);
+            il.Emit(OpCodes.Callvirt, typeof(Type).GetMethod(nameof(Type.IsInstanceOfType), [typeof(object)])!);
+            var missing = il.DefineLabel();
+            il.Emit(OpCodes.Brfalse_S, missing);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, servicesField);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(missing);
             il.Emit(OpCodes.Ldnull);
         }
         else if (interfaceMethod.Name != "InternalImplementationOnly" || interfaceMethod.ReturnType != typeof(void))
@@ -237,6 +266,11 @@ static void Validate(Request request)
 {
     if (request.ProtocolVersion != 3) throw new InvalidDataException("Unsupported protocol version.");
     if (request.Action is "list" or "filetype-list") return;
+    if (request.Action is "filetype-load" or "filetype-save")
+    {
+        FileTypeBridge.Validate(request);
+        return;
+    }
     if (string.IsNullOrWhiteSpace(request.TypeName) || request.TypeName.Length > 256) throw new InvalidDataException("Invalid effect type name.");
     if (request.Action is not ("render" or "describe")) throw new InvalidDataException("Unsupported operation.");
     if (request.Action == "describe") return;
@@ -518,7 +552,8 @@ static void UnpackBgra(uint bgra, byte[] rgba, int offset)
 }
 
 sealed record Roi(int X, int Y, int Width, int Height);
-sealed record Request(int ProtocolVersion, string TypeName, int Width, int Height, Roi Roi, Dictionary<string, JsonElement> Properties, string Pixels, string Action = "render");
+sealed record Request(int ProtocolVersion, string TypeName, int Width, int Height, Roi Roi, Dictionary<string, JsonElement> Properties, string Pixels, string Action = "render",
+    string? FileTypeName = null, string? Data = null, FileTypeLayerData[]? Layers = null);
 sealed record Response(int ProtocolVersion, int Width, int Height, string Pixels);
 sealed record PropertyDescriptor(string Name, string Kind, string DefaultValue, string[] Choices, double? MinimumValue, double? MaximumValue,
     double[]? VectorDefault = null, double[]? VectorMinimum = null, double[]? VectorMaximum = null);
