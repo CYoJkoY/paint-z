@@ -1,6 +1,6 @@
 # paint-z 与成熟绘图编辑器的能力对比
 
-分析日期为 2026-12-15，目标版本为 `0.7.14`。上游对照固定到下列提交，Paint.NET v5 API 另引用官方 SDK 示例。
+分析日期为 2026-12-15，目标版本为 `0.7.15`。上游对照固定到下列提交，Paint.NET v5 API 另引用官方 SDK 示例。
 
 ## 结论
 
@@ -26,6 +26,7 @@ FileType 或硬隔离。剩余缺口包括完整 Paint.NET API/FileType/GPU
 
 0.7.13 增加 DDS 2D 纹理导入：掩码 24/32-bit RGB 与 DXT1/DXT3/DXT5 块压缩；不支持 DX10 扩展、数组、立方体贴图、体纹理及导出。DDS 像素解码和异常头边界纳入核心单元测试，实际通过状态以本版本 GitHub Actions 为准。
 0.7.14 让 PDN 导出可显式合并顶层图层组：`encodeRasterizedGroups` 只写顶层图层，并把每个组的可见子层按组自身偏移合成为一个位图层；默认导出仍以 `UnsupportedPdnGroups` 拒绝组。CLI 的 `convert --rasterize-groups`、浏览器导出对话框（PDN/PSD 选项与组合并确认）以及 `save` 的 `.pdn`/`.psd` 输出共享同一实现。合并后的组不透明度与混合模式保留在合并层上，子层在 Paint.NET 中不再单独可编辑。
+0.7.15 增加基线 TIFF 导入：单 IFD 的 strip 数据，支持无压缩、LZW 与 PackBits、水平预测器 2、1/2/4-bit 灰度或调色板、8/16-bit 灰度/RGB/RGBA/调色板以及 orientation 1-8；tile、planar、多页、浮点样本与 TIFF 导出仍不支持。LZW 复用 GIF 解码器，CLI、Wasm 与浏览器共用同一入口。
 
 ## 依据与边界
 
@@ -70,7 +71,7 @@ Paint.NET 的当前原生能力与其历史 MIT 开源版本必须区分；不�
 | 绘制 | 软笔刷/铅笔/橡皮/形状/渐变/桶/图章/修复/涂抹；左栏单一「明暗」工具（O 或 U，仿 PixiEditor Brightness）：左键变亮、右键变暗；默认作用于全部色调，可调强度或限定阴影/中间调/高光；逐采样笔压；图章统一来源选择：当前图层、合成图像或任意指定栅格图层（隐藏层也可），并可切换对齐/非对齐采样；大小/硬度/不透明度可存为命名笔刷预设 | 已有跨层采样、明暗涂绘与笔刷预设；按 HSL 明度重算色度，跨明度中点仍保持色相/饱和度，纯红等饱和色与黑色也能画出高光；范围蒙版使用平滑 HSL 明度分档 | P1 |
 | 色彩/效果 | 19 效果（含色阶、曲线、通道）、选区混合、最多 64 阶段 pipeline、后台可取消 Web Worker 预览、每通道直方图、ICC 校验与 sRGB/Display P3 转换 | 曲线仅有分段线性控制点；paint.rs 在更完整的工具链和整体编辑体验上仍领先 | P1 |
 | 文字 | 浏览器支持可编辑的字体族选择、粗体/斜体、对齐与样式持久化；原文和渲染像素同时保存；CLI 内置 ASCII 位图字体 | 原生渲染仍不支持系统字体及中文，浏览器字体依赖本机安装 | P1 |
-| 文件 | Zig PNG/BMP/TGA/PPM/JPEG/GIF、无损 WebP 导入/导出；DDS 掩码 24/32-bit RGB 与 DXT1/3/5 导入；CRC 工程 PZDOC001–005；OpenRaster `.ora` 图层导入/导出；Paint.NET `.pdn` 图层导入/导出，导出使用 gzip 分块；PSD v1 分层 RGB 8/16-bit 导入与 8-bit 导出，支持嵌套组、raw/PackBits、`luni` 名称、标准 8/16-bit 用户蒙版(alpha 烘焙)、偏移、不透明度和可映射混合模式；PZDOC/PDN/PSD/ORA 可以追加到现有文档 | WebP 已验证 Pillow/libwebp 双向像素互操作和 Chromium 读取，原生有损/动画 WebP、AVIF、TIFF 仍缺；DDS 不支持 DX10、数组、立方体、体纹理或导出；GIF 导出为单帧。PSD 16-bit 导入按比例舍入为 8-bit，导出固定 8-bit；用户蒙版导入后烘焙为 alpha，不能继续编辑或保留导出；扩展蒙版参数、剪切、混合范围、PSB、32-bit/CMYK 和主流 GUI 验证仍缺。JPEG 已支持 8-bit Huffman 基线、渐进扫描、DRI 重启标记、Adobe CMYK 与 YCCK，尚缺 12-bit。PDN 导出覆盖 Paint.NET 4 的 14 种混合模式；默认拒绝图层组，显式合并时每个顶层组写为一个位图层。`.ora` 保留嵌套组、偏移与透明度，文字转为像素。导入裁切到目标画布大小，并对负累计偏移补偿源窗口、本地图层偏移和可编辑文字锚点；更广泛的画布外图层像素模型仍未实现 | P1 |
+| 文件 | Zig PNG/BMP/TGA/PPM/JPEG/GIF、无损 WebP 导入/导出；DDS 掩码 24/32-bit RGB 与 DXT1/3/5 导入；基线 TIFF 导入（无压缩/LZW/PackBits、预测器 2、1–16-bit 灰度/RGB/RGBA/调色板、orientation 1–8）；CRC 工程 PZDOC001–005；OpenRaster `.ora` 图层导入/导出；Paint.NET `.pdn` 图层导入/导出，导出使用 gzip 分块；PSD v1 分层 RGB 8/16-bit 导入与 8-bit 导出，支持嵌套组、raw/PackBits、`luni` 名称、标准 8/16-bit 用户蒙版(alpha 烘焙)、偏移、不透明度和可映射混合模式；PZDOC/PDN/PSD/ORA 可以追加到现有文档 | WebP 已验证 Pillow/libwebp 双向像素互操作和 Chromium 读取，原生有损/动画 WebP、AVIF 仍缺；TIFF 仅导入，不支持 tile、planar、多页、浮点样本或导出；DDS 不支持 DX10、数组、立方体、体纹理或导出；GIF 导出为单帧。PSD 16-bit 导入按比例舍入为 8-bit，导出固定 8-bit；用户蒙版导入后烘焙为 alpha，不能继续编辑或保留导出；扩展蒙版参数、剪切、混合范围、PSB、32-bit/CMYK 和主流 GUI 验证仍缺。JPEG 已支持 8-bit Huffman 基线、渐进扫描、DRI 重启标记、Adobe CMYK 与 YCCK，尚缺 12-bit。PDN 导出覆盖 Paint.NET 4 的 14 种混合模式；默认拒绝图层组，显式合并时每个顶层组写为一个位图层。`.ora` 保留嵌套组、偏移与透明度，文字转为像素。导入裁切到目标画布大小，并对负累计偏移补偿源窗口、本地图层偏移和可编辑文字锚点；更广泛的画布外图层像素模型仍未实现 | P1 |
 | 性能 | 稀疏存储及 COW 快照；composite 仅处理分配 tile 中的非透明像素；后台可取消预览；`tests/benchmark.mjs` 在 CI 记录 512x512 composite（中位 4.1ms）、工程编码（3.0ms）、四层 2048x2048 稀疏渲染（10.2ms，0.7.1 为 139ms）、8px 笔划+撤销（1.4ms）与 1000 次标签往返（0.04ms），并断言撤销/切标签后整幅合成逐字节不变 | 多数其他算法仍扫描全画布；无局部重绘、GPU；大图基准仅覆盖 Windows runner 的 Wasm 单线程 | P1 |
 | 插件 | .NET 8 自定义 `IPaintZEffect` 宿主及 .NET 11 真实经典 `Effect` 宿主。支持效果枚举、属性发现、命名属性（数值、布尔、字符串、枚举成员名或底层值）、Paint.NET 明示数值范围、局部 ROI、独立依赖与 CLI 回滚。CI 固定 Paint.NET 5.2.1 并验证 `Flip.dll` 与 `GaussianBlurPlus.dll`；样本涵盖四种常见属性类别 | 相比 paint.rs 仍缺 `BitmapEffect`、GPU、IndirectUI/WinForms、FileType 与设置持久化。paint.c 和 paintdotjs 分别使用自身 C/JS API。当前证据仅覆盖经典路径 | P0 |
 | 交互/交付 | 暗色 Web 多文档标签、标尺/网格/缩放、CLI；偏好跨刷新保留；IndexedDB 自动保存全部打开文档的 PZDOC 快照并在启动时恢复活动标签 | 无原生 GUI、安装包、离线运行；浏览器本地存储仍受配额与用户清理影响，撤销历史不进入恢复快照；paintdotjs 是有价值的 Web 工作流参照 | P2 |

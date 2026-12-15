@@ -341,6 +341,10 @@ use the same codecs. The browser delegates lossy and animated WebP to its image
 decoder. See the [WebP codec decision](decisions/implemented/feature/2026-12-14-native-webp.md).
 `src/dds.zig` decodes masked 24/32-bit RGB and DXT1/DXT3/DXT5 2D textures;
 DX10 headers, arrays, cubemaps, volume textures and export are unsupported.
+`src/tiff.zig` decodes baseline single-IFD TIFF strips: uncompressed, LZW and
+PackBits, horizontal predictor 2, 1/2/4-bit grayscale or palette, 8/16-bit
+grayscale/RGB/RGBA/palette samples, and orientations 1-8. It rejects tiled,
+planar, multi-page and non-integer sample data; TIFF is import-only.
 `src/project.zig` defines the native `PZDOC001`-`PZDOC005` formats with
 a CRC32 trailer and length validation on decode; `PZDOC004` adds layer ids,
 group parents, offsets, the colour profile and an optional ICC blob, while

@@ -81,11 +81,11 @@ const Reader = struct {
         return slice;
     }
 
-    fn u16(self: *Reader) !u16 {
+    fn readU16(self: *Reader) !u16 {
         return std.mem.readInt(u16, (try self.take(2))[0..2], if (self.order == .little) .little else .big);
     }
 
-    fn u32(self: *Reader) !u32 {
+    fn readU32(self: *Reader) !u32 {
         return std.mem.readInt(u32, (try self.take(4))[0..4], if (self.order == .little) .little else .big);
     }
 
@@ -109,7 +109,7 @@ const Entry = struct {
         const length = try self.byteLength();
         const start = if (length <= 4) self.value_offset else blk: {
             var pointer = try base.at(self.value_offset);
-            break :blk try pointer.u32();
+            break :blk try pointer.readU32();
         };
         var reader = try base.at(start);
         return reader.take(length);
@@ -123,15 +123,15 @@ const Entry = struct {
 
     fn integersInto(self: Entry, base: Reader, output: []u32) ![]u32 {
         if (!self.kind.integer() or self.count == 0 or self.count > output.len) return error.InvalidTiff;
-        const data = try self.data(base);
-        var reader = Reader{ .bytes = data, .order = base.order };
+        const raw = try self.data(base);
+        var reader = Reader{ .bytes = raw, .order = base.order };
         for (output[0..self.count]) |*value| value.* = switch (self.kind) {
             .byte => (try reader.take(1))[0],
-            .short => try reader.u16(),
-            .long => try reader.u32(),
+            .short => try reader.readU16(),
+            .long => try reader.readU32(),
             .sbyte => @as(u8, @bitCast(@as(i8, @bitCast((try reader.take(1))[0])))),
-            .sshort => @as(u16, @bitCast(@as(i16, @bitCast(try reader.u16())))),
-            .slong => @bitCast(try reader.u32()),
+            .sshort => @as(u16, @bitCast(@as(i16, @bitCast(try reader.readU16())))),
+            .slong => @bitCast(try reader.readU32()),
             else => unreachable,
         };
         return output[0..self.count];
@@ -157,17 +157,17 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
     if (!isTiff(bytes)) return error.InvalidTiffHeader;
     const order: ByteOrder = if (bytes[0] == 'I') .little else .big;
     var base = Reader{ .bytes = bytes, .order = order, .offset = 4 };
-    const ifd_offset = try base.u32();
+    const ifd_offset = try base.readU32();
     var ifd = try base.at(ifd_offset);
-    const entry_count = try ifd.u16();
+    const entry_count = try ifd.readU16();
     if (entry_count == 0 or entry_count > max_ifd_entries) return error.InvalidTiff;
     var entries: std.ArrayList(Entry) = .empty;
     defer entries.deinit(allocator);
     for (0..entry_count) |_| {
-        const tag = try ifd.u16();
-        const kind_number = try ifd.u16();
+        const tag = try ifd.readU16();
+        const kind_number = try ifd.readU16();
         const kind = std.meta.intToEnum(Type, kind_number) catch return error.InvalidTiff;
-        const count = try ifd.u32();
+        const count = try ifd.readU32();
         const value_offset = ifd.offset;
         _ = try ifd.take(4);
         try entries.append(allocator, .{ .tag = tag, .kind = kind, .count = count, .value_offset = value_offset });
@@ -241,7 +241,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
     if (photometric == .palette and palette.len == 0) return error.InvalidTiff;
     if (rows_per_strip == 0 or rows_per_strip > height) rows_per_strip = height;
 
-    var bits_per_sample: u32 = bits[0];
+    const bits_per_sample: u32 = bits[0];
     for (bits[0..@min(bits_count, samples)]) |value| {
         if (value != bits_per_sample) return error.UnsupportedTiff;
     }
@@ -414,13 +414,13 @@ const TestWriter = struct {
     bytes: std.ArrayList(u8) = .empty,
     big_endian: bool = false,
 
-    fn u16(self: *TestWriter, allocator: Allocator, value: u16) !void {
+    fn writeU16(self: *TestWriter, allocator: Allocator, value: u16) !void {
         var buffer: [2]u8 = undefined;
         std.mem.writeInt(u16, &buffer, value, if (self.big_endian) .big else .little);
         try self.bytes.appendSlice(allocator, &buffer);
     }
 
-    fn u32(self: *TestWriter, allocator: Allocator, value: u32) !void {
+    fn writeU32(self: *TestWriter, allocator: Allocator, value: u32) !void {
         var buffer: [4]u8 = undefined;
         std.mem.writeInt(u32, &buffer, value, if (self.big_endian) .big else .little);
         try self.bytes.appendSlice(allocator, &buffer);
@@ -434,16 +434,16 @@ fn buildTiff(allocator: Allocator, width: u32, height: u32, entries: []const Tes
     var writer = TestWriter{};
     defer writer.bytes.deinit(allocator);
     try writer.bytes.appendSlice(allocator, if (writer.big_endian) "MM" else "II");
-    try writer.u16(allocator, 42);
-    try writer.u32(allocator, 8);
-    try writer.u16(allocator, @intCast(entries.len));
+    try writer.writeU16(allocator, 42);
+    try writer.writeU32(allocator, 8);
+    try writer.writeU16(allocator, @intCast(entries.len));
     const ifd_end = 8 + 2 + entries.len * 12 + 4;
     const pixel_offset: u32 = @intCast(ifd_end);
     for (entries) |entry| {
-        try writer.u16(allocator, entry.tag);
-        try writer.u16(allocator, entry.kind);
-        try writer.u32(allocator, entry.count);
-        const value = switch (entry.tag) {
+        try writer.writeU16(allocator, entry.tag);
+        try writer.writeU16(allocator, entry.kind);
+        try writer.writeU32(allocator, entry.count);
+        const value: u32 = switch (entry.tag) {
             256 => width,
             257 => height,
             273 => pixel_offset,
@@ -451,13 +451,13 @@ fn buildTiff(allocator: Allocator, width: u32, height: u32, entries: []const Tes
             else => entry.value,
         };
         if (entry.kind == 3 and entry.count == 1) {
-            try writer.u16(allocator, @truncate(value));
-            try writer.u16(allocator, 0);
+            try writer.writeU16(allocator, @truncate(value));
+            try writer.writeU16(allocator, 0);
         } else {
-            try writer.u32(allocator, value);
+            try writer.writeU32(allocator, value);
         }
     }
-    try writer.u32(allocator, 0);
+    try writer.writeU32(allocator, 0);
     try writer.bytes.appendSlice(allocator, pixels);
     return writer.bytes.toOwnedSlice(allocator);
 }

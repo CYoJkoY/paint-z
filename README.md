@@ -375,6 +375,11 @@ python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
   raster-only import-as-layer are supported. Animated WebP opens as a still.
 - DDS import supports masked 24/32-bit RGB and DXT1/DXT3/DXT5 2D textures;
   export, DX10 formats, arrays, cubemaps and volume textures are not supported.
+- TIFF import supports baseline single-IFD strips: uncompressed, LZW and
+  PackBits, horizontal predictor 2, 1/2/4-bit grayscale or palette,
+  8/16-bit grayscale/RGB/RGBA/palette, and orientation 1-8. Tiled, planar,
+  multi-page and floating-point TIFFs are rejected, and TIFF export is not
+  implemented.
 - The Paint.NET effect bridge is available through the Windows CLI.
 
 ## License
