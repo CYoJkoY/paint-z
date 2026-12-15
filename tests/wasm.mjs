@@ -286,6 +286,13 @@ const reflected = render();
 assert.equal(reflected[(8 * 17 + 4) * 4], reflected[(8 * 17 + 11) * 4], 'reflected gradient mirrors around the start point');
 assert.ok(reflected[(8 * 17 + 8) * 4] >= reflected[(8 * 17 + 4) * 4], 'reflected gradient peaks at the start point');
 assert.throws(() => command({ op: 'gradient', horizontal: 0, vertical: 0, right: 16, bottom: 0, gradient_kind: 'spiral' }), /enum|Unknown field|tag/i);
+const diamondRamp = { op: 'gradient', horizontal: 0, vertical: 0, right: 4, bottom: 0, gradient_kind: 'diamond', color: '#000000', secondary: '#ffffff' };
+command({ ...diamondRamp, gradient_repeat: 'wrap' });
+assert.equal(render()[3 * 4], 0, 'diamond wraps at the first boundary');
+command({ ...diamondRamp, gradient_repeat: 'mirror' });
+assert.equal(render()[3 * 4], 255, 'mirrored diamond reaches the last stop at the boundary');
+assert.equal(render()[7 * 4], 0, 'mirrored diamond returns to the first stop');
+assert.throws(() => command({ ...diamondRamp, gradient_repeat: 'unknown' }), /enum|Unknown field|tag/i);
 command({ op: 'new', width: 16, height: 1 });
 command({ op: 'gradient', horizontal: 0, vertical: 0, right: 16, bottom: 0, gradient_stops: [
   { position: 0, color: { red: 0, green: 0, blue: 0, alpha: 255 } },
