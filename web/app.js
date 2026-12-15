@@ -921,7 +921,7 @@ async function openFile(file) {
     if (!file.size) throw new Error(documentMessages.empty);
     if (file.size > 256 * 1024 * 1024) throw new Error('文件超过 256 MB 限制');
     if (target) {
-      if (/\.(pzdoc|pdn|psd|ora|dds|ppm|tga)$/i.test(file.name)) {
+      if (/\.(pzdoc|pdn|psd|ora|dds|tiff|tif|ppm|tga)$/i.test(file.name)) {
         const bytes = new Uint8Array(await file.arrayBuffer());
         if (target !== documents[activeDocument]) throw new Error(documentMessages.changed);
         const previousCount = state.layers.length;
@@ -942,7 +942,7 @@ async function openFile(file) {
 
 async function openImage(file) {
   const name = file.name.replace(/\.[^.]+$/, '');
-  if (/\.(pzdoc|pdn|psd|ora|png|bmp|tga|ppm|jpg|jpeg|gif|webp|dds)$/i.test(file.name)) {
+  if (/\.(pzdoc|pdn|psd|ora|png|bmp|tga|ppm|jpg|jpeg|gif|webp|dds|tiff|tif)$/i.test(file.name)) {
     const bytes = new Uint8Array(await file.arrayBuffer());
     try {
       return addDocument(name, () => withInput(bytes, (pointer, length) => check(wasm.pz_open(pointer, length))));
