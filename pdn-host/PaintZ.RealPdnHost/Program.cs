@@ -197,7 +197,7 @@ static object CreateFileTypeProxy(Type contract, object? services)
     constructorIl.Emit(OpCodes.Ret);
 
     var interfaces = contract.GetInterfaces().Append(contract).Distinct();
-    var methods = interfaces.SelectMany(type => type.GetMethods())
+    var methods = interfaces.SelectMany(type => type.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
         .DistinctBy(method => (method.Module.ModuleVersionId, method.MetadataToken));
     foreach (var interfaceMethod in methods)
     {
