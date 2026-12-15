@@ -1,6 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Surface = @import("surface.zig").Surface;
+const validateDimensions = @import("surface.zig").validateDimensions;
 const Color = @import("color.zig").Color;
 const gif = @import("gif.zig");
 
@@ -65,6 +66,10 @@ const Type = enum(u16) {
 
 const ByteOrder = enum { little, big };
 
+fn endian(order: ByteOrder) std.builtin.Endian {
+    return if (order == .little) .little else .big;
+}
+
 const Reader = struct {
     bytes: []const u8,
     order: ByteOrder,
@@ -82,11 +87,11 @@ const Reader = struct {
     }
 
     fn readU16(self: *Reader) !u16 {
-        return std.mem.readInt(u16, (try self.take(2))[0..2], if (self.order == .little) .little else .big);
+        return std.mem.readInt(u16, (try self.take(2))[0..2], endian(self.order));
     }
 
     fn readU32(self: *Reader) !u32 {
-        return std.mem.readInt(u32, (try self.take(4))[0..4], if (self.order == .little) .little else .big);
+        return std.mem.readInt(u32, (try self.take(4))[0..4], endian(self.order));
     }
 
     fn at(self: Reader, offset: usize) !Reader {
@@ -234,7 +239,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
         }
     }
     if (width == 0 or height == 0) return error.InvalidTiff;
-    try Surface.validateDimensions(width, height);
+    try validateDimensions(width, height);
     if (samples == 0 or samples > 8 or planar != 1) return error.UnsupportedTiff;
     if (tile_offsets.len != 0) return error.UnsupportedTiffTiles;
     if (strip_offsets.len == 0 or strip_offsets.len != strip_counts.len) return error.InvalidTiffStrips;
@@ -260,7 +265,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
     const strip_bytes = std.math.mul(usize, row_bytes_final, rows_per_strip) catch return error.TiffTooLarge;
     if (strip_bytes > max_value_bytes) return error.TiffTooLarge;
 
-    var raw = try allocator.alloc(u8, strip_bytes);
+    const raw = try allocator.alloc(u8, strip_bytes);
     defer allocator.free(raw);
     var result = try Surface.init(allocator, width, height);
     errdefer result.deinit();
@@ -288,9 +293,9 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
             },
             .pack_bits => try unpackBits(source, target),
         }
-        if (predictor == 2) horizontalPredictor(target, bytes_per_sample, channels, base.order);
         for (0..rows_in_strip) |strip_row| {
             const source_row = raw[strip_row * row_bytes_final ..][0..row_bytes_final];
+            if (predictor == 2) horizontalPredictor(@constCast(source_row), bytes_per_sample, channels, base.order);
             for (0..width) |column| {
                 var values: [8]u16 = @splat(0);
                 for (0..channels) |channel| {
@@ -311,7 +316,7 @@ const Point = struct { horizontal: u32, vertical: u32 };
 
 fn sampleAt(row: []const u8, index: usize, bits: u32, order: ByteOrder) u16 {
     return switch (bits) {
-        16 => std.mem.readInt(u16, row[index * 2 ..][0..2], order),
+        16 => std.mem.readInt(u16, row[index * 2 ..][0..2], endian(order)),
         8 => row[index],
         else => blk: {
             const bit = index * bits;
@@ -381,7 +386,7 @@ fn horizontalPredictor(target: []u8, bytes_per_sample: usize, channels: usize, o
             } else {
                 const current = std.mem.readInt(u16, target[index..][0..2], order);
                 const left = std.mem.readInt(u16, target[index - stride ..][0..2], order);
-                std.mem.writeInt(u16, target[index..][0..2], current +% left, order);
+                std.mem.writeInt(u16, target[index..][0..2], current +% left, endian(order));
             }
         }
     }
