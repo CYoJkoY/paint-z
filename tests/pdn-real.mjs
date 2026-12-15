@@ -136,7 +136,8 @@ if (cli) {
   cliRun(['pdn-filetype-save', sourceProject, configuredPluginFile, ...cliArgs, cliPreset]);
   const configuredPluginBytes = readFileSync(configuredPluginFile);
   assert.deepEqual([...configuredPluginBytes.subarray(28)],
-    [50, 40, 55, 255], 'CLI save options must reach the FileType saver');
+    [50, 40, 55, 255, 50, 40, 55, 255, 50, 40, 55, 255, 50, 40, 55, 255],
+    'CLI save options must reach the FileType saver');
   const tamperedPreset = `${cliFixture}/tampered-options.json`;
   writeFileSync(tamperedPreset, JSON.stringify({ ...cliPresetJson, options: { ...cliPresetJson.options, Unknown: '1' } }));
   const tampered = spawnSync(cli, ['pdn-filetype-save', sourceProject, `${cliFixture}/rejected.pzsample`, ...cliArgs, tamperedPreset], { encoding: 'utf8' });
