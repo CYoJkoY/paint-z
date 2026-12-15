@@ -4,6 +4,7 @@ const Color = @import("color.zig").Color;
 const jpeg = @import("jpeg.zig");
 const gif = @import("gif.zig");
 const webp = @import("webp.zig");
+const dds = @import("dds.zig");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const signature = "\x89PNG\r\n\x1a\n";
@@ -434,6 +435,7 @@ pub fn decodeTga(allocator: Allocator, bytes: []const u8) !Surface {
 }
 
 pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
+    if (dds.isDds(bytes)) return dds.decode(allocator, bytes);
     if (webp.isWebp(bytes)) return webp.decode(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, signature)) return decodePng(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, "P6") or std.mem.startsWith(u8, bytes, "P3")) return decodePpm(allocator, bytes);
@@ -555,4 +557,25 @@ test "GIF round trips through the codec" {
     try std.testing.expect(decoded.get(0, 0).eql(image.get(0, 0)));
     try std.testing.expect(decoded.get(5, 2).eql(image.get(5, 2)));
     try std.testing.expectEqual(Format.gif, Format.fromPath("painting.GIF").?);
+}
+
+test "codec signature dispatch decodes DDS textures" {
+    var bytes: [132]u8 = @splat(0);
+    @memcpy(bytes[0..4], "DDS ");
+    std.mem.writeInt(u32, bytes[4..8], 124, .little);
+    std.mem.writeInt(u32, bytes[8..12], 0x100f, .little);
+    std.mem.writeInt(u32, bytes[12..16], 1, .little);
+    std.mem.writeInt(u32, bytes[16..20], 1, .little);
+    std.mem.writeInt(u32, bytes[20..24], 4, .little);
+    std.mem.writeInt(u32, bytes[76..80], 32, .little);
+    std.mem.writeInt(u32, bytes[80..84], 0x40, .little);
+    std.mem.writeInt(u32, bytes[88..92], 32, .little);
+    std.mem.writeInt(u32, bytes[92..96], 0x00ff0000, .little);
+    std.mem.writeInt(u32, bytes[96..100], 0x0000ff00, .little);
+    std.mem.writeInt(u32, bytes[100..104], 0x000000ff, .little);
+    std.mem.writeInt(u32, bytes[104..108], 0xff000000, .little);
+    bytes[128..132].* = .{ 30, 20, 10, 40 };
+    var decoded = try decode(std.testing.allocator, &bytes);
+    defer decoded.deinit();
+    try std.testing.expect(decoded.get(0, 0).eql(Color.rgba(10, 20, 30, 40)));
 }

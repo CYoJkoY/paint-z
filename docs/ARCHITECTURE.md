@@ -339,6 +339,8 @@ transforms, local Huffman groups, LZ77 and the color cache. The encoder combines
 channel prefix codes and backward references for repeated pixels. CLI and Wasm
 use the same codecs. The browser delegates lossy and animated WebP to its image
 decoder. See the [WebP codec decision](decisions/implemented/feature/2026-12-14-native-webp.md).
+`src/dds.zig` decodes masked 24/32-bit RGB and DXT1/DXT3/DXT5 2D textures;
+DX10 headers, arrays, cubemaps, volume textures and export are unsupported.
 `src/project.zig` defines the native `PZDOC001`-`PZDOC005` formats with
 a CRC32 trailer and length validation on decode; `PZDOC004` adds layer ids,
 group parents, offsets, the colour profile and an optional ICC blob, while
