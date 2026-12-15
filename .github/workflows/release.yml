@@ -146,17 +146,50 @@ jobs:
       - name: Build unpacked Windows app
         if: matrix.platform == 'win'
         working-directory: desktop
-        run: npx electron-builder --win --x64 --dir
+        run: npx electron-builder --win --x64 --dir --publish never
       - name: Smoke test Windows app
         if: matrix.platform == 'win'
         run: "& '${{ github.workspace }}\\desktop\\dist\\win-unpacked\\paint-z.exe' --smoke-test"
       - name: Package Windows installers
         if: matrix.platform == 'win'
         working-directory: desktop
-        run: npx electron-builder --win nsis portable --x64
+        run: |
+          if (-not $env:CSC_LINK) {
+            Remove-Item Env:CSC_LINK -ErrorAction SilentlyContinue
+            Remove-Item Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
+          }
+          npx electron-builder --win nsis portable --x64 --publish never
         env:
           CSC_LINK: ${{ secrets.WINDOWS_CERTIFICATE }}
           CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      - name: Smoke test Windows installers
+        if: matrix.platform == 'win'
+        shell: pwsh
+        run: |
+          $portable = Get-ChildItem -Path 'desktop/dist' -Filter '*-portable.exe' | Select-Object -First 1
+          if (-not $portable) { throw 'Windows portable executable not found' }
+          & $portable.FullName --smoke-test
+          if ($LASTEXITCODE -ne 0) { throw "Windows portable smoke test failed with exit code $LASTEXITCODE" }
+          $portableData = Join-Path $portable.DirectoryName 'paint-z-data'
+          if (-not (Test-Path -LiteralPath $portableData)) {
+            throw "Portable data directory was not created beside the executable: $portableData"
+          }
+
+          $setup = Get-ChildItem -Path 'desktop/dist' -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $setup) { throw 'Windows setup installer not found' }
+          $installer = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($installer.ExitCode -ne 0) {
+            throw "Windows setup failed with exit code $($installer.ExitCode)"
+          }
+          $shortcut = Get-ChildItem -Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs') -Recurse -Filter '*paint-z*.lnk' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $shortcut) { throw 'Windows Start Menu shortcut was not created' }
+          $shell = New-Object -ComObject WScript.Shell
+          $installed = $shell.CreateShortcut($shortcut.FullName).TargetPath
+          if (-not (Test-Path -LiteralPath $installed)) {
+            throw "Installed executable not found: $installed"
+          }
+          & $installed --smoke-test
+          if ($LASTEXITCODE -ne 0) { throw "Installed Windows app smoke test failed with exit code $LASTEXITCODE" }
       - name: Create macOS app icon
         if: matrix.platform == 'mac'
         working-directory: desktop
@@ -164,21 +197,92 @@ jobs:
       - name: Package macOS disk image
         if: matrix.platform == 'mac'
         working-directory: desktop
-        run: npx electron-builder --mac dmg --${{ matrix.arch }}
+        run: |
+          if [ -z "${CSC_LINK:-}" ]; then
+            unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          npx electron-builder --mac dmg --${{ matrix.arch }} --publish never
         env:
           CSC_LINK: ${{ secrets.APPLE_CERTIFICATE }}
           CSC_KEY_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - name: Smoke test macOS disk image
+        if: matrix.platform == 'mac'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ '${{ matrix.arch }}' == 'x64' ]] && ! arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          dmg="$(find desktop/dist -maxdepth 1 -name '*.dmg' -print -quit)"
+          test -n "$dmg"
+          mount="$RUNNER_TEMP/paint-z-dmg"
+          mkdir -p "$mount"
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount"
+          trap 'hdiutil detach "$mount" -quiet || true' EXIT
+          app="$(find "$mount" -maxdepth 2 -name '*.app' -print -quit)"
+          test -n "$app"
+          executable="$app/Contents/MacOS/paint-z"
+          test -x "$executable"
+          "$executable" --smoke-test
       - name: Package Linux installers
         if: matrix.platform == 'linux'
         working-directory: desktop
-        run: npx electron-builder --linux AppImage deb --x64
-      - uses: actions/upload-artifact@v6
+        run: npx electron-builder --linux AppImage deb --x64 --publish never
+      - name: Smoke test Linux packages
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v xvfb-run >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y xvfb
+          fi
+          appimage="$(find desktop/dist -maxdepth 1 -name '*.AppImage' -print -quit)"
+          test -n "$appimage"
+          chmod +x "$appimage"
+          APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a "$appimage" --no-sandbox --smoke-test
+          deb="$(find desktop/dist -maxdepth 1 -name '*.deb' -print -quit)"
+          test -n "$deb"
+          dpkg-deb -c "$deb" > "$RUNNER_TEMP/paint-z-deb-contents.txt"
+          grep -E '/paint-z$' "$RUNNER_TEMP/paint-z-deb-contents.txt" >/dev/null
+          grep -E '/applications/.*\.desktop$' "$RUNNER_TEMP/paint-z-deb-contents.txt" >/dev/null
+          grep -E '/icons/.*paint-z\.png$' "$RUNNER_TEMP/paint-z-deb-contents.txt" >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y "$deb"
+          package="$(dpkg-deb -f "$deb" Package)"
+          executable="$(dpkg-query -L "$package" | grep -E '/paint-z$' | head -n 1)"
+          test -n "$executable"
+          desktop_file="$(dpkg-query -L "$package" | grep -E '/applications/.*\.desktop$' | head -n 1)"
+          test -f "$desktop_file"
+          xvfb-run -a "$executable" --no-sandbox --smoke-test
+      - name: Upload Windows desktop installers
+        if: matrix.platform == 'win'
+        uses: actions/upload-artifact@v6
         with:
           name: paint-z-desktop-${{ matrix.name }}-${{ needs.version.outputs.tag }}
-          path: desktop/dist/*
+          path: |
+            desktop/dist/*-setup.exe
+            desktop/dist/*-portable.exe
+          if-no-files-found: error
+      - name: Upload macOS desktop disk image
+        if: matrix.platform == 'mac'
+        uses: actions/upload-artifact@v6
+        with:
+          name: paint-z-desktop-${{ matrix.name }}-${{ needs.version.outputs.tag }}
+          path: desktop/dist/*.dmg
+          if-no-files-found: error
+      - name: Upload Linux desktop packages
+        if: matrix.platform == 'linux'
+        uses: actions/upload-artifact@v6
+        with:
+          name: paint-z-desktop-${{ matrix.name }}-${{ needs.version.outputs.tag }}
+          path: |
+            desktop/dist/*.AppImage
+            desktop/dist/*.deb
           if-no-files-found: error
 
   publish:
@@ -214,20 +318,30 @@ jobs:
             "paint-z-$version-linux-x64.deb"
           )
           missing=()
+          assets=()
           for name in "${expected[@]}"; do
-            if ! find release-assets -type f -name "$name" -print -quit | grep -q .; then missing+=("$name"); fi
+            path="$(find release-assets -type f -name "$name" -print -quit)"
+            if [[ -z "$path" ]]; then
+              missing+=("$name")
+            else
+              assets+=("$path")
+            fi
           done
           if [[ ${#missing[@]} -gt 0 ]]; then
             printf '::error::Missing expected release artifacts:\n%s\n' "${missing[*]}"
             exit 1
           fi
-          find release-assets -type f -print | sort
+          if [[ ${#assets[@]} -ne ${#expected[@]} ]]; then
+            echo "::error::Expected ${#expected[@]} release assets, found ${#assets[@]}"
+            exit 1
+          fi
+          printf '%s\n' "${assets[@]}" | tee release-assets.txt
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
         run: |
-          mapfile -t assets < <(find release-assets -type f -print | sort)
+          mapfile -t assets < release-assets.txt
           title="paint-z ${TAG#v}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${assets[@]}" --clobber

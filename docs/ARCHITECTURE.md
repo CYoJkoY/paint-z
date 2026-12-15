@@ -365,11 +365,15 @@ a single-instance window; the stable origin preserves browser storage across
 launches. It does not require a separately installed Node.js runtime. Windows
 produces per-user setup and portable executables, macOS produces x64 and arm64
 DMGs, and Linux produces AppImage and deb packages. A Windows smoke test opens
-the packaged application and waits for the Wasm editor to initialize.
+the unpacked, portable, and installed applications and waits for the Wasm
+editor to initialize. The macOS job mounts each DMG and runs the bundled app,
+while the Linux job launches the AppImage and the deb-installed executable
+under Xvfb.
 
 The final job waits for all six CLI targets, the WebAssembly bundle and all
 desktop packages, then verifies all thirteen expected release assets before
-publishing them to GitHub Releases. Reruns replace matching assets. Windows
+publishing only those assets to GitHub Releases; intermediate unpacked apps,
+blockmaps, and packaging metadata are excluded. Reruns replace matching assets. Windows
 packages are signed when `WINDOWS_CERTIFICATE` (base64 PFX) and
 `WINDOWS_CERTIFICATE_PASSWORD` are configured; otherwise SmartScreen may ask
 for approval on first launch. macOS packages are signed and notarized when the

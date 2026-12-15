@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, Menu } from 'electron';
 import { createServer } from 'node:http';
+import { mkdirSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +19,9 @@ let server;
 let mainWindow;
 
 if (process.env.PORTABLE_EXECUTABLE_DIR) {
-  app.setPath('userData', resolve(process.env.PORTABLE_EXECUTABLE_DIR, 'paint-z-data'));
+  const portableData = resolve(process.env.PORTABLE_EXECUTABLE_DIR, 'paint-z-data');
+  mkdirSync(portableData, { recursive: true });
+  app.setPath('userData', portableData);
 }
 
 function webRoot() {
@@ -93,7 +96,14 @@ async function waitForEditor(window) {
 }
 
 const hasInstanceLock = app.requestSingleInstanceLock();
-if (!hasInstanceLock) app.quit();
+if (!hasInstanceLock) {
+  if (smokeTest) {
+    console.error('paint-z smoke-test: another instance is already running');
+    app.exit(1);
+  } else {
+    app.quit();
+  }
+}
 
 app.on('second-instance', () => {
   if (!mainWindow) return;
@@ -130,11 +140,13 @@ if (hasInstanceLock) app.whenReady().then(async () => {
     if (smokeTest) {
       await waitForEditor(mainWindow);
       console.log('paint-z smoke-test: WebAssembly editor initialized');
+      server?.close();
       app.exit(0);
     }
   } catch (error) {
     console.error(`paint-z desktop startup failed: ${error.message}`);
     if (!smokeTest) dialog.showErrorBox('paint-z 启动失败', error.message);
+    server?.close();
     app.exit(1);
   }
 });
