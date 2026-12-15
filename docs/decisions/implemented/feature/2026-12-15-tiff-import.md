@@ -31,6 +31,6 @@ declared bit depth.
 ## Verification
 
 Unit coverage builds TIFFs in-test: predicted RGB strips, PackBits RGBA with a
-non-default orientation, and rejection of truncated or unsupported
-compression. The `0.7.15` GitHub Actions run is the verification gate; local
-builds and tests are intentionally not run.
+non-default orientation, an MSB-first LZW strip, and rejection of truncated or
+unsupported compression. The `0.7.15` GitHub Actions run is the verification
+gate; local builds and tests are intentionally not run.

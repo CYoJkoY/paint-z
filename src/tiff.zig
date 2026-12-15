@@ -600,6 +600,25 @@ test "TIFF imports packbits RGBA and applies orientation" {
     try std.testing.expect(surface.get(0, 0).eql(.{ .red = 100, .green = 50, .blue = 25, .alpha = 200 }));
 }
 
+test "TIFF decodes MSB-first LZW strips" {
+    const entries = [_]TestEntry{
+        .{ .tag = 256, .kind = 3, .count = 1, .value = 1 },
+        .{ .tag = 257, .kind = 3, .count = 1, .value = 1 },
+        .{ .tag = 258, .kind = 3, .count = 1, .value = 8 },
+        .{ .tag = 259, .kind = 3, .count = 1, .value = 5 },
+        .{ .tag = 262, .kind = 3, .count = 1, .value = 1 },
+        .{ .tag = 273, .kind = 4, .count = 1, .value = 0 },
+        .{ .tag = 278, .kind = 3, .count = 1, .value = 1 },
+        .{ .tag = 279, .kind = 4, .count = 1, .value = 0 },
+    };
+    const pixels = [_]u8{ 0x80, 0x10, 0x60, 0x20 };
+    const bytes = try buildTiff(std.testing.allocator, 1, 1, &entries, &pixels);
+    defer std.testing.allocator.free(bytes);
+    var surface = try decode(std.testing.allocator, bytes);
+    defer surface.deinit();
+    try std.testing.expect(surface.get(0, 0).eql(.{ .red = 65, .green = 65, .blue = 65, .alpha = 255 }));
+}
+
 test "TIFF rejects truncated and unsupported input" {
     try std.testing.expectError(error.TruncatedTiff, decode(std.testing.allocator, "II*\x00\x08\x00\x00\x00"));
     const entries = [_]TestEntry{
