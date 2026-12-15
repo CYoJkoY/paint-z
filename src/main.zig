@@ -13,7 +13,7 @@ const usage =
     \\  paint-z script <commands.txt> [output.png]
     \\  paint-z demo [output.png]
     \\  paint-z convert <input> <output> [--rasterize-groups]
-    \\  paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=number|true|false|Member ...]
+    \\  paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value|name:=json ...]
     \\  paint-z pdn-list <dotnet> <host.dll> <paint.net-dir> <plugin.dll>
     \\  paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
     \\  paint-z effects
@@ -705,7 +705,10 @@ pub fn main(init: std.process.Init) !void {
             for (property_arguments, properties) |text, *property| {
                 const separator = std.mem.indexOfScalar(u8, text, '=') orelse break :result error.InvalidArguments;
                 const value_text = text[separator + 1 ..];
-                const value: std.json.Value = if (std.mem.eql(u8, value_text, "true"))
+                const explicit_json = separator > 0 and text[separator - 1] == ':';
+                const value: std.json.Value = if (explicit_json)
+                    std.json.parseFromSliceLeaky(std.json.Value, arena, value_text, .{}) catch break :result error.InvalidProperties
+                else if (std.mem.eql(u8, value_text, "true"))
                     .{ .bool = true }
                 else if (std.mem.eql(u8, value_text, "false"))
                     .{ .bool = false }
@@ -713,7 +716,7 @@ pub fn main(init: std.process.Init) !void {
                     .{ .float = number }
                 else |_|
                     .{ .string = value_text };
-                property.* = .{ .name = text[0..separator], .value = value };
+                property.* = .{ .name = text[0 .. separator - @as(usize, @intFromBool(explicit_json))], .value = value };
             }
             applyPdnEffect(init.io, &editor, .{
                 .dotnet = arguments[4],
