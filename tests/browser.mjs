@@ -211,6 +211,10 @@ try {
   assert.equal(await page.locator('#gradient-type-label').isVisible(), true, 'Gradient type is shown only for the gradient tool');
   await page.locator('#gradient-type').selectOption('radial');
   await command({ op: 'new', width: 32, height: 32 });
+  await page.locator('#color').fill('#000000');
+  await page.locator('#color').press('Tab');
+  await page.locator('#secondary').fill('#ffffff');
+  await page.locator('#secondary').press('Tab');
   const gradientBounds = await page.locator('#overlay').boundingBox();
   await page.mouse.move(gradientBounds.x + 16 * gradientBounds.width / 32, gradientBounds.y + 16 * gradientBounds.height / 32);
   await page.mouse.down();
@@ -218,8 +222,8 @@ try {
   await page.mouse.up();
   const gradientPixels = await page.evaluate(() => [...document.getElementById('canvas').getContext('2d').getImageData(0, 0, 32, 32).data]);
   const gradientLuma = (column) => gradientPixels[(16 * 32 + column) * 4];
-  assert.ok(gradientLuma(16) > gradientLuma(24), 'Radial gradient darkens away from the start point');
-  assert.ok(gradientLuma(24) > gradientLuma(31), 'Radial gradient keeps falling toward the end point');
+  assert.ok(gradientLuma(16) < gradientLuma(24), 'Radial gradient brightens away from the start point');
+  assert.ok(gradientLuma(24) < gradientLuma(31), 'Radial gradient keeps rising toward the end point');
   await page.locator('[data-tool="select_rectangle"]').click();
   await page.keyboard.press('s');
   const currentBounds = await page.locator('#overlay').boundingBox();
