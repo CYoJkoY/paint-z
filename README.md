@@ -291,7 +291,8 @@ dragged again with the same colours, geometry, repeat, stops, dithering and
 transparency options, as one undoable step;
 and dialogs for new/resize, text, effects (with a cancellable background
 preview, a shared levels and curves panel, overlaid RGB histogram, independent
-RGB/red/green/blue curves, five presets and black/white/gamma controls), a
+RGB/red/green/blue curves, five built-in presets plus saved custom presets, an
+overlay toggle and black/white/gamma controls), a
 per-channel or luminance histogram of the composite, colour-profile
 assignment/conversion, export and shortcuts. It accepts drag-and-drop files
 (including `.ora`) and applies pen pressure per sample along a stroke.
