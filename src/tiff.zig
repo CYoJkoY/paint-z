@@ -3,7 +3,6 @@ const Allocator = std.mem.Allocator;
 const Surface = @import("surface.zig").Surface;
 const validateDimensions = @import("surface.zig").validateDimensions;
 const Color = @import("color.zig").Color;
-const gif = @import("gif.zig");
 
 pub const max_file_size = 256 * 1024 * 1024;
 const max_ifd_entries = 4096;
@@ -287,15 +286,12 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
                 if (source.len != expected) return error.InvalidTiffStrips;
                 @memcpy(target, source);
             },
-            .lzw => {
-                var lzw = gif.Lzw{};
-                try lzw.decode(source, 8, target);
-            },
+            .lzw => try decodeLzw(source, target),
             .pack_bits => try unpackBits(source, target),
         }
+        if (predictor == 2) horizontalPredictor(target, bytes_per_sample, channels, base.order);
         for (0..rows_in_strip) |strip_row| {
             const source_row = raw[strip_row * row_bytes_final ..][0..row_bytes_final];
-            if (predictor == 2) horizontalPredictor(@constCast(source_row), bytes_per_sample, channels, base.order);
             for (0..width) |column| {
                 var values: [8]u16 = @splat(0);
                 for (0..channels) |channel| {
@@ -415,6 +411,84 @@ fn unpackBits(source: []const u8, target: []u8) !void {
     if (output != target.len) return error.InvalidTiffPackBits;
 }
 
+fn decodeLzw(source: []const u8, target: []u8) !void {
+    var prefix: [4096]u16 = undefined;
+    var suffix: [4096]u8 = undefined;
+    var stack: [4096]u8 = undefined;
+    var next_code: u16 = 258;
+    var code_size: u5 = 9;
+    var previous: ?u16 = null;
+    var input_bit: usize = 0;
+    var written: usize = 0;
+
+    while (written < target.len) {
+        if (input_bit + code_size > source.len * 8) return error.TruncatedTiffLzw;
+        var code: u16 = 0;
+        for (0..code_size) |_| {
+            const byte = source[input_bit / 8];
+            const bit = 7 - input_bit % 8;
+            code = (code << 1) | @as(u16, (byte >> @intCast(bit)) & 1);
+            input_bit += 1;
+        }
+
+        if (code == 256) {
+            next_code = 258;
+            code_size = 9;
+            previous = null;
+            continue;
+        }
+        if (code == 257) break;
+
+        var stack_len: usize = 0;
+        var first: u8 = undefined;
+        if (code < next_code) {
+            var current = code;
+            while (current >= 258) {
+                if (current >= next_code or stack_len >= stack.len) return error.InvalidTiffLzw;
+                stack[stack_len] = suffix[current];
+                stack_len += 1;
+                current = prefix[current];
+            }
+            if (current >= 256) return error.InvalidTiffLzw;
+            first = @intCast(current);
+            stack[stack_len] = first;
+            stack_len += 1;
+        } else if (code == next_code and previous != null) {
+            var current = previous.?;
+            while (current >= 258) {
+                if (current >= next_code or stack_len >= stack.len - 1) return error.InvalidTiffLzw;
+                stack[stack_len] = suffix[current];
+                stack_len += 1;
+                current = prefix[current];
+            }
+            if (current >= 256) return error.InvalidTiffLzw;
+            first = @intCast(current);
+            stack[stack_len] = first;
+            stack_len += 1;
+            stack[stack_len] = first;
+            stack_len += 1;
+        } else return error.InvalidTiffLzw;
+
+        while (stack_len != 0) {
+            if (written == target.len) return error.InvalidTiffLzw;
+            stack_len -= 1;
+            target[written] = stack[stack_len];
+            written += 1;
+        }
+
+        if (previous) |previous_code| {
+            if (next_code < 4096) {
+                prefix[next_code] = previous_code;
+                suffix[next_code] = first;
+                next_code += 1;
+                if (code_size < 12 and next_code == (@as(u16, 1) << code_size) - 1) code_size += 1;
+            }
+        }
+        previous = code;
+    }
+    if (written != target.len) return error.InvalidTiffLzw;
+}
+
 const TestWriter = struct {
     bytes: std.ArrayList(u8) = .empty,
     big_endian: bool = false,
@@ -443,7 +517,11 @@ fn buildTiff(allocator: Allocator, width: u32, height: u32, entries: []const Tes
     try writer.writeU32(allocator, 8);
     try writer.writeU16(allocator, @intCast(entries.len));
     const ifd_end = 8 + 2 + entries.len * 12 + 4;
-    const pixel_offset: u32 = @intCast(ifd_end);
+    var extra_data_size: usize = 0;
+    for (entries) |entry| if (entry.tag == 258 and entry.kind == 3 and entry.count > 2) {
+        extra_data_size += @as(usize, entry.count) * 2;
+    };
+    const pixel_offset: u32 = @intCast(ifd_end + extra_data_size);
     for (entries) |entry| {
         try writer.writeU16(allocator, entry.tag);
         try writer.writeU16(allocator, entry.kind);
@@ -453,16 +531,20 @@ fn buildTiff(allocator: Allocator, width: u32, height: u32, entries: []const Tes
             257 => height,
             273 => pixel_offset,
             279 => @intCast(pixels.len),
+            258 => if (entry.count > 2) @intCast(ifd_end) else entry.value,
             else => entry.value,
         };
-        if (entry.kind == 3 and entry.count == 1) {
+        if (entry.kind == 3 and entry.count <= 2) {
             try writer.writeU16(allocator, @truncate(value));
-            try writer.writeU16(allocator, 0);
+            try writer.writeU16(allocator, if (entry.count == 2) @truncate(entry.value) else 0);
         } else {
             try writer.writeU32(allocator, value);
         }
     }
     try writer.writeU32(allocator, 0);
+    for (entries) |entry| if (entry.tag == 258 and entry.kind == 3 and entry.count > 2) {
+        for (0..entry.count) |_| try writer.writeU16(allocator, @truncate(entry.value));
+    };
     try writer.bytes.appendSlice(allocator, pixels);
     return writer.bytes.toOwnedSlice(allocator);
 }
@@ -518,7 +600,7 @@ test "TIFF imports packbits RGBA and applies orientation" {
 }
 
 test "TIFF rejects truncated and unsupported input" {
-    try std.testing.expectError(error.InvalidTiff, decode(std.testing.allocator, "II*\x00\x08\x00\x00\x00"));
+    try std.testing.expectError(error.TruncatedTiff, decode(std.testing.allocator, "II*\x00\x08\x00\x00\x00"));
     const entries = [_]TestEntry{
         .{ .tag = 256, .kind = 3, .count = 1, .value = 0 },
         .{ .tag = 257, .kind = 3, .count = 1, .value = 0 },
