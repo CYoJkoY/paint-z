@@ -20,12 +20,20 @@ static class FileTypeBridge
             string.IsNullOrWhiteSpace(request.FileTypeName) || request.FileTypeName.Length > 256)
             throw new InvalidDataException("A FileType factory type and FileType name are required.");
 
+        if (request.Action == "filetype-options")
+        {
+            request.SaveOptions?.Validate(request.TypeName, request.FileTypeName);
+            return;
+        }
+
         if (request.Action == "filetype-load")
         {
+            if (request.SaveOptions is not null) throw new InvalidDataException("Loading does not accept save options.");
             Decode(request.Data, null);
             return;
         }
 
+        request.SaveOptions?.Validate(request.TypeName, request.FileTypeName);
         var bytesPerLayer = ValidateSize(request.Width, request.Height);
         if (request.Layers is not { Length: > 0 and <= MaximumLayers } layers ||
             (long)bytesPerLayer * layers.Length > MaximumBytes)
@@ -47,7 +55,7 @@ static class FileTypeBridge
             ?? throw new NotSupportedException("This Paint.NET runtime does not expose the expected document factory.");
     }
 
-    public static object Execute(Assembly pluginAssembly, object host, object sharedFactory, Request request)
+    public static object Execute(Assembly pluginAssembly, object host, object sharedFactory, Request request, string pluginPath)
     {
         var factoryType = pluginAssembly.GetType(request.TypeName, throwOnError: true)!;
         if (!factoryType.IsVisible || factoryType.IsAbstract || factoryType.ContainsGenericParameters ||
@@ -74,6 +82,13 @@ static class FileTypeBridge
             if (selected is null) throw new InvalidDataException("The requested FileType was not found.");
 
             using var documentFactory = ((IFileTypeDocumentFactory)sharedFactory).CreateRef<IFileTypeDocumentFactory>();
+            if (request.Action == "filetype-options")
+            {
+                using var saver = selected.CreateSaver();
+                var options = FileTypeSavePreset.CreateOptions(saver, documentFactory, request.SaveOptions);
+                return new FileTypeSavePreset(1, request.TypeName, request.FileTypeName!,
+                    FileTypeSavePreset.HashPlugin(pluginPath), FileTypeSavePreset.Serialize(documentFactory, options));
+            }
             return request.Action == "filetype-load"
                 ? Load(selected, request)
                 : Save(selected, documentFactory, request);
@@ -144,7 +159,7 @@ static class FileTypeBridge
             }
         }
         using var saver = fileType.CreateSaver();
-        var options = saver.CreateDefaultSaveOptions();
+        var options = FileTypeSavePreset.CreateOptions(saver, factory, request.SaveOptions);
         using var output = new LimitedFileTypeStream(MaximumBytes);
         saver.Save(output, document, options, null);
         if (output.Length == 0) throw new InvalidDataException("The FileType saver returned an empty file.");

@@ -25,6 +25,7 @@ public sealed class PaintZFileType(IFileTypeHost host)
         LoadExtensions = [".pzsample"],
         SaveExtensions = [".pzsample"],
         SupportsSavingLayers = false,
+        IsSavingConfigurable = true,
     })
 {
     private const int MaximumDimension = 32768;
@@ -82,9 +83,12 @@ public sealed class PaintZFileType(IFileTypeHost host)
 
     private sealed class Saver(PaintZFileType fileType) : FileTypeSaver(fileType)
     {
+        protected override IFileTypeSaveOptions OnCreateDefaultSaveOptions() => new SaveOptions();
+
         protected override void OnSave(IFileTypeSaveContext context)
         {
             var document = context.Document;
+            var options = (SaveOptions)context.Options;
             if (document.PixelFormat != PixelFormats.Bgra32) throw new FormatException("The .pzsample sample only stores BGRA32 pixels.");
             if (document.Layers.Count != 1) throw new FormatException("The .pzsample sample stores exactly one layer.");
 
@@ -101,7 +105,41 @@ public sealed class PaintZFileType(IFileTypeHost host)
             using var bitmap = layer.GetBitmap();
             using var bitmapLock = bitmap.Lock();
             var region = bitmapLock.AsRegionPtr();
-            for (var y = 0; y < document.Size.Height; y++) context.Output.Write(MemoryMarshal.AsBytes(region.Rows[y].Span));
+            for (var row = 0; row < document.Size.Height; row++)
+            {
+                var pixels = MemoryMarshal.AsBytes(region.Rows[row].Span).ToArray();
+                for (var offset = 0; offset < pixels.Length; offset += 4)
+                {
+                    pixels[offset + 2] = (byte)Math.Min(255, pixels[offset + 2] + options.RedOffset);
+                    if (options.AlphaMode == "opaque") pixels[offset + 3] = 255;
+                }
+                context.Output.Write(pixels);
+            }
+        }
+    }
+
+    private sealed class SaveOptions : FileTypeSaveOptions
+    {
+        public string AlphaMode { get; private set; } = "preserve";
+        public int RedOffset { get; private set; }
+
+        protected override FileTypeSaveOptions OnClone() => new SaveOptions { AlphaMode = AlphaMode, RedOffset = RedOffset };
+
+        protected override void OnSerializeTo(IFileTypePropertyBag output)
+        {
+            output["AlphaMode"] = AlphaMode;
+            output["RedOffset"] = RedOffset.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        protected override void OnDeserializeFrom(IReadOnlyFileTypePropertyBag input)
+        {
+            if (!input.TryGetValue("AlphaMode", out var alphaMode) || alphaMode is not ("preserve" or "opaque") ||
+                !input.TryGetValue("RedOffset", out var redOffset) ||
+                !int.TryParse(redOffset, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var value) ||
+                value is < 0 or > 255)
+                throw new FormatException("Invalid sample save options.");
+            AlphaMode = alphaMode;
+            RedOffset = value;
         }
     }
 

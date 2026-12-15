@@ -4,6 +4,7 @@ using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 const int maximumDimension = 32768;
 const int maximumBytes = 512 * 1024 * 1024;
@@ -43,13 +44,14 @@ try
     try
     {
         var pluginAssembly = pluginLoadContext.LoadFromAssemblyPath(pluginPath);
-        if (request.Action is "filetype-load" or "filetype-save")
+        if (request.Action is "filetype-load" or "filetype-save" or "filetype-options")
         {
+            request.SaveOptions?.CheckPlugin(pluginPath);
             var documentFactory = FileTypeBridge.GetDocumentFactory(fileTypesAssembly);
             var servicesContract = fileTypesAssembly.GetType("PaintDotNet.FileTypes.IFileTypeServiceProvider", throwOnError: true)!;
             var hostContract = fileTypesAssembly.GetType("PaintDotNet.FileTypes.IFileTypeHost", throwOnError: true)!;
             var host = CreateFileTypeProxy(hostContract, CreateFileTypeProxy(servicesContract, documentFactory));
-            var response = FileTypeBridge.Execute(pluginAssembly, host, documentFactory, request);
+            var response = FileTypeBridge.Execute(pluginAssembly, host, documentFactory, request, pluginPath);
             await JsonSerializer.SerializeAsync(Console.OpenStandardOutput(), response, response.GetType(), jsonOptions);
             return 0;
         }
@@ -266,7 +268,7 @@ static void Validate(Request request)
 {
     if (request.ProtocolVersion != 3) throw new InvalidDataException("Unsupported protocol version.");
     if (request.Action is "list" or "filetype-list") return;
-    if (request.Action is "filetype-load" or "filetype-save")
+    if (request.Action is "filetype-load" or "filetype-save" or "filetype-options")
     {
         FileTypeBridge.Validate(request);
         return;
@@ -553,7 +555,7 @@ static void UnpackBgra(uint bgra, byte[] rgba, int offset)
 
 sealed record Roi(int X, int Y, int Width, int Height);
 sealed record Request(int ProtocolVersion, string TypeName, int Width, int Height, Roi Roi, Dictionary<string, JsonElement> Properties, string Pixels, string Action = "render",
-    string? FileTypeName = null, string? Data = null, FileTypeLayerData[]? Layers = null);
+    string? FileTypeName = null, string? Data = null, FileTypeLayerData[]? Layers = null, [property: JsonPropertyName("saveOptions")] FileTypeSavePreset? SaveOptions = null);
 sealed record Response(int ProtocolVersion, int Width, int Height, string Pixels);
 sealed record PropertyDescriptor(string Name, string Kind, string DefaultValue, string[] Choices, double? MinimumValue, double? MaximumValue,
     double[]? VectorDefault = null, double[]? VectorMinimum = null, double[]? VectorMaximum = null);

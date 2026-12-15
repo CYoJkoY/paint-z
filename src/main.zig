@@ -20,7 +20,8 @@ const usage =
     \\  paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
     \\  paint-z pdn-filetype-list <dotnet> <host.dll> <paint.net-dir> <plugin.dll>
     \\  paint-z pdn-filetype-load <input> <output.pzdoc> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <factory-type> <filetype-name>
-    \\  paint-z pdn-filetype-save <input.pzdoc> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <factory-type> <filetype-name>
+    \\  paint-z pdn-filetype-options <output.json> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <factory-type> <filetype-name> [save-options.json]
+    \\  paint-z pdn-filetype-save <input.pzdoc> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <factory-type> <filetype-name> [save-options.json]
     \\  paint-z effects
     \\  Image formats: PZDOC, ORA, PDN, PSD, PNG, PPM, BMP, TGA, JPEG, GIF, lossless WebP.
     \\  Import only: TIFF (baseline), DDS (masked RGB and DXT1/3/5). TIFF exports as 8-bit RGBA and DDS as 32-bit BGRA.
@@ -795,18 +796,36 @@ pub fn main(init: std.process.Init) !void {
             writeFile(init, arguments[3], encoded) catch |err| break :result err;
             break :result {};
         } else if (std.mem.eql(u8, command, "pdn-filetype-save")) {
-            if (arguments.len != 10) break :result error.InvalidArguments;
+            if (arguments.len != 10 and arguments.len != 11) break :result error.InvalidArguments;
             var document = openProject(init, arguments[2]) catch |err| break :result err;
             defer document.deinit();
+            const preset = if (arguments.len == 11) readFile(init, arguments[10], paintz.pdn.maximum_save_preset_bytes) catch |err| break :result err else null;
+            defer if (preset) |bytes| init.gpa.free(bytes);
             const bytes = paintz.pdn.saveFileType(init.gpa, init.io, .{
                 .dotnet = arguments[4],
                 .host = arguments[5],
                 .paint_net_directory = arguments[6],
                 .plugin = arguments[7],
                 .type_name = arguments[8],
+                .filetype_save_preset = preset,
             }, arguments[9], document) catch |err| break :result err;
             defer init.gpa.free(bytes);
             writeFile(init, arguments[3], bytes) catch |err| break :result err;
+            break :result {};
+        } else if (std.mem.eql(u8, command, "pdn-filetype-options")) {
+            if (arguments.len != 9 and arguments.len != 10) break :result error.InvalidArguments;
+            const preset = if (arguments.len == 10) readFile(init, arguments[9], paintz.pdn.maximum_save_preset_bytes) catch |err| break :result err else null;
+            defer if (preset) |bytes| init.gpa.free(bytes);
+            const options = paintz.pdn.fileTypeSaveOptions(init.gpa, init.io, .{
+                .dotnet = arguments[3],
+                .host = arguments[4],
+                .paint_net_directory = arguments[5],
+                .plugin = arguments[6],
+                .type_name = arguments[7],
+                .filetype_save_preset = preset,
+            }, arguments[8]) catch |err| break :result err;
+            defer init.gpa.free(options);
+            writeFile(init, arguments[2], options) catch |err| break :result err;
             break :result {};
         } else if (std.mem.eql(u8, command, "help") or std.mem.eql(u8, command, "--help") or std.mem.eql(u8, command, "-h")) {
             try stdout.writeAll(usage);
@@ -822,7 +841,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 test "usage text lists every implemented subcommand" {
-    inline for (.{ "info", "export", "script", "demo", "import-layers", "pdn-effect", "pdn-list", "pdn-describe", "pdn-filetype-list", "pdn-filetype-load", "pdn-filetype-save" }) |command| {
+    inline for (.{ "info", "export", "script", "demo", "import-layers", "pdn-effect", "pdn-list", "pdn-describe", "pdn-filetype-list", "pdn-filetype-load", "pdn-filetype-options", "pdn-filetype-save" }) |command| {
         try std.testing.expect(std.mem.indexOf(u8, usage, command) != null);
     }
 }

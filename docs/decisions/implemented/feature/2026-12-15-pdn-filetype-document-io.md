@@ -14,9 +14,9 @@ Status: implemented
 
 - 请求以 `typeName` 指定公开的 `IFileTypeFactory`，以 `fileTypeName` 精确选择工厂创建的 FileType；重名视为歧义。
 - 宿主通过 Paint.NET 实际提供的 `FileTypeDocumentFactory` 单例取得 `IFileTypeDocumentFactory`，并用组件模型的 `CreateRef` 管理引用。该具体类型与上下文类型由反射取得，因为它们是内部实现，不是公开构造函数。
-- 加载直接调用插件的 `IFileTypeLoader.Load(Stream)`；保存调用 `IFileTypeSaver.Save(Stream, document, options, progress)`，由默认保存选项驱动。保存选项实现 `ICloneable`，不实现 `IDisposable`，由组件创建后按 API 约定使用。
+- 加载直接调用插件的 `IFileTypeLoader.Load(Stream)`；保存调用 `IFileTypeSaver.Save(Stream, document, options, progress)`。保存选项来自 `IFileTypeSaver.CreateDefaultSaveOptions()`，并可通过 `filetype-options` 操作导出：宿主用文档工厂的属性包调用公开的 `IFileTypeSaveOptions.SerializeTo`，保存时用 `DeserializeFrom` 复用。预设记录协议版本、工厂类型、FileType 名称、插件程序集 SHA-256 与规范化键值；只接受插件默认选项里存在的键，并重新序列化确认选项确实被保留。保存选项实现 `ICloneable`，不实现 `IDisposable`，由组件创建后按 API 约定使用。
 - 桥只接受 BGRA32 文档和与文档同尺寸的 BGRA32 位图图层。图层名称、可见性、不透明度与混合模式在桥响应中保留；像素按 RGBA JSON/base64 传输，并在位图边界交换红蓝通道。
-- 上限为单边 32768、128 图层、像素总量 512 MiB，并限制文件与 base64 输入大小。输出流包装为有上限的流，保存结果为空则失败。
+- 上限为单边 32768、128 图层、像素总量 512 MiB，并限制文件与 base64 输入大小。请求中的保存预设也已计入基线的 1 MiB 大小上限。保存预设另限 1 MiB、128 个选项、单键 256 字符与单值 65536 字符。输出流包装为有上限的流，保存结果为空则失败。
 - CI 的 `PaintZ.FileTypeSample` 实现单图层 `.pzsample`（官方 “mine” 结构：magic、宽、高、像素格式 GUID、BGRA 行），保存后独立断言文件字节，再加载并断言像素。非法头、截断、超限尺寸、非法 base64、未知 FileType、错误图层长度、不透明度、混合模式和多图层保存均须非零退出且无部分输出。
 
 ## Alternatives considered
@@ -31,7 +31,7 @@ Status: implemented
 
 收益：FileType 兼容从元数据发现推进到真实加载器和保存器的文档往返，图层属性跨桥保留，错误路径有上限与原子失败约束。
 
-代价与边界：依赖 Paint.NET 5.2.1 的内部文档工厂类型，升级 SDK 或运行时需重新验证；只支持 BGRA32 位图图层；尚不转换文档/图层元数据、ICC 配置、图层组或用户指定的保存选项；浏览器尚未提供 FileType 导入/导出对话框。样例格式只存一层，不能代表所有第三方 FileType。
+代价与边界：依赖 Paint.NET 5.2.1 的内部文档工厂类型，升级 SDK 或运行时需重新验证；只支持 BGRA32 位图图层；尚不转换文档/图层元数据、ICC 配置或图层组；保存选项可导出和复用，但没有设置界面，也不能表达插件自定义控件。浏览器尚未提供 FileType 导入/导出对话框。样例格式只存一层，不能代表所有第三方 FileType。
 
 验证证据：`tests/pdn-real.mjs` 在 GitHub Actions 中使用固定 Paint.NET 5.2.1 构建宿主与样例并执行协议字节往返、CLI 文件往返和失败用例；最终结果以远程 CI 为准，本轮本地提交不等于远程通过。
 

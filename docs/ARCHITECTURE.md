@@ -201,9 +201,11 @@ which is the rollback path.
   performs a `.pzsample` byte and pixel round trip; that sample format stores
   one layer only. The bridge depends on internal Paint.NET 5.2.1 concrete
   factory and context types, so SDK or runtime changes require renewed
-  compatibility checks. It does not transfer metadata, color profiles, layer
-  groups, non-BGRA32 data or user-selected save options. The CLI exposes
-  `pdn-filetype-list`, `pdn-filetype-load` and `pdn-filetype-save`; the browser
+  compatibility checks. Save options are exposed through the `filetype-options` operation: the host
+  serializes them with the public `IFileTypeSaveOptions` property-bag contract,
+  and a preset is bound to the plugin assembly SHA-256 before reuse. The bridge
+  does not transfer metadata, color profiles, layer groups or non-BGRA32 data. The CLI exposes
+  `pdn-filetype-list`, `pdn-filetype-load`, `pdn-filetype-save` and `pdn-filetype-options`; the browser
   does not yet provide plugin-backed file dialogs. CI also compares rendered
   CLI pixels after a sample-format save/load round trip.
 

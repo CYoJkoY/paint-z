@@ -64,6 +64,30 @@ assert.deepEqual([...savedFileTypeBytes.subarray(28)], [
   90, 80, 70, 64, 0, 0, 0, 0,
 ]);
 
+const defaultPreset = fileTypeHost({ action: 'filetype-options' });
+assert.equal(defaultPreset.status, 0, defaultPreset.stderr);
+const presetJson = JSON.parse(defaultPreset.stdout);
+assert.equal(presetJson.protocolVersion, 1);
+assert.equal(presetJson.typeName, fileTypeFactory);
+assert.equal(presetJson.fileTypeName, fileTypeName);
+assert.match(presetJson.pluginSha256, /^[0-9a-f]{64}$/);
+assert.deepEqual(presetJson.options, { AlphaMode: 'preserve', RedOffset: '0' });
+
+const configuredPreset = { ...presetJson, options: { AlphaMode: 'opaque', RedOffset: '25' } };
+const configuredSave = fileTypeHost({
+  action: 'filetype-save',
+  width: 2,
+  height: 2,
+  layers: [{ name: 'Base', visible: true, opacity: 0.75, blendMode: 'Normal', pixels: fileTypePixels.toString('base64') }],
+  saveOptions: configuredPreset,
+});
+assert.equal(configuredSave.status, 0, configuredSave.stderr);
+const configuredBytes = Buffer.from(JSON.parse(configuredSave.stdout).data, 'base64');
+assert.deepEqual([...configuredBytes.subarray(28)], [
+  55, 20, 10, 255, 85, 50, 40, 255,
+  115, 80, 70, 255, 25, 0, 0, 255,
+]);
+
 const loadedFileType = fileTypeHost({ action: 'filetype-load', data: savedFileTypeBytes.toString('base64') });
 assert.equal(loadedFileType.status, 0, loadedFileType.stderr);
 const loadedDocument = JSON.parse(loadedFileType.stdout);
@@ -97,6 +121,22 @@ if (cli) {
   cliRun(['export', sourceProject, sourcePng]);
   cliRun(['export', loadedProject, loadedPng]);
   assert.deepEqual(readFileSync(loadedPng), readFileSync(sourcePng), 'CLI FileType round trip must preserve rendered pixels');
+  const cliPreset = `${cliFixture}/save-options.json`;
+  const cliPresetOutput = `${cliFixture}/default-options.json`;
+  cliRun(['pdn-filetype-options', cliPresetOutput, ...cliArgs]);
+  const cliPresetJson = JSON.parse(readFileSync(cliPresetOutput, 'utf8'));
+  assert.deepEqual(cliPresetJson.options, { AlphaMode: 'preserve', RedOffset: '0' });
+  cliPresetJson.options.AlphaMode = 'opaque';
+  writeFileSync(cliPreset, JSON.stringify(cliPresetJson));
+  const configuredPluginFile = `${cliFixture}/configured.pzsample`;
+  cliRun(['pdn-filetype-save', sourceProject, configuredPluginFile, ...cliArgs, cliPreset]);
+  const configuredPluginBytes = readFileSync(configuredPluginFile);
+  assert.equal(configuredPluginBytes[31], 255, 'CLI save options must reach the FileType saver');
+  const tamperedPreset = `${cliFixture}/tampered-options.json`;
+  writeFileSync(tamperedPreset, JSON.stringify({ ...cliPresetJson, options: { ...cliPresetJson.options, Unknown: '1' } }));
+  const tampered = spawnSync(cli, ['pdn-filetype-save', sourceProject, `${cliFixture}/rejected.pzsample`, ...cliArgs, tamperedPreset], { encoding: 'utf8' });
+  assert.notEqual(tampered.status, 0, 'unknown save options must be rejected');
+  assert.equal(existsSync(`${cliFixture}/rejected.pzsample`), false, 'a rejected save must not produce output');
 }
 
 const corruptFileType = Buffer.from(savedFileTypeBytes);
@@ -123,6 +163,15 @@ for (const [label, request] of [
       { name: 'Base', visible: true, opacity: 1, blendMode: 'Normal', pixels: fileTypePixels.toString('base64') },
       { name: 'Top', visible: true, opacity: 1, blendMode: 'Normal', pixels: fileTypePixels.toString('base64') },
     ] }],
+  ['an unknown save option', { action: 'filetype-save', width: 2, height: 2,
+    layers: [{ name: 'Base', visible: true, opacity: 1, blendMode: 'Normal', pixels: fileTypePixels.toString('base64') }],
+    saveOptions: { ...presetJson, options: { ...presetJson.options, Unknown: '1' } } }],
+  ['an out-of-range save option', { action: 'filetype-save', width: 2, height: 2,
+    layers: [{ name: 'Base', visible: true, opacity: 1, blendMode: 'Normal', pixels: fileTypePixels.toString('base64') }],
+    saveOptions: { ...presetJson, options: { ...presetJson.options, RedOffset: '256' } } }],
+  ['a preset from another plugin build', { action: 'filetype-save', width: 2, height: 2,
+    layers: [{ name: 'Base', visible: true, opacity: 1, blendMode: 'Normal', pixels: fileTypePixels.toString('base64') }],
+    saveOptions: { ...presetJson, pluginSha256: '0'.repeat(64) } }],
 ]) {
   const failure = fileTypeHost(request);
   assert.notEqual(failure.status, 0, `${label} must be rejected`);

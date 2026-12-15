@@ -35,6 +35,7 @@ pub const Options = struct {
     selection: ?*const Selection = null,
     /// Effect property values by Paint.NET property name, passed to the host.
     properties: []const PropertyValue = &.{},
+    filetype_save_preset: ?[]const u8 = null,
 };
 
 /// A classic effect property value. Paint.NET properties are typed, so a
@@ -299,6 +300,14 @@ fn copyPixels(source: Surface, rgba: []u8) void {
 }
 
 pub const max_filetype_bytes = 512 * 1024 * 1024;
+pub const maximum_save_preset_bytes = 1024 * 1024;
+const FileTypeSavePreset = struct {
+    protocolVersion: u32,
+    typeName: []const u8,
+    fileTypeName: []const u8,
+    pluginSha256: []const u8,
+    options: std.json.ArrayHashMap([]const u8),
+};
 const FileTypeLayer = struct { name: []const u8, visible: bool, opacity: f64, blendMode: []const u8, pixels: []const u8 };
 const FileTypeDocument = struct { protocolVersion: u32, width: u32, height: u32, layers: []const FileTypeLayer };
 const FileTypeInfo = struct { factoryTypeName: []const u8, name: []const u8, loadExtensions: []const []const u8, saveExtensions: []const []const u8 };
@@ -329,6 +338,37 @@ fn fileTypeLayerSize(width: u32, height: u32, count: usize) !usize {
 
 fn validFileTypeId(name: []const u8) bool {
     return name.len > 0 and name.len <= 1024 and std.mem.indexOfScalar(u8, name, 0) == null and std.unicode.utf8ValidateSlice(name);
+}
+
+fn parseFileTypePreset(allocator: Allocator, json: []const u8, factory: []const u8, name: []const u8) !std.json.Parsed(FileTypeSavePreset) {
+    if (json.len > maximum_save_preset_bytes) return error.InvalidSavePreset;
+    const parsed = std.json.parseFromSlice(FileTypeSavePreset, allocator, json, .{}) catch return error.InvalidSavePreset;
+    errdefer parsed.deinit();
+    const preset = parsed.value;
+    if (preset.protocolVersion != 1 or !std.mem.eql(u8, preset.typeName, factory) or !std.mem.eql(u8, preset.fileTypeName, name)) return error.InvalidSavePreset;
+    if (preset.pluginSha256.len != 64 or preset.options.map.count() > 128) return error.InvalidSavePreset;
+    for (preset.pluginSha256) |character| if (!std.ascii.isHex(character)) return error.InvalidSavePreset;
+    var total: usize = 0;
+    var entries = preset.options.map.iterator();
+    while (entries.next()) |entry| {
+        const key = entry.key_ptr.*;
+        const value = entry.value_ptr.*;
+        if (!validFileTypeId(key) or key.len > 256 or value.len > 65536 or std.mem.indexOfScalar(u8, value, 0) != null) return error.InvalidSavePreset;
+        total += key.len + value.len;
+        if (total > maximum_save_preset_bytes / 2) return error.InvalidSavePreset;
+    }
+    return parsed;
+}
+
+pub fn fileTypeSaveOptions(allocator: Allocator, io: Io, options: Options, name: []const u8) ![]u8 {
+    if (!validFileTypeId(options.type_name) or !validFileTypeId(name)) return error.InvalidTypeName;
+    const request = try std.fmt.allocPrint(allocator, "{{\"protocolVersion\":3,\"action\":\"filetype-options\",\"typeName\":{f},\"fileTypeName\":{f}}}", .{ std.json.fmt(options.type_name, .{}), std.json.fmt(name, .{}) });
+    defer allocator.free(request);
+    const response = try runHost(allocator, io, options, request, maximum_save_preset_bytes);
+    errdefer allocator.free(response);
+    const parsed = try parseFileTypePreset(allocator, response, options.type_name, name);
+    parsed.deinit();
+    return response;
 }
 
 pub fn listFileTypes(allocator: Allocator, io: Io, options: Options) ![]u8 {
@@ -377,7 +417,7 @@ pub fn loadFileType(allocator: Allocator, io: Io, options: Options, name: []cons
     return decodeFileTypeDocument(allocator, response);
 }
 
-fn writeFileTypeDocument(allocator: Allocator, writer: *Io.Writer, document: Document, factory: []const u8, name: []const u8) !void {
+fn writeFileTypeDocument(allocator: Allocator, writer: *Io.Writer, document: Document, factory: []const u8, name: []const u8, preset: ?FileTypeSavePreset) !void {
     if (!validFileTypeId(factory) or !validFileTypeId(name)) return error.InvalidTypeName;
     if (document.icc != null or document.profile != .srgb) return error.UnsupportedFileTypeProfile;
     const size = try fileTypeLayerSize(document.width, document.height, document.layers.items.len);
@@ -394,13 +434,17 @@ fn writeFileTypeDocument(allocator: Allocator, writer: *Io.Writer, document: Doc
         try std.base64.standard.Encoder.encodeWriter(writer, rgba);
         try writer.writeAll("\"}");
     }
-    try writer.writeAll("]}");
+    try writer.writeAll("]");
+    if (preset) |value| try writer.print(",\"saveOptions\":{f}", .{std.json.fmt(value, .{})});
+    try writer.writeAll("}");
 }
 
 pub fn saveFileType(allocator: Allocator, io: Io, options: Options, name: []const u8, document: Document) ![]u8 {
+    const preset = if (options.filetype_save_preset) |json| try parseFileTypePreset(allocator, json, options.type_name, name) else null;
+    defer if (preset) |parsed| parsed.deinit();
     var request: Io.Writer.Allocating = .init(allocator);
     defer request.deinit();
-    try writeFileTypeDocument(allocator, &request.writer, document, options.type_name, name);
+    try writeFileTypeDocument(allocator, &request.writer, document, options.type_name, name, if (preset) |parsed| parsed.value else null);
     const response = try runHost(allocator, io, options, request.written(), maximum_response_bytes);
     defer allocator.free(response);
     const File = struct { protocolVersion: u32, data: []const u8 };

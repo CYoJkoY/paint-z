@@ -114,8 +114,8 @@ snapshots restore open documents on reload, without history or clipboard.
   `filetype-load` and `filetype-save`: it transfers BGRA32 documents and layer
   properties through real Paint.NET FileType loaders and savers. The CI sample
   plugin exercises a one-layer format round trip. The CLI exposes this bridge
-  through `pdn-filetype-list`, `pdn-filetype-load` and `pdn-filetype-save`, and
-  CI checks that the CLI round trip preserves rendered pixels. This is a usable
+  through `pdn-filetype-list`, `pdn-filetype-load`, `pdn-filetype-save` and `pdn-filetype-options`, and
+  CI checks that the CLI round trip preserves rendered pixels. `pdn-filetype-options` exports the FileType's default save options as a JSON preset; passing that file to `pdn-filetype-save` reuses them, with the preset bound to the plugin assembly hash and unknown options rejected. This is a usable
   file conversion path, not full Paint.NET plugin compatibility or a browser
   file picker.
 
@@ -159,7 +159,8 @@ paint-z pdn-list <dotnet> <host.dll> <paint.net-dir> <plugin.dll>
 paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
 paint-z pdn-filetype-list <dotnet> <host.dll> <paint.net-dir> <plugin.dll>
 paint-z pdn-filetype-load <input> <output.pzdoc> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <factory-type> <filetype-name>
-paint-z pdn-filetype-save <input.pzdoc> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <factory-type> <filetype-name>
+paint-z pdn-filetype-options <output.json> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <factory-type> <filetype-name>
+paint-z pdn-filetype-save <input.pzdoc> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <factory-type> <filetype-name> [save-options.json]
 paint-z effects
 ```
 
