@@ -289,9 +289,10 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
             .lzw => try decodeLzw(source, target),
             .pack_bits => try unpackBits(source, target),
         }
-        if (predictor == 2) horizontalPredictor(target, bytes_per_sample, channels, base.order);
         for (0..rows_in_strip) |strip_row| {
-            const source_row = raw[strip_row * row_bytes_final ..][0..row_bytes_final];
+            const row_start = strip_row * row_bytes_final;
+            const source_row = raw[row_start..][0..row_bytes_final];
+            if (predictor == 2) horizontalPredictor(@constCast(source_row), bytes_per_sample, channels, base.order);
             for (0..width) |column| {
                 var values: [8]u16 = @splat(0);
                 for (0..channels) |channel| {
