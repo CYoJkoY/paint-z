@@ -368,6 +368,8 @@ python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
   including transparency. The browser uses its image decoder for lossy and
   animated WebP, AVIF and SVG. Layered import (PZDOC, PDN, PSD and ORA) and
   raster-only import-as-layer are supported. Animated WebP opens as a still.
+- DDS import supports masked 24/32-bit RGB and DXT1/DXT3/DXT5 2D textures;
+  export, DX10 formats, arrays, cubemaps and volume textures are not supported.
 - The Paint.NET effect bridge is available through the Windows CLI.
 
 ## License

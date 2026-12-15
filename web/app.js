@@ -924,7 +924,7 @@ async function openFile(file) {
 
 async function openImage(file) {
   const name = file.name.replace(/\.[^.]+$/, '');
-  if (/\.(pzdoc|pdn|psd|ora|png|bmp|tga|ppm|jpg|jpeg|gif|webp)$/i.test(file.name)) {
+  if (/\.(pzdoc|pdn|psd|ora|png|bmp|tga|ppm|jpg|jpeg|gif|webp|dds)$/i.test(file.name)) {
     const bytes = new Uint8Array(await file.arrayBuffer());
     try {
       return addDocument(name, () => withInput(bytes, (pointer, length) => check(wasm.pz_open(pointer, length))));
