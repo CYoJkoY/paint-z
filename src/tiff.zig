@@ -166,7 +166,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
     for (0..entry_count) |_| {
         const tag = try ifd.readU16();
         const kind_number = try ifd.readU16();
-        const kind = std.meta.intToEnum(Type, kind_number) catch return error.InvalidTiff;
+        const kind = std.enums.fromInt(Type, kind_number) orelse return error.InvalidTiff;
         const count = try ifd.readU32();
         const value_offset = ifd.offset;
         _ = try ifd.take(4);
@@ -200,7 +200,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
     defer if (tile_counts.len != 0) allocator.free(tile_counts);
 
     for (entries.items) |entry| {
-        const tag: Tag = std.meta.intToEnum(Tag, entry.tag) catch continue;
+        const tag: Tag = std.enums.fromInt(Tag, entry.tag) orelse continue;
         switch (tag) {
             .image_width => width = try entry.firstInteger(base),
             .image_length => height = try entry.firstInteger(base),
@@ -208,8 +208,8 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
                 const values = try entry.integersInto(base, &bits);
                 bits_count = values.len;
             },
-            .compression => compression = std.meta.intToEnum(Compression, @as(u16, @truncate(try entry.firstInteger(base)))) catch return error.UnsupportedTiffCompression,
-            .photometric => photometric = std.meta.intToEnum(Photometric, @as(u16, @truncate(try entry.firstInteger(base)))) catch return error.UnsupportedTiff,
+            .compression => compression = std.enums.fromInt(Compression, @as(u16, @truncate(try entry.firstInteger(base)))) orelse return error.UnsupportedTiffCompression,
+            .photometric => photometric = std.enums.fromInt(Photometric, @as(u16, @truncate(try entry.firstInteger(base)))) orelse return error.UnsupportedTiff,
             .samples_per_pixel => samples = try entry.firstInteger(base),
             .rows_per_strip => rows_per_strip = try entry.firstInteger(base),
             .predictor => predictor = try entry.firstInteger(base),
