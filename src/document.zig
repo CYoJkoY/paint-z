@@ -325,10 +325,11 @@ pub const Document = struct {
             var kept = false;
             defer if (children) |*pixels| if (!kept) pixels.deinit();
             if (layer.visible and layer.opacity != 0) {
+                const clip: ?Clip = if (layer.clipping) clip_base else null;
                 if (children) |pixels| {
-                    try compositeSurface(&result, pixels, 0, 0, layer.mode, layer.opacity, clip_base);
+                    try compositeSurface(&result, pixels, 0, 0, layer.mode, layer.opacity, clip);
                 } else {
-                    try compositeSurface(&result, layer.pixels, horizontal_offset, vertical_offset, layer.mode, layer.opacity, clip_base);
+                    try compositeSurface(&result, layer.pixels, horizontal_offset, vertical_offset, layer.mode, layer.opacity, clip);
                 }
             }
             if (layer.clipping) continue;

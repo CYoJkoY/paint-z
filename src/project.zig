@@ -296,7 +296,8 @@ test "project v4 text opens with default style" {
     try document.setText(text, null);
     const current = try encode(std.testing.allocator, document);
     defer std.testing.allocator.free(current);
-    const legacy = try std.testing.allocator.alloc(u8, current.len - 4);
+    // Drop both the v6 clipping byte and the v5 text-style bytes.
+    const legacy = try std.testing.allocator.alloc(u8, current.len - 5);
     defer std.testing.allocator.free(legacy);
     // v4 has no clipping byte in the layer header and no text style after the content length.
     const clipping_offset = 42;
