@@ -1,6 +1,6 @@
 # Agent Note: 单调三次 Hermite 曲线插值
 
-Status: implemented; awaiting the `0.7.21` GitHub Actions run.
+Status: implemented
 
 ## Problem
 

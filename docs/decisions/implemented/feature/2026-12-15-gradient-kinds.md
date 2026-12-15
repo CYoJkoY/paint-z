@@ -1,6 +1,6 @@
 # Agent Note: Paint.NET 四种渐变几何与羽化选区
 
-Status: implemented; awaiting the `0.7.19` GitHub Actions run.
+Status: implemented
 
 ## Problem
 

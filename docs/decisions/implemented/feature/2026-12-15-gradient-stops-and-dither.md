@@ -1,6 +1,6 @@
 # Agent Note: 多色渐变停靠点与有序抖动
 
-Status: implemented; awaiting the `0.7.20` GitHub Actions run.
+Status: implemented
 
 ## Problem
 
