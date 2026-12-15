@@ -17,6 +17,25 @@ const build = spawnSync(dotnet, ['build', 'pdn-host/PaintZ.RealPdnHost/PaintZ.Re
 assert.equal(build.status, 0, `${build.stdout}\n${build.stderr}`);
 
 const host = `${output}/bin/PaintZ.RealPdnHost/debug/PaintZ.RealPdnHost.dll`;
+const fileTypeSampleBuild = spawnSync(dotnet, ['build', 'pdn-host/PaintZ.FileTypeSample/PaintZ.FileTypeSample.csproj', '--artifacts-path', output, '--nologo'], { encoding: 'utf8' });
+assert.equal(fileTypeSampleBuild.status, 0, `${fileTypeSampleBuild.stdout}\n${fileTypeSampleBuild.stderr}`);
+const fileTypeSample = `${output}/bin/PaintZ.FileTypeSample/debug/PaintZ.FileTypeSample.dll`;
+const fileTypeList = spawnSync(dotnet, [host, paintNetDirectory, fileTypeSample], {
+  input: JSON.stringify({ protocolVersion: 3, action: 'filetype-list' }),
+  encoding: 'utf8',
+  env: { ...process.env, DOTNET_ReadyToRun: '0' },
+});
+assert.equal(fileTypeList.status, 0, fileTypeList.stderr);
+assert.deepEqual(JSON.parse(fileTypeList.stdout), {
+  protocolVersion: 1,
+  fileTypes: [{
+    factoryTypeName: 'PaintZ.FileTypeSample.PaintZFileTypeFactory',
+    name: 'PaintZ FileType Sample',
+    loadExtensions: ['.pzsample'],
+    saveExtensions: [],
+  }],
+});
+
 const pluginDirectory = `${output}/real-plugin`;
 mkdirSync(pluginDirectory, { recursive: true });
 const pluginCopy = `${pluginDirectory}/Flip.dll`;
@@ -207,7 +226,7 @@ function checkSamplePixels(run, sample, names) {
   });
   assert.equal(vertical.status, 0, vertical.stderr);
   assert.deepEqual([...Buffer.from(JSON.parse(vertical.stdout).pixels, 'base64')], [1, 2, 3, 255, 1, 2, 3, 255]);
-  console.log('PASS: classic effect catalog, independent DLL, pixel output, dependency and constructor failures');
+  console.log('PASS: classic effects and FileType factory discovery, independent DLL, pixel output and failure handling');
 }
 
 if (process.env.PAINTZ_CLI || process.env.PAINTZ_REQUIRE_PDN_SAMPLES === '1') {
