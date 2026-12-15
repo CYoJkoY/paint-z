@@ -223,6 +223,15 @@ try {
   const gradientLuma = (column) => gradientPixels[(16 * 320 + column) * 4];
   assert.ok(gradientLuma(16) < gradientLuma(24), 'Radial gradient brightens away from the start point');
   assert.ok(gradientLuma(24) < gradientLuma(31), 'Radial gradient keeps rising toward the end point');
+  const originalGradientPixels = gradientPixels;
+  await page.mouse.move(gradientBounds.x + 30 * gradientBounds.width / 320, gradientBounds.y + 16 * gradientBounds.height / 240);
+  await page.mouse.down();
+  await page.mouse.move(gradientBounds.x + 40 * gradientBounds.width / 320, gradientBounds.y + 16 * gradientBounds.height / 240, { steps: 3 });
+  await page.mouse.up();
+  const adjustedGradientPixels = await page.evaluate(() => [...document.getElementById('canvas').getContext('2d').getImageData(0, 0, 320, 240).data]);
+  assert.notDeepEqual(adjustedGradientPixels, originalGradientPixels, 'Dragging a released gradient endpoint reapplies its saved gradient');
+  await command({ op: 'undo' });
+  assert.deepEqual(await page.evaluate(() => [...document.getElementById('canvas').getContext('2d').getImageData(0, 0, 320, 240).data]), originalGradientPixels, 'Endpoint adjustment is one undoable history step');
   await command({ op: 'undo' });
   await page.locator('#gradient-type').selectOption('diamond');
   await page.locator('#gradient-repeat').selectOption('mirror');

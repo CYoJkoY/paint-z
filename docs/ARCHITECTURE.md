@@ -275,6 +275,12 @@ result before committing it.
   alpha to the inverse of the secondary colour's alpha (Paint.NET transparency
   mode) without touching RGB; `reverse` swaps the two ends, mirroring Paint.NET's
   right-button drag.
+- The browser retains the last gradient's endpoints and option snapshot while
+  the gradient tool remains selected. Dragging either endpoint reapplies the
+  same gradient parameters as one new history operation; the core command and
+  non-browser interfaces remain stateless.
+  Undo, redo, history jumps, tool changes and document switches discard the
+  handles so they never describe pixels that are no longer on the canvas.
 - `cloneStamp` copies from a snapshot of the surface so overlapping source and
   destination regions do not smear.
 - `retouch` implements both the healing brush (`healing = true`, sampling an
