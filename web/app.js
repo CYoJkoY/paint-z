@@ -456,6 +456,7 @@ function selectTool(tool) {
   element('strength-label').hidden = !['dodge', 'liquify'].includes(tool);
   element('tone-range-label').hidden = tool !== 'dodge';
   element('liquify-mode-label').hidden = tool !== 'liquify';
+  element('gradient-type-label').hidden = tool !== 'gradient';
   element('grid-controls').hidden = tool !== 'grid_warp';
   element('tool-name').textContent = tools.find(([value]) => value === tool)[1];
   overlay.style.cursor = tool === 'hand' ? 'grab' : tool === 'text' ? 'text' : 'crosshair';
@@ -504,7 +505,7 @@ function point(event) {
 function brushSettings() {
   return { color: element('color').value, secondary: element('secondary').value, diameter: +element('diameter').value, hardness: +element('hardness').value / 100,
     opacity: Math.round(+element('brush-opacity').value * 2.55), filled: element('filled').checked, tolerance: +element('tolerance').value, contiguous: element('contiguous').checked,
-    sample_merged: element('sample-layer').value === 'merged', sample_layer_id: element('sample-layer').value.startsWith('layer:') ? +element('sample-layer').value.slice(6) : null, strength: +element('strength').value / 100, tone_range: element('tone-range').value, liquify_mode: element('liquify-mode').value };
+    sample_merged: element('sample-layer').value === 'merged', sample_layer_id: element('sample-layer').value.startsWith('layer:') ? +element('sample-layer').value.slice(6) : null, strength: +element('strength').value / 100, tone_range: element('tone-range').value, liquify_mode: element('liquify-mode').value, gradient_kind: element('gradient-type').value };
 }
 
 function gestureCommand() {
@@ -978,7 +979,7 @@ function setZoom(value) {
 }
 
 const preferenceKey = 'paint-z.preferences';
-const preferenceFields = ['color', 'secondary', 'diameter', 'hardness', 'brush-opacity', 'tolerance', 'filled', 'contiguous', 'clone-aligned', 'strength', 'tone-range', 'liquify-mode', 'combine'];
+const preferenceFields = ['color', 'secondary', 'diameter', 'hardness', 'brush-opacity', 'tolerance', 'filled', 'contiguous', 'clone-aligned', 'strength', 'tone-range', 'liquify-mode', 'gradient-type', 'combine'];
 
 function readPreferences() {
   try {

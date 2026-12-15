@@ -40,7 +40,7 @@ const usage =
     \\  rect <#rrggbb[aa]> <left> <top> <right> <bottom> [filled]
     \\  ellipse <#rrggbb[aa]> <left> <top> <right> <bottom> [filled]
     \\  flood <x> <y> <#rrggbb[aa]> [tolerance]
-    \\  gradient <#rrggbb[aa]> <#rrggbb[aa]> <x1> <y1> <x2> <y2>
+    \\  gradient <#rrggbb[aa]> <#rrggbb[aa]> <x1> <y1> <x2> <y2> [linear|radial|reflected|conic]
     \\  resize <width> <height> [nearest|bilinear|bicubic]
     \\  crop <left> <top> <right> <bottom>
     \\  flip-h | flip-v | rotate
@@ -339,13 +339,13 @@ fn applyLine(init: std.process.Init, editor: *paintz.Editor, line: []const u8, a
         _ = try paintz.tools.floodFill(try document.editablePixels(), try parseNumber(i32, arguments[1]), try parseNumber(i32, arguments[2]), .{ .color = try parseColor(arguments[3]), .mask = if (document.selection) |*selection| selection else null }, if (count >= 4) try parseNumber(u8, arguments[4]) else 0);
     } else if (std.mem.eql(u8, command, "gradient")) {
         try requireArguments(6, count);
-        try paintz.tools.gradientMasked(try document.editablePixels(), .{
+        try paintz.tools.gradientMaskedKind(try document.editablePixels(), .{
             .horizontal = try parseFloat(arguments[3]),
             .vertical = try parseFloat(arguments[4]),
         }, .{
             .horizontal = try parseFloat(arguments[5]),
             .vertical = try parseFloat(arguments[6]),
-        }, try parseColor(arguments[1]), try parseColor(arguments[2]), null, if (document.selection) |*selection| selection else null);
+        }, try parseColor(arguments[1]), try parseColor(arguments[2]), null, if (document.selection) |*selection| selection else null, if (count >= 7) std.meta.stringToEnum(paintz.tools.GradientKind, arguments[7]) orelse return error.InvalidGradientKind else .linear);
     } else if (std.mem.eql(u8, command, "resize")) {
         try requireArguments(2, count);
         try paintz.transform.document(document, .{ .resize = .{
