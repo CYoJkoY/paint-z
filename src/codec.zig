@@ -456,6 +456,7 @@ pub fn encode(allocator: Allocator, source: Surface, format: Format) ![]u8 {
         .jpeg => jpeg.encode(allocator, source, 92),
         .gif => gif.encode(allocator, source),
         .webp => webp.encode(allocator, source),
+        .dds => dds.encode(allocator, source),
     };
 }
 
@@ -467,6 +468,7 @@ pub const Format = enum {
     jpeg,
     gif,
     webp,
+    dds,
 
     pub fn fromPath(path: []const u8) ?Format {
         const extension = std.fs.path.extension(path);
@@ -477,6 +479,7 @@ pub const Format = enum {
         if (std.ascii.eqlIgnoreCase(extension, ".jpg") or std.ascii.eqlIgnoreCase(extension, ".jpeg")) return .jpeg;
         if (std.ascii.eqlIgnoreCase(extension, ".gif")) return .gif;
         if (std.ascii.eqlIgnoreCase(extension, ".webp")) return .webp;
+        if (std.ascii.eqlIgnoreCase(extension, ".dds")) return .dds;
         return null;
     }
 };

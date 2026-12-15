@@ -340,7 +340,8 @@ channel prefix codes and backward references for repeated pixels. CLI and Wasm
 use the same codecs. The browser delegates lossy and animated WebP to its image
 decoder. See the [WebP codec decision](decisions/implemented/feature/2026-12-14-native-webp.md).
 `src/dds.zig` decodes masked 24/32-bit RGB and DXT1/DXT3/DXT5 2D textures;
-DX10 headers, arrays, cubemaps, volume textures and export are unsupported.
+DX10 headers, arrays, cubemaps and volume textures are unsupported. `encode`
+writes an uncompressed 32-bit BGRA texture with the standard DDS header.
 `src/tiff.zig` decodes baseline single-IFD TIFF strips: uncompressed, LZW and
 PackBits, horizontal predictor 2, 1/2/4-bit grayscale or palette, 8/16-bit
 grayscale/RGB/RGBA/palette samples, and orientations 1-8. It rejects tiled,
