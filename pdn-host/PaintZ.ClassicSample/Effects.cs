@@ -85,4 +85,27 @@ public sealed class TypedPropertyProbe : PropertyBasedEffect
 
 public enum EffectTint { Red, Green = 5, Blue = 9 }
 
+public sealed class VectorOffset : PropertyBasedEffect
+{
+    public VectorOffset() : base("Vector Offset", (Image?)null, null, new EffectOptions()) { }
+
+    protected override PropertyCollection OnCreatePropertyCollection() => new(
+    [
+        new DoubleVectorProperty("Offset", new(0, 0), new(-1, -2), new(1, 2)),
+    ]);
+
+    protected override void OnRender(Rectangle[] regions, int startIndex, int length)
+    {
+        var offset = Token.GetProperty<DoubleVectorProperty>("Offset");
+        var horizontal = (int)Math.Round(offset.ValueX, MidpointRounding.AwayFromZero);
+        var vertical = (int)Math.Round(offset.ValueY, MidpointRounding.AwayFromZero);
+        var source = SrcArgs.Surface;
+        foreach (var region in regions.AsSpan(startIndex, length))
+        for (var row = region.Top; row < region.Bottom; row++)
+        for (var column = region.Left; column < region.Right; column++)
+            DstArgs.Surface[column, row] = source[Math.Clamp(column - horizontal, 0, source.Width - 1),
+                Math.Clamp(row - vertical, 0, source.Height - 1)];
+    }
+}
+
 public sealed class Unrelated { }

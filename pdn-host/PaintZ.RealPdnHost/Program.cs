@@ -131,9 +131,35 @@ static void Validate(Request request)
     if (request.Action == "describe") return;
     if (request.Width is < 1 or > maximumDimension || request.Height is < 1 or > maximumDimension) throw new InvalidDataException("Invalid image dimensions.");
     if (request.Roi.X < 0 || request.Roi.Y < 0 || request.Roi.Width < 1 || request.Roi.Height < 1 || request.Roi.X > request.Width - request.Roi.Width || request.Roi.Y > request.Height - request.Roi.Height) throw new InvalidDataException("Invalid region of interest.");
-    if (request.Properties.Count > 128 || request.Properties.Any(property => property.Key.Length is < 1 or > 128 || property.Value.ValueKind is not (JsonValueKind.Number or JsonValueKind.String or JsonValueKind.True or JsonValueKind.False))) throw new InvalidDataException("Invalid effect properties.");
+    if (request.Properties.Count > 128 || request.Properties.Any(property => property.Key.Length is < 1 or > 128 || property.Value.ValueKind is not (JsonValueKind.Number or JsonValueKind.String or JsonValueKind.True or JsonValueKind.False or JsonValueKind.Array))) throw new InvalidDataException("Invalid effect properties.");
     var expectedBytes = checked((long)request.Width * request.Height * 4);
     if (expectedBytes > maximumBytes || Convert.FromBase64String(request.Pixels).LongLength != expectedBytes) throw new InvalidDataException("Invalid RGBA buffer length.");
+}
+
+static bool IsDoubleVector(object property) => property.GetType().FullName == "PaintDotNet.PropertySystem.DoubleVectorProperty";
+
+static double[] ReadAxes(object property, string prefix) =>
+    [ReadNumericBound(property, prefix + "X") ?? throw new InvalidDataException("Missing horizontal vector component."),
+     ReadNumericBound(property, prefix + "Y") ?? throw new InvalidDataException("Missing vertical vector component.")];
+
+static void SetVector(object property, string name, JsonElement value)
+{
+    if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() != 2)
+        throw new InvalidDataException($"Property '{name}' requires a two-number array.");
+    var minima = ReadAxes(property, "MinValue");
+    var maxima = ReadAxes(property, "MaxValue");
+    var components = new double[2];
+    for (var axis = 0; axis < components.Length; axis++)
+    {
+        if (value[axis].ValueKind != JsonValueKind.Number || !value[axis].TryGetDouble(out var number) ||
+            !double.IsFinite(number) || number < minima[axis] || number > maxima[axis])
+            throw new InvalidDataException($"Invalid component {axis} for '{name}'.");
+        components[axis] = number;
+    }
+    property.GetType().GetProperty("ValueX")!.SetValue(property, components[0]);
+    property.GetType().GetProperty("ValueY")!.SetValue(property, components[1]);
+    if (!ReadAxes(property, "Value").SequenceEqual(components))
+        throw new InvalidDataException($"The effect rejected the vector for '{name}'.");
 }
 
 static PropertyDescriptor[] DescribeProperties(object effect, Type effectType)
@@ -155,6 +181,13 @@ static PropertyDescriptor[] DescribeProperties(object effect, Type effectType)
         if (tryGetProperty.Invoke(collection, arguments) is not true || arguments[1] is null)
             throw new InvalidDataException($"Could not inspect effect property: {name}");
         var property = arguments[1]!;
+        if (IsDoubleVector(property))
+        {
+            var defaults = ReadAxes(property, "Value");
+            descriptors.Add(new PropertyDescriptor(name, "vector2", JsonSerializer.Serialize(defaults), [], null, null,
+                defaults, ReadAxes(property, "MinValue"), ReadAxes(property, "MaxValue")));
+            continue;
+        }
         var valueProperty = property.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
             .Where(candidate => candidate.Name == "Value" && candidate.GetIndexParameters().Length == 0 && candidate.GetMethod is not null)
             .OrderByDescending(candidate => InheritanceDepth(candidate.DeclaringType))
@@ -212,6 +245,11 @@ static object? CreateConfigToken(object effect, Type effectType, Assembly effect
         arguments[1] = null;
         if (tryGetProperty.Invoke(properties, arguments) is not true || arguments[1] is null) throw new InvalidDataException($"Unknown effect property: {name}");
         var property = arguments[1]!;
+        if (IsDoubleVector(property))
+        {
+            SetVector(property, name, value);
+            continue;
+        }
         var valueProperty = property.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
             .Where(candidate => candidate.Name == "Value" && candidate.GetIndexParameters().Length == 0 && candidate.SetMethod is not null)
             .OrderByDescending(candidate => InheritanceDepth(candidate.DeclaringType))
@@ -371,7 +409,8 @@ static void UnpackBgra(uint bgra, byte[] rgba, int offset)
 sealed record Roi(int X, int Y, int Width, int Height);
 sealed record Request(int ProtocolVersion, string TypeName, int Width, int Height, Roi Roi, Dictionary<string, JsonElement> Properties, string Pixels, string Action = "render");
 sealed record Response(int ProtocolVersion, int Width, int Height, string Pixels);
-sealed record PropertyDescriptor(string Name, string Kind, string DefaultValue, string[] Choices, double? MinimumValue, double? MaximumValue);
+sealed record PropertyDescriptor(string Name, string Kind, string DefaultValue, string[] Choices, double? MinimumValue, double? MaximumValue,
+    double[]? VectorDefault = null, double[]? VectorMinimum = null, double[]? VectorMaximum = null);
 sealed record DescribeResponse(int ProtocolVersion, string TypeName, PropertyDescriptor[] Properties);
 
 sealed class EffectServiceProvider(object enumLocalizerFactory) : IServiceProvider

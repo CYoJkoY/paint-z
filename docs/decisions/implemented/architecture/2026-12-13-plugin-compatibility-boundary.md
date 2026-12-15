@@ -32,6 +32,8 @@ Paint.NET 5.2.1 便携包的 `Effects` 目录为空。两个经典插件均来�
 13. 经典效果属性按类型传递。布尔接受 JSON 布尔值及 0/1，数值属性保留原有校验。Paint.NET 的 `StaticListChoiceProperty.CreateForEnum` 返回 `Property<object>` 的子类，单看声明类型会漏掉枚举。因此发现与赋值共用当前值和同类型 `ValueChoices`，只接受列表中的成员名或底层整数。`TypedPropertyProbe` 故意使用不连续的值，CLI 集成测试验证 `Tint=Blue` 与 `Tint=9` 得到相同像素，拒绝下标 `2` 并保留已有输出。自定义 `IPaintZEffect` 仍使用数值协议。
 14. 经典宿主把声明为 `string` 的属性作为 `string` 元数据报告，并只接受 JSON 字符串赋值；空字符串也可通过 Zig 客户端协议。真实 `TypedPropertyProbe` 的 `Channel` 属性改变选中的颜色通道，CI 验证配置后的像素与非字符串输入拒绝。其他自定义引用类型仍描述为 `unsupported` 并且不能被赋值，避免把 Paint.NET 的复合类型猜测转换成字符串。
 
+15. `0.7.23` 扩展真实经典宿主的协议 3。CLI 使用 `name:=json` 显式传递数组，保留 `name=value` 的标量解析。Zig 限制数组为两个有限数，拒绝重复属性名。宿主仅对 `PaintDotNet.PropertySystem.DoubleVectorProperty` 读取 `ValueX/Y`、`MinValueX/Y`、`MaxValueX/Y`。两个轴均通过范围校验后才写入并回读，失败时丢弃配置。`pdn-describe` 返回机器可读的默认向量和每轴边界，Zig 拒绝缺失、非有限或相互矛盾的边界。直接使用 Paint.NET 公共属性避免依赖不同版本的向量内部存储。示例 `VectorOffset` 和 `tests/pdn-real.mjs` 验证两个方向与越界回滚。其余复合属性仍不支持。
+
 ## Alternatives considered
 
 - 直接把 `PaintDotNet.*` 替代类型嵌入 Zig 核心：会让 CLR 生命周期和兼容代码污染平台无关核心，浏览器与 Wasm 也无法承载任意 .NET 程序集，因此保留为隔离宿主。
