@@ -93,6 +93,12 @@ dialog h2 { font-size: 19px; margin-bottom: 20px; }
 dialog label { display: flex; justify-content: space-between; margin: 12px 0; }
 dialog textarea { width: 100%; resize: vertical; }
 dialog input[type="number"] { width: 100px; }
+#curve-graph { display: block; margin: 0 auto; width: min(273px, 100%, 39vh); background: #16191c; touch-action: none; cursor: crosshair; }
+#curve-graph[hidden] { display: none; }
+#curve-graph:focus-visible { outline: 1px solid #97acbf; outline-offset: 2px; }
+.curve-tools { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; font-variant-numeric: tabular-nums; }
+#curve-help { color: #acb3ba; line-height: 1.5; }
+#curve-error { color: #ffada6; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
 button.primary { background: var(--accent); color: #fff; border-color: #e2695f; }
 dl { display: grid; grid-template-columns: 1fr 1.4fr; gap: 10px; font-size: 11px; }

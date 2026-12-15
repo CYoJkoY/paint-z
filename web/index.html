@@ -79,7 +79,27 @@
   <dialog id="new-dialog"><form method="dialog"><h2 id="size-title">新建图像</h2><label>宽度 <input id="new-width" type="number" min="1" max="32768" value="800" required></label><label>高度 <input id="new-height" type="number" min="1" max="32768" value="600" required></label><label id="filter-label" hidden>重采样 <select id="filter"><option value="bilinear">双线性（透明度校正）</option><option value="bicubic">双三次（平滑细节）</option><option value="nearest">最近邻（像素画）</option></select></label><p>最多 6400 万像素。大画布和多图层会占用更多内存。</p><div class="dialog-actions"><button value="cancel" formnovalidate>取消</button><button value="ok" class="primary">确定</button></div></form></dialog>
   <dialog id="transform-dialog"><form method="dialog"><h2>选区自由变换</h2><label>水平缩放 % <input id="transform-scale-x" type="number" min="-100000" max="100000" value="100" step="1" required></label><label>垂直缩放 % <input id="transform-scale-y" type="number" min="-100000" max="100000" value="100" step="1" required></label><label>旋转角度 <input id="transform-angle" type="number" value="0" step="1" required></label><label>重采样 <select id="transform-filter"><option value="bicubic">双三次</option><option value="bilinear">双线性</option><option value="nearest">最近邻</option></select></label><label><input id="transform-mask-only" type="checkbox">只变换选区边界，不移动像素</label><p>负缩放值用于镜像；移动工具可平移，拖选区边框角点可缩放。角度以选区中心为轴。</p><div class="dialog-actions"><button value="cancel" formnovalidate>取消</button><button value="ok" class="primary">应用变换</button></div></form></dialog>
   <dialog id="text-dialog"><form method="dialog"><h2>可编辑文字层</h2><textarea id="text-content" rows="5" placeholder="输入文字，支持中文和多行" aria-label="文字内容"></textarea><label>字体 <select id="text-font"><option value="sans_serif">无衬线</option><option value="serif">衬线</option><option value="monospace">等宽</option></select></label><label>字号 <input id="text-size" type="number" min="1" max="4096" value="28" required></label><label><input id="text-bold" type="checkbox"> 粗体</label><label><input id="text-italic" type="checkbox"> 斜体</label><label>对齐 <select id="text-alignment"><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select></label><label>X <input id="text-x" type="number" value="0" required></label><label>Y <input id="text-y" type="number" value="0" required></label><p>工程保存文字内容、样式和渲染像素；位置按所选对齐方式定位。</p><div class="dialog-actions"><button value="cancel">取消</button><button value="ok" class="primary">应用文字</button></div></form></dialog>
-      <dialog id="effects-dialog"><form method="dialog"><h2>调整与效果</h2><label>效果 <select id="effect-kind"></select></label><label>通道 <select id="curve-channel"><option value="rgb">RGB</option><option value="red">红</option><option value="green">绿</option><option value="blue">蓝</option></select></label><label class="wide">曲线控制点 <input id="curve-points" value="0:0 128:128 255:255" spellcheck="false"></label><label>强度 <input id="effect-amount" type="number" step="0.1" value="0"></label><label>输入黑场 <input id="effect-black" type="number" min="0" max="254" value="0"></label><label>输入白场 <input id="effect-white" type="number" min="1" max="255" value="255"></label><label>伽马 <input id="effect-gamma" type="number" min="0.1" max="10" step="0.1" value="1"></label><label>半径 <input id="effect-radius" type="number" min="1" max="32" value="2"></label><label>随机种子 <input id="effect-seed" type="number" min="0" step="1" value="1"></label><p>曲线控制点写作「输入:输出」，2 至 32 个，首个必须为 0、末个必须为 255，按输入递增，以单调三次 Hermite 样条平滑插值（不会越过相邻控制点）。后台预览可中止，取消时不会改动历史。</p><div class="dialog-actions"><button value="cancel">取消</button><button value="ok" class="primary">应用</button></div></form></dialog>
+      <dialog id="effects-dialog"><form method="dialog">
+        <h2>调整与效果</h2>
+        <label>效果 <select id="effect-kind"></select></label>
+        <div id="curve-editor" hidden>
+          <label>通道 <select id="curve-channel"><option value="rgb">RGB</option><option value="red">红</option><option value="green">绿</option><option value="blue">蓝</option></select></label>
+          <canvas id="curve-graph" width="546" height="546" tabindex="0" aria-label="曲线控制点图" aria-describedby="curve-help"></canvas>
+          <div class="curve-tools"><output id="curve-position"></output><button type="button" id="curve-reset">重置曲线</button></div>
+          <label class="wide">输入:输出 <input id="curve-points" value="0:0 128:128 255:255" spellcheck="false" aria-describedby="curve-error"></label>
+          <div id="curve-error" role="alert"></div>
+          <p id="curve-help">点击添加，拖动或用方向键微调。右键或 Delete 删除中间点。最多 32 个点。</p>
+        </div>
+        <div id="effect-settings">
+          <label>强度 <input id="effect-amount" type="number" step="0.1" value="0"></label>
+          <label>输入黑场 <input id="effect-black" type="number" min="0" max="254" value="0"></label>
+          <label>输入白场 <input id="effect-white" type="number" min="1" max="255" value="255"></label>
+          <label>伽马 <input id="effect-gamma" type="number" min="0.1" max="10" step="0.1" value="1"></label>
+          <label>半径 <input id="effect-radius" type="number" min="1" max="32" value="2"></label>
+          <label>随机种子 <input id="effect-seed" type="number" min="0" step="1" value="1"></label>
+        </div>
+        <div class="dialog-actions"><button value="cancel" formnovalidate>取消</button><button value="ok" class="primary">应用</button></div>
+      </form></dialog>
   <dialog id="export-dialog"><form method="dialog">
     <h2>导出</h2>
     <label>格式 <select id="export-format">
