@@ -1,5 +1,7 @@
 using System.Drawing;
 using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Text.Json;
 
@@ -134,9 +136,8 @@ static FileTypeDescriptor[] DescribeFileTypes(Assembly pluginAssembly, Assembly 
     var factoryContract = fileTypesAssembly.GetType("PaintDotNet.FileTypes.IFileTypeFactory", throwOnError: true)!;
     var hostContract = fileTypesAssembly.GetType("PaintDotNet.FileTypes.IFileTypeHost", throwOnError: true)!;
     var servicesContract = fileTypesAssembly.GetType("PaintDotNet.FileTypes.IFileTypeServiceProvider", throwOnError: true)!;
-    var host = DispatchProxy.Create(hostContract, typeof(PdnHostProxy));
-    var services = DispatchProxy.Create(servicesContract, typeof(PdnHostProxy));
-    ((PdnHostProxy)host).Services = services;
+    var services = CreateFileTypeProxy(servicesContract, null);
+    var host = CreateFileTypeProxy(hostContract, services);
     var descriptors = new List<FileTypeDescriptor>();
 
     foreach (var factoryType in pluginAssembly.GetExportedTypes()
@@ -172,6 +173,64 @@ static string[] ReadStringList(object? value)
     if (value is not System.Collections.IEnumerable values) return [];
     return values.Cast<object?>().Select(item => item as string ??
         throw new InvalidDataException("A FileType extension must be a string.")).ToArray();
+}
+
+static object CreateFileTypeProxy(Type contract, object? services)
+{
+    var assemblyName = new AssemblyName($"PaintZ.FileTypeProxy.{Guid.NewGuid():N}");
+    var assembly = AssemblyBuilder.DefineDynamicAssembly(assemblyName, AssemblyBuilderAccess.RunAndCollect);
+    var ignoreAccessChecks = typeof(IgnoresAccessChecksToAttribute).GetConstructor([typeof(string)])!;
+    foreach (var interfaceType in contract.GetInterfaces().Append(contract).Distinct())
+        assembly.SetCustomAttribute(new CustomAttributeBuilder(ignoreAccessChecks, [interfaceType.Assembly.GetName().Name!]));
+
+    var module = assembly.DefineDynamicModule(assemblyName.Name!);
+    var builder = module.DefineType($"PaintZ.Generated.{Guid.NewGuid():N}", TypeAttributes.Public | TypeAttributes.Sealed);
+    builder.AddInterfaceImplementation(contract);
+    var servicesField = builder.DefineField("services", typeof(object), FieldAttributes.Private | FieldAttributes.InitOnly);
+    var constructor = builder.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [typeof(object)]);
+    var constructorIl = constructor.GetILGenerator();
+    constructorIl.Emit(OpCodes.Ldarg_0);
+    constructorIl.Emit(OpCodes.Call, typeof(object).GetConstructor(Type.EmptyTypes)!);
+    constructorIl.Emit(OpCodes.Ldarg_0);
+    constructorIl.Emit(OpCodes.Ldarg_1);
+    constructorIl.Emit(OpCodes.Stfld, servicesField);
+    constructorIl.Emit(OpCodes.Ret);
+
+    var interfaces = contract.GetInterfaces().Append(contract).Distinct();
+    var methods = interfaces.SelectMany(type => type.GetMethods())
+        .DistinctBy(method => (method.Module.ModuleVersionId, method.MetadataToken));
+    foreach (var interfaceMethod in methods)
+    {
+        if (interfaceMethod.IsGenericMethodDefinition)
+            throw new NotSupportedException($"Generic FileType host method is not supported: {interfaceMethod}");
+
+        var parameters = interfaceMethod.GetParameters();
+        var method = builder.DefineMethod(interfaceMethod.Name,
+            MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Final | MethodAttributes.NewSlot | MethodAttributes.HideBySig |
+            (interfaceMethod.IsSpecialName ? MethodAttributes.SpecialName : 0),
+            interfaceMethod.CallingConvention, interfaceMethod.ReturnType, parameters.Select(parameter => parameter.ParameterType).ToArray());
+        var il = method.GetILGenerator();
+        if (interfaceMethod.Name == "get_Services")
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, servicesField);
+            il.Emit(OpCodes.Castclass, interfaceMethod.ReturnType);
+        }
+        else if (interfaceMethod.Name == "GetService")
+        {
+            il.Emit(OpCodes.Ldnull);
+        }
+        else if (interfaceMethod.Name != "InternalImplementationOnly" || interfaceMethod.ReturnType != typeof(void))
+        {
+            il.Emit(OpCodes.Ldstr, $"The discovery host does not provide {interfaceMethod.DeclaringType?.FullName}.{interfaceMethod.Name}.");
+            il.Emit(OpCodes.Newobj, typeof(NotSupportedException).GetConstructor([typeof(string)])!);
+            il.Emit(OpCodes.Throw);
+        }
+        il.Emit(OpCodes.Ret);
+        builder.DefineMethodOverride(method, interfaceMethod);
+    }
+
+    return Activator.CreateInstance(builder.CreateType()!, services)!;
 }
 
 static void Validate(Request request)
@@ -466,20 +525,6 @@ sealed record PropertyDescriptor(string Name, string Kind, string DefaultValue, 
 sealed record DescribeResponse(int ProtocolVersion, string TypeName, PropertyDescriptor[] Properties);
 sealed record FileTypeDescriptor(string FactoryTypeName, string Name, string[] LoadExtensions, string[] SaveExtensions);
 sealed record FileTypeListResponse(int ProtocolVersion, FileTypeDescriptor[] FileTypes);
-
-class PdnHostProxy : DispatchProxy
-{
-    public object? Services { get; set; }
-
-    protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
-    {
-        if (targetMethod?.Name == "get_Services") return Services;
-        if (targetMethod?.Name == "GetService") return null;
-        if (targetMethod?.ReturnType == typeof(void)) return null;
-        if (targetMethod?.ReturnType.IsValueType == true) return Activator.CreateInstance(targetMethod.ReturnType);
-        throw new NotSupportedException($"The discovery host does not provide {targetMethod?.DeclaringType?.FullName}.{targetMethod?.Name}.");
-    }
-}
 
 sealed class EffectServiceProvider(object enumLocalizerFactory) : IServiceProvider
 {
