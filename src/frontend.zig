@@ -85,6 +85,7 @@ pub const Command = struct {
     visible: ?bool = null,
     locked: ?bool = null,
     mode: ?core.blend.Mode = null,
+    clipping: ?bool = null,
     content: []const u8 = "",
     size: u16 = 28,
     font_family: core.FontFamily = .sans_serif,
@@ -384,6 +385,7 @@ pub const Session = struct {
                 if (command.visible) |visible| layer.visible = visible;
                 if (command.locked) |locked| layer.locked = locked;
                 if (command.mode) |mode| layer.mode = mode;
+                if (command.clipping) |clipping| layer.clipping = clipping;
             },
             .merge_down => try document.mergeDown(),
             .flatten => try document.flatten(),
@@ -486,7 +488,7 @@ pub const Session = struct {
     }
 
     pub fn state(self: Session, allocator: Allocator) ![]u8 {
-        const LayerState = struct { name: []const u8, visible: bool, locked: bool, opacity: u8, mode: core.blend.Mode, text: ?core.Text, id: u32, parent: ?u32, group: bool, offset_x: i32, offset_y: i32, thumbnail: ?[]const u8 };
+        const LayerState = struct { name: []const u8, visible: bool, locked: bool, opacity: u8, mode: core.blend.Mode, text: ?core.Text, id: u32, parent: ?u32, group: bool, clipping: bool, offset_x: i32, offset_y: i32, thumbnail: ?[]const u8 };
         const document = self.editor.document;
         const layers = try allocator.alloc(LayerState, document.layers.items.len);
         defer allocator.free(layers);
@@ -506,7 +508,7 @@ pub const Session = struct {
                 thumbnail = std.base64.standard.Encoder.encode(encoded, rgba);
                 try thumbnails.append(allocator, encoded);
             }
-            output.* = .{ .name = layer.name, .visible = layer.visible, .locked = layer.locked, .opacity = layer.opacity, .mode = layer.mode, .text = layer.text, .id = layer.id, .parent = layer.parent, .group = layer.group, .offset_x = layer.offset_x, .offset_y = layer.offset_y, .thumbnail = thumbnail };
+            output.* = .{ .name = layer.name, .visible = layer.visible, .locked = layer.locked, .opacity = layer.opacity, .mode = layer.mode, .text = layer.text, .id = layer.id, .parent = layer.parent, .group = layer.group, .clipping = layer.clipping, .offset_x = layer.offset_x, .offset_y = layer.offset_y, .thumbnail = thumbnail };
         }
         var labels = try self.editor.labels();
         defer labels.deinit(document.allocator);
