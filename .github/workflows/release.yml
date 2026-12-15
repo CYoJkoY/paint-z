@@ -269,8 +269,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y "$deb"
           package="$(dpkg-deb -f "$deb" Package)"
-          executable="$(dpkg-query -L "$package" | grep -E '/paint-z-desktop$' | head -n 1)"
-          test -n "$executable"
+          executable="$(readlink -f /usr/bin/paint-z-desktop)"
+          test -x "$executable"
           desktop_file="$(dpkg-query -L "$package" | grep -E '/applications/.*\.desktop$' | head -n 1)"
           test -f "$desktop_file"
           xvfb-run -a "$executable" --no-sandbox --smoke-test
