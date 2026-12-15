@@ -261,6 +261,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a "$appimage" --no-sandbox --smoke-test
           deb="$(find desktop/dist -maxdepth 1 -name '*.deb' -print -quit)"
           test -n "$deb"
+          deb="$(realpath "$deb")"
           dpkg-deb -c "$deb" > "$RUNNER_TEMP/paint-z-deb-contents.txt"
           grep -E '/paint-z-desktop$' "$RUNNER_TEMP/paint-z-deb-contents.txt" >/dev/null
           grep -E '/applications/.*\.desktop$' "$RUNNER_TEMP/paint-z-deb-contents.txt" >/dev/null
