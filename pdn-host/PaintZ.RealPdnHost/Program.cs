@@ -467,7 +467,7 @@ sealed record DescribeResponse(int ProtocolVersion, string TypeName, PropertyDes
 sealed record FileTypeDescriptor(string FactoryTypeName, string Name, string[] LoadExtensions, string[] SaveExtensions);
 sealed record FileTypeListResponse(int ProtocolVersion, FileTypeDescriptor[] FileTypes);
 
-sealed class PdnHostProxy : DispatchProxy
+class PdnHostProxy : DispatchProxy
 {
     public object? Services { get; set; }
 
