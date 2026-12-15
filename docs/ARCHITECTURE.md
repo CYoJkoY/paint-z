@@ -59,6 +59,11 @@ Named brush presets (diameter, hardness, opacity) live in browser
 `localStorage` under `paint-z.brush-presets`; they configure the tool options
 only and never enter the document or its history.
 
+Named curve presets (per-channel control points) live in browser
+`localStorage` under `paint-z.curve-presets` as `{name, points}` entries;
+invalid entries are ignored, and like brush presets they only fill the curve
+editor and never enter the document or its history.
+
 Session preferences live under `paint-z.preferences`: zoom, pixel grid, the
 foreground/background colours, the selected tool, and the shared tool options
 (diameter, hardness, opacity, tolerance, fill mode, sample mode, dodge/burn
@@ -347,6 +352,9 @@ are applied as an ordered effect pipeline: input levels first, then the RGB
 master curve, then individual channels. Black point, white point and gamma
 participate in the same single-step preview and commit. The browser histogram
 panel can show any single channel or luminance, not just the combined view.
+Curves saved from the editor persist under `paint-z.curve-presets` and appear
+as additional presets that can be reloaded or deleted, and an overlay toggle
+controls whether the inactive channels are drawn behind the edited one.
 
 `levelsTable` feeds both the renderer and `pz_levels_table`. The graph shows
 the input composite histogram and each transfer function separately. The

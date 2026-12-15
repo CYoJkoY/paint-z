@@ -8,6 +8,14 @@ const presets = {
   contrast: '0:0 64:42 192:213 255:255',
   negative: '0:255 255:0',
 };
+const customPresetKey = 'paint-z.curve-presets';
+
+function customPresets() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(customPresetKey));
+    return Array.isArray(stored) ? stored.filter((item) => typeof item?.name === 'string' && parsePoints(item.points ?? '')) : [];
+  } catch { return []; }
+}
 
 function parsePoints(text) {
   const pairs = text.trim().split(/\s+/);
@@ -37,6 +45,25 @@ export function createCurveEditor({ element, wasm, resultBytes, check, withInput
   let points = curves[activeChannel];
   let dragging = null;
   let selected = 1;
+
+  function renderPresets() {
+    const select = element('curve-preset');
+    for (const option of [...select.options].filter((option) => option.dataset.custom === 'true')) option.remove();
+    for (const preset of customPresets()) {
+      const option = new Option(preset.name, `custom:${preset.name}`);
+      option.dataset.custom = 'true';
+      select.append(option);
+    }
+    const matching = Object.keys(presets).find((key) => presets[key] === field.value);
+    const custom = customPresets().find((preset) => preset.points === field.value);
+    select.value = matching ?? (custom ? `custom:${custom.name}` : 'custom');
+    element('curve-preset-delete').disabled = !select.value.startsWith('custom:');
+  }
+
+  function presetPoints(value) {
+    if (!value.startsWith('custom:')) return parsePoints(presets[value]);
+    return parsePoints(customPresets().find((preset) => preset.name === value.slice(7))?.points ?? '');
+  }
 
   const toCanvas = ({ input, output }) => ({
     x: edge + input / 255 * (graph.width - edge * 2),
@@ -103,8 +130,9 @@ export function createCurveEditor({ element, wasm, resultBytes, check, withInput
       context.setLineDash([]);
     }
     if (!editable()) return;
+    const overlay = element('curve-channel-overlay').checked;
     for (const channel of channels) {
-      if (channel !== activeChannel) plot(table(curves[channel]), colors[channel], 2);
+      if (channel !== activeChannel && (overlay || channel === 'rgb')) plot(table(curves[channel]), colors[channel], 2);
     }
     plot(table(points), colors[activeChannel], 3);
 
@@ -125,7 +153,7 @@ export function createCurveEditor({ element, wasm, resultBytes, check, withInput
     field.value = format();
     field.setCustomValidity('');
     field.setAttribute('aria-invalid', 'false');
-    element('curve-preset').value = Object.keys(presets).find((key) => presets[key] === field.value) ?? 'custom';
+    renderPresets();
     selected = Math.min(selected, points.length - 1);
     position(points[selected]);
     draw();
@@ -177,8 +205,28 @@ export function createCurveEditor({ element, wasm, resultBytes, check, withInput
     publish();
   });
   element('curve-preset').addEventListener('change', (event) => {
-    points = parsePoints(presets[event.target.value]);
+    const parsed = presetPoints(event.target.value);
+    if (!parsed) return;
+    points = parsed;
     selected = 1;
+    publish();
+  });
+  element('curve-channel-overlay').addEventListener('change', draw);
+  element('curve-preset-save').addEventListener('click', () => {
+    const name = element('curve-preset-name').value.trim();
+    if (!name) { element('curve-preset-name').focus(); return; }
+    const stored = customPresets().filter((preset) => preset.name !== name);
+    stored.push({ name, points: format() });
+    try { localStorage.setItem(customPresetKey, JSON.stringify(stored)); } catch { return; }
+    element('curve-preset-name').value = '';
+    renderPresets();
+    element('curve-preset').value = `custom:${name}`;
+    element('curve-preset-delete').disabled = false;
+  });
+  element('curve-preset-delete').addEventListener('click', () => {
+    const value = element('curve-preset').value;
+    if (!value.startsWith('custom:')) return;
+    try { localStorage.setItem(customPresetKey, JSON.stringify(customPresets().filter((preset) => preset.name !== value.slice(7)))); } catch { return; }
     publish();
   });
 
@@ -261,7 +309,7 @@ export function createCurveEditor({ element, wasm, resultBytes, check, withInput
       selected = Math.min(selected, points.length - 1);
       position(points[selected]);
     }
-    element('curve-preset').value = 'custom';
+    renderPresets();
     draw();
     onInput();
   });
@@ -273,6 +321,7 @@ export function createCurveEditor({ element, wasm, resultBytes, check, withInput
   });
   element('curve-reset').addEventListener('click', reset);
 
+  renderPresets();
   return {
     sync(fresh) {
       dragging = null;

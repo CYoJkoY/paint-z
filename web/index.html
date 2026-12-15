@@ -89,7 +89,10 @@
         </fieldset>
         <div id="curve-editor" hidden>
           <div class="curve-controls" id="curve-controls"><label>编辑通道 <select id="curve-channel"><option value="rgb">RGB 总曲线</option><option value="red">红色</option><option value="green">绿色</option><option value="blue">蓝色</option></select></label>
-          <label>预设 <select id="curve-preset"><option value="custom" disabled>自定义</option><option value="linear">线性</option><option value="lighten">提亮</option><option value="darken">压暗</option><option value="contrast">S 形对比</option><option value="negative">反相</option></select></label></div>
+          <label>预设 <select id="curve-preset"><option value="custom" disabled>自定义</option><option value="linear">线性</option><option value="lighten">提亮</option><option value="darken">压暗</option><option value="contrast">S 形对比</option><option value="negative">反相</option></select></label>
+          <label class="wide">预设名称 <input id="curve-preset-name" maxlength="64" placeholder="保存当前曲线"></label>
+          <div class="curve-preset-actions"><button type="button" id="curve-preset-save">保存预设</button><button type="button" id="curve-preset-delete" disabled>删除自定义预设</button></div>
+          <label class="wide"><input id="curve-channel-overlay" type="checkbox" checked>叠加显示其他 RGB 通道</label></div>
           <canvas id="curve-graph" width="546" height="546" tabindex="0" aria-label="曲线控制点图" aria-describedby="curve-help"></canvas>
           <div id="curve-editing">
           <div class="curve-tools"><output id="curve-position"></output><button type="button" id="curve-reset">重置当前通道</button></div>
