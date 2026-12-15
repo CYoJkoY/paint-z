@@ -107,6 +107,8 @@ jobs:
     permissions:
       actions: read
       contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
     steps:
       - name: Download all release archives
         env:
