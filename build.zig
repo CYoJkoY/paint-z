@@ -3,11 +3,14 @@ const std = @import("std");
 pub fn build(builder: *std.Build) void {
     const target = builder.standardTargetOptions(.{});
     const optimize = builder.standardOptimizeOption(.{});
+    const package = @import("build.zig.zon");
     const core = builder.addModule("paintz", .{
         .root_source_file = builder.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
     });
+    const build_options = builder.addOptions();
+    build_options.addOption([]const u8, "version", package.version);
     const frontend_module = builder.createModule(.{
         .root_source_file = builder.path("src/frontend.zig"),
         .target = target,
@@ -20,7 +23,7 @@ pub fn build(builder: *std.Build) void {
             .root_source_file = builder.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{ .{ .name = "paintz", .module = core }, .{ .name = "frontend", .module = frontend_module } },
+            .imports = &.{ .{ .name = "paintz", .module = core }, .{ .name = "frontend", .module = frontend_module }, .{ .name = "build_options", .module = build_options.createModule() } },
         }),
     });
     builder.installArtifact(executable);

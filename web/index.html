@@ -82,19 +82,26 @@
       <dialog id="effects-dialog"><form method="dialog">
         <h2>调整与效果</h2>
         <label>效果 <select id="effect-kind"></select></label>
+        <fieldset id="levels-settings" hidden><legend>输入色阶</legend>
+          <label>黑场 <input id="effect-black" type="number" min="0" max="254" value="0" required></label>
+          <label>白场 <input id="effect-white" type="number" min="1" max="255" value="255" required></label>
+          <label>伽马 <input id="effect-gamma" type="number" min="0.1" max="10" step="0.1" value="1" required></label>
+        </fieldset>
         <div id="curve-editor" hidden>
-          <label>通道 <select id="curve-channel"><option value="rgb">RGB</option><option value="red">红</option><option value="green">绿</option><option value="blue">蓝</option></select></label>
+          <div class="curve-controls" id="curve-controls"><label>编辑通道 <select id="curve-channel"><option value="rgb">RGB 总曲线</option><option value="red">红色</option><option value="green">绿色</option><option value="blue">蓝色</option></select></label>
+          <label>预设 <select id="curve-preset"><option value="custom" disabled>自定义</option><option value="linear">线性</option><option value="lighten">提亮</option><option value="darken">压暗</option><option value="contrast">S 形对比</option><option value="negative">反相</option></select></label></div>
           <canvas id="curve-graph" width="546" height="546" tabindex="0" aria-label="曲线控制点图" aria-describedby="curve-help"></canvas>
-          <div class="curve-tools"><output id="curve-position"></output><button type="button" id="curve-reset">重置曲线</button></div>
+          <div id="curve-editing">
+          <div class="curve-tools"><output id="curve-position"></output><button type="button" id="curve-reset">重置当前通道</button></div>
           <label class="wide">输入:输出 <input id="curve-points" value="0:0 128:128 255:255" spellcheck="false" aria-describedby="curve-error"></label>
+          <p id="curve-help">点击添加，拖动或用方向键微调。右键或 Delete 删除中间点。虚线表示输入色阶。</p>
+          </div>
           <div id="curve-error" role="alert"></div>
-          <p id="curve-help">点击添加，拖动或用方向键微调。右键或 Delete 删除中间点。最多 32 个点。</p>
+          <div class="curve-tools"><span>输出直方图 · 合成图</span><button type="button" id="adjustment-reset">全部重置</button></div>
+          <canvas id="adjustment-histogram" width="256" height="64" aria-label="调整预览直方图"></canvas>
         </div>
         <div id="effect-settings">
           <label>强度 <input id="effect-amount" type="number" step="0.1" value="0"></label>
-          <label>输入黑场 <input id="effect-black" type="number" min="0" max="254" value="0"></label>
-          <label>输入白场 <input id="effect-white" type="number" min="1" max="255" value="255"></label>
-          <label>伽马 <input id="effect-gamma" type="number" min="0.1" max="10" step="0.1" value="1"></label>
           <label>半径 <input id="effect-radius" type="number" min="1" max="32" value="2"></label>
           <label>随机种子 <input id="effect-seed" type="number" min="0" step="1" value="1"></label>
         </div>

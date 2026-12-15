@@ -23,9 +23,14 @@ self.onmessage = ({ data }) => {
     inputLength = bytes.length;
     if (!inputPointer) throw new Error('预览内存不足');
     new Uint8Array(wasm.memory.buffer, inputPointer, inputLength).set(bytes);
-    if (!wasm.pz_preview(inputPointer, inputLength, 0, 0)) throw new Error(decoder.decode(resultBytes()));
+    if (!wasm.pz_apply(inputPointer, inputLength, 0, 0) || !wasm.pz_render()) throw new Error(decoder.decode(resultBytes()));
     const pixels = resultBytes();
-    self.postMessage({ width: data.width, height: data.height, pixels }, [pixels.buffer]);
+    let histogram;
+    if (data.command.stages) {
+      if (!wasm.pz_histogram()) throw new Error(decoder.decode(resultBytes()));
+      histogram = JSON.parse(decoder.decode(resultBytes()));
+    }
+    self.postMessage({ width: data.width, height: data.height, pixels, histogram }, [pixels.buffer]);
   } catch (error) {
     self.postMessage({ error: error.message });
   } finally {

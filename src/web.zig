@@ -125,6 +125,13 @@ export fn pz_histogram() u32 {
     return 1;
 }
 
+export fn pz_levels_table(black: u32, white: u32, gamma: f64) u32 {
+    if (black > 255 or white > 255) return failure(error.InvalidEffectOptions);
+    const table = core.effects.levelsTable(@intCast(black), @intCast(white), gamma) catch |err| return failure(err);
+    replaceOutput(allocator.dupe(u8, &table) catch |err| return failure(err));
+    return 1;
+}
+
 export fn pz_curve_table(pointer: usize, length: usize) u32 {
     var points: [32]core.effects.CurvePoint = undefined;
     if (length < 4 or length > points.len * 2 or length % 2 != 0) return failure(error.InvalidCurve);

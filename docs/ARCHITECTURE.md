@@ -338,9 +338,28 @@ points that span input 0 to 255 and interpolates them with monotone cubic
 Hermite tangents into a 256-entry lookup. The `channel` option (`rgb`, `red`,
 `green`, `blue`) restricts the curve to one channel. The browser curve editor
 draws the same lookup through `pz_curve_table`, so its line matches rendered
-pixels; mouse and keyboard edits continue through the existing text command
-field and cancellable preview flow. The browser histogram panel can show any
-single channel or luminance, not just the combined view.
+pixels. The browser graph overlays the RGB master and red, green and blue
+lookups in restrained channel colours over the alpha-weighted channel
+histogram. Each channel keeps independent control points and can use linear,
+lighten, darken, contrast or negative presets; the selected channel remains
+editable with mouse and keyboard through the cancellable preview flow. Curves
+are applied as an ordered effect pipeline: input levels first, then the RGB
+master curve, then individual channels. Black point, white point and gamma
+participate in the same single-step preview and commit. The browser histogram
+panel can show any single channel or luminance, not just the combined view.
+
+`levelsTable` feeds both the renderer and `pz_levels_table`. The graph shows
+the input composite histogram and each transfer function separately. The
+worker applies the command to its isolated document, then renders and collects
+the output composite histogram from that same snapshot. Selection coverage
+is applied per stage. Neutral stages are skipped.
+
+## Release builds
+
+`.github/workflows/release.yml` requires a `vMAJOR.MINOR.PATCH` tag matching
+`build.zig.zon` on push. PRs changing the build or release workflow rehearse
+the same matrix with the manifest version. The CLI embeds that version for
+`--version`. See [Build](../README.md#build) for artifact scope.
 
 ## Colour management
 

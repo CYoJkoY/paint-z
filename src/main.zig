@@ -1,6 +1,7 @@
 const std = @import("std");
 const paintz = @import("paintz");
 const frontend = @import("frontend");
+const build_options = @import("build_options");
 const Color = paintz.Color;
 const Io = std.Io;
 
@@ -8,6 +9,7 @@ const usage =
     \\paint-z - a layered raster editor
     \\
     \\Usage:
+    \\  paint-z --version
     \\  paint-z info <input>
     \\  paint-z export <input> <output>
     \\  paint-z script <commands.txt> [output.png]
@@ -651,6 +653,11 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     const command = arguments[1];
+    if (std.mem.eql(u8, command, "--version") or std.mem.eql(u8, command, "version")) {
+        try stdout.print("paint-z {s}\n", .{build_options.version});
+        try stdout.flush();
+        return;
+    }
     const result = result: {
         if (std.mem.eql(u8, command, "info")) {
             if (arguments.len != 3) break :result error.InvalidArguments;
