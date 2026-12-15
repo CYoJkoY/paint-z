@@ -362,6 +362,7 @@ try {
   for await (const chunk of await oraDownload.createReadStream()) oraChunks.push(chunk);
   const ora = Buffer.concat(oraChunks);
   const beforeOraPixels = await page.evaluate(() => [...document.getElementById('canvas').getContext('2d').getImageData(0, 0, 320, 240).data]);
+  await page.locator('#open').click();
   await page.locator('#file-input').setInputFiles({ name: 'layer-exchange.ora', mimeType: 'image/openraster', buffer: ora });
   await page.waitForFunction(() => window.paintZ.getState().layers[2].text === null);
   assert.equal((await state()).layers.length, 3);
