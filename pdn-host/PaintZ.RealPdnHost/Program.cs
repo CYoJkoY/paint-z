@@ -45,10 +45,11 @@ try
         var pluginAssembly = pluginLoadContext.LoadFromAssemblyPath(pluginPath);
         if (request.Action is "filetype-load" or "filetype-save")
         {
+            var documentFactory = FileTypeBridge.GetDocumentFactory(fileTypesAssembly);
             var servicesContract = fileTypesAssembly.GetType("PaintDotNet.FileTypes.IFileTypeServiceProvider", throwOnError: true)!;
             var hostContract = fileTypesAssembly.GetType("PaintDotNet.FileTypes.IFileTypeHost", throwOnError: true)!;
-            var host = CreateFileTypeProxy(hostContract, CreateFileTypeProxy(servicesContract, null));
-            var response = FileTypeBridge.Execute(pluginAssembly, host, request);
+            var host = CreateFileTypeProxy(hostContract, CreateFileTypeProxy(servicesContract, documentFactory));
+            var response = FileTypeBridge.Execute(pluginAssembly, host, documentFactory, request);
             await JsonSerializer.SerializeAsync(Console.OpenStandardOutput(), response, response.GetType(), jsonOptions);
             return 0;
         }
@@ -234,7 +235,12 @@ static object CreateFileTypeProxy(Type contract, object? services)
         }
         else if (interfaceMethod.Name == "GetService")
         {
-            il.Emit(OpCodes.Ldnull);
+            if (parameters.Length != 1 || parameters[0].ParameterType != typeof(Type) || interfaceMethod.ReturnType != typeof(object))
+                throw new NotSupportedException($"Unsupported FileType service lookup: {interfaceMethod}.");
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, servicesField);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, typeof(FileTypeBridge).GetMethod(nameof(FileTypeBridge.ResolveService), BindingFlags.Static | BindingFlags.Public)!);
         }
         else if (interfaceMethod.Name != "InternalImplementationOnly" || interfaceMethod.ReturnType != typeof(void))
         {

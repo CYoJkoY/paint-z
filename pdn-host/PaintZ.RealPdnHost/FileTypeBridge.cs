@@ -40,7 +40,17 @@ static class FileTypeBridge
         }
     }
 
-    public static object Execute(Assembly pluginAssembly, object host, Request request)
+    public static object GetDocumentFactory(Assembly fileTypesAssembly)
+    {
+        var factoryImplementation = fileTypesAssembly.GetType("PaintDotNet.FileTypes.FileTypeDocumentFactory", throwOnError: true)!;
+        return factoryImplementation.GetField("Instance", BindingFlags.Public | BindingFlags.Static)?.GetValue(null)
+            ?? throw new NotSupportedException("This Paint.NET runtime does not expose the expected document factory.");
+    }
+
+    public static object? ResolveService(object? service, Type serviceType) =>
+        service is not null && serviceType.IsInstanceOfType(service) ? service : null;
+
+    public static object Execute(Assembly pluginAssembly, object host, object sharedFactory, Request request)
     {
         var factoryType = pluginAssembly.GetType(request.TypeName, throwOnError: true)!;
         if (!factoryType.IsVisible || factoryType.IsAbstract || factoryType.ContainsGenericParameters ||
@@ -66,10 +76,7 @@ static class FileTypeBridge
             }
             if (selected is null) throw new InvalidDataException("The requested FileType was not found.");
 
-            var factoryImplementation = typeof(IFileTypeFactory).Assembly.GetType("PaintDotNet.FileTypes.FileTypeDocumentFactory", throwOnError: true)!;
-            var sharedFactory = (IFileTypeDocumentFactory)(factoryImplementation.GetField("Instance", BindingFlags.Public | BindingFlags.Static)?.GetValue(null)
-                ?? throw new NotSupportedException("This Paint.NET runtime does not expose the expected document factory."));
-            using var documentFactory = sharedFactory.CreateRef<IFileTypeDocumentFactory>();
+            using var documentFactory = ((IFileTypeDocumentFactory)sharedFactory).CreateRef<IFileTypeDocumentFactory>();
             return request.Action == "filetype-load"
                 ? Load(selected, request)
                 : Save(selected, documentFactory, request);
