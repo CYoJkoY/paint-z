@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
 import assert from 'node:assert/strict';
+import { histogram } from '../web/histogram.js';
 
 const { instance } = await WebAssembly.instantiate(await readFile('zig-out/web/paint-z.wasm'), {});
 const wasm = instance.exports;
@@ -36,6 +37,21 @@ function measure(name, run, iterations = 15) {
   console.log(`${name}: median=${median.toFixed(4)}ms p95=${p95.toFixed(4)}ms n=${iterations}`);
 }
 
+function referenceHistogram(pixels) {
+  const bins = { red: Array(256).fill(0), green: Array(256).fill(0), blue: Array(256).fill(0), luminance: Array(256).fill(0), total_weight: 0 };
+  for (let offset = 0; offset < pixels.length; offset += 4) {
+    const [red, green, blue, alpha] = pixels.subarray(offset, offset + 4);
+    if (!alpha) continue;
+    const luminance = Math.round(0.2126 * red + 0.7152 * green + 0.0722 * blue);
+    bins.red[red] += alpha;
+    bins.green[green] += alpha;
+    bins.blue[blue] += alpha;
+    bins.luminance[luminance] += alpha;
+    bins.total_weight += alpha;
+  }
+  return bins;
+}
+
 function layeredDocument(side) {
   command({ op: 'new', width: side, height: side });
   const colors = ['#3677c8', '#ff9944', '#556622', '#22aa88'];
@@ -56,6 +72,16 @@ function layeredDocument(side) {
 function measureEditing() {
   const side = 2048;
   const pixels = layeredDocument(side);
+  const opaquePixels = new Uint8Array(side * side * 4);
+  for (let offset = 0; offset < opaquePixels.length; offset += 4) {
+    opaquePixels[offset] = offset;
+    opaquePixels[offset + 1] = offset >>> 8;
+    opaquePixels[offset + 2] = offset >>> 16;
+    opaquePixels[offset + 3] = 255;
+  }
+  assert.deepEqual(histogram(opaquePixels), referenceHistogram(opaquePixels));
+  measure('preview histogram reference 2048x2048 opaque', () => referenceHistogram(opaquePixels), 10);
+  measure('preview histogram 2048x2048 opaque', () => histogram(opaquePixels), 10);
   measure('sparse render 2048x2048 4 layers', () => check(wasm.pz_render()), 20);
   measure('refresh composite + histogram 2048x2048 4 layers', () => check(wasm.pz_render_refresh()), 20);
   const dab = { op: 'stroke', diameter: 8, points: [{ horizontal: 80, vertical: 80 }], color: '#ffffff' };

@@ -96,6 +96,8 @@ jobs:
       - name: Install Playwright
         run: |
           npm init -y
+          # web/*.js are browser ES modules; keep Node from treating them as CommonJS.
+          npm pkg set type=module
           npm install --no-audit --no-fund playwright@1
           npx playwright install chromium
       - name: Format check
@@ -105,9 +107,16 @@ jobs:
       - name: Unit tests
         run: zig build test
       - name: Build the browser editor
-        run: zig build web
+        shell: pwsh
+        run: |
+          zig build web
+          foreach ($file in 'index.html', 'app.js', 'curve-editor.js', 'histogram.js', 'style.css', 'preview-worker.js', 'paint-z.wasm') {
+            if (!(Test-Path "zig-out/web/$file")) { throw "zig build web did not install $file" }
+          }
       - name: Wasm tests
         run: node tests/wasm.mjs
+      - name: Preview histogram tests
+        run: node tests/histogram.mjs
       - name: Browser tests
         env:
           PAINTZ_PLAYWRIGHT: ${{ github.workspace }}/node_modules/playwright

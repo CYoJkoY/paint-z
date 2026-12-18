@@ -1,0 +1,28 @@
+import assert from 'node:assert/strict';
+import { histogram } from '../web/histogram.js';
+
+function referenceHistogram(pixels) {
+  const bins = { red: Array(256).fill(0), green: Array(256).fill(0), blue: Array(256).fill(0), luminance: Array(256).fill(0), total_weight: 0 };
+  for (let offset = 0; offset < pixels.length; offset += 4) {
+    const [red, green, blue, alpha] = pixels.subarray(offset, offset + 4);
+    if (!alpha) continue;
+    const luminance = Math.round(0.2126 * red + 0.7152 * green + 0.0722 * blue);
+    bins.red[red] += alpha;
+    bins.green[green] += alpha;
+    bins.blue[blue] += alpha;
+    bins.luminance[luminance] += alpha;
+    bins.total_weight += alpha;
+  }
+  return bins;
+}
+
+let seed = 0x243f6a88;
+const pixels = new Uint8Array(4096 * 4);
+for (let index = 0; index < pixels.length; index += 1) {
+  seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+  pixels[index] = seed >>> 24;
+}
+
+assert.deepEqual(histogram(pixels), referenceHistogram(pixels));
+assert.deepEqual(histogram(new Uint8Array()), referenceHistogram(new Uint8Array()));
+console.log('PASS: preview histogram matches the reference for random RGBA pixels');
