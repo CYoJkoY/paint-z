@@ -195,6 +195,13 @@ pub const Surface = struct {
     pub fn hasAllocatedTile(self: Surface, index: usize) bool {
         return index < self.tiles.len and self.tiles[index] != null;
     }
+
+    /// Writable pixels for the part of a row inside one tile.
+    pub fn rowSlice(self: *Surface, index: usize, row: usize, left: usize, length: usize) ![]Color {
+        std.debug.assert(index < self.tiles.len and row < tile_side and left + length <= tile_side);
+        const pixels = try self.writableTile(index);
+        return pixels[row * tile_side + left ..][0..length];
+    }
 };
 
 pub fn validateDimensions(width: u32, height: u32) !void {

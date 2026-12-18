@@ -127,6 +127,9 @@ const longStroke = {
   points: Array.from({ length: 400 }, (_, index) => ({ horizontal: 40 + index, vertical: 256 + Math.sin(index / 12) * 160 })),
 };
 measure('400-point stroke 512x512', () => { command(longStroke); command({ op: 'undo' }); }, 10);
+command({ op: 'new', width: 512, height: 512 });
+measure('filled rectangle 512x512', () => { command({ op: 'rectangle', horizontal: 32, vertical: 32, right: 480, bottom: 480, filled: true, color: '#3677c8' }); command({ op: 'undo' }); }, 10);
+measure('ellipse outline 512x512', () => { command({ op: 'ellipse', horizontal: 32, vertical: 32, right: 480, bottom: 480, filled: false, diameter: 9, color: '#36c877' }); command({ op: 'undo' }); }, 10);
 measureEditing();
 command({ op: 'new', width: 4096, height: 4096 });
 command({ op: 'select_rectangle', horizontal: 32, vertical: 32, right: 96, bottom: 96 });
