@@ -628,3 +628,13 @@ instead of allocating a four-byte `subarray` view for every pixel. A randomized
 reference-equivalence test protects all bins and alpha weights. On a local
 2048x2048 opaque RGBA benchmark, the same-process median fell from 146.1ms to
 34.9ms; timings are directional and not a CI threshold.
+
+RGBA export now copies each tile row into the packed output with one `@memcpy`
+over the tile's pixel bytes instead of assigning the four color fields per
+pixel; `Color` is already a packed four-byte struct and destination rows are
+contiguous. The export test still compares every pixel of sparse, partial-edge
+and irregular surfaces against `Surface.get`. On a warm 2048x2048 opaque
+four-layer document, `pz_render_refresh` fell from about 614ms to about 114ms
+locally (composite about 87ms, histogram about 17ms); the first refresh of a
+process additionally pays Wasm memory growth and is not part of that figure.
+Timings are directional and not a CI threshold.
