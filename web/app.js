@@ -12,6 +12,7 @@ let wasm;
 let state;
 let imageBytes;
 let selectionMask;
+let selectionOutline = null;
 let zoom = 1;
 let currentTool = 'stroke';
 let gesture = null;
@@ -136,6 +137,7 @@ function refresh() {
   imageBytes = resultBytes();
   check(wasm.pz_mask());
   selectionMask = resultBytes();
+  selectionOutline = state.selection ? buildSelectionOutline() : null;
   drawHistogram();
   if (canvas.width !== state.width || canvas.height !== state.height) {
     canvas.width = overlay.width = state.width;
@@ -179,6 +181,19 @@ function paintHistogram(target, bins, selected = 'rgb') {
     chart.stroke();
   }
   chart.globalAlpha = 1;
+}
+
+function buildSelectionOutline() {
+  const path = new Path2D();
+  const contains = (horizontal, vertical) => horizontal >= 0 && vertical >= 0 && horizontal < state.width && vertical < state.height && selectionMask[vertical * state.width + horizontal] > 0;
+  for (let row = 0; row < state.height; row++) for (let column = 0; column < state.width; column++) {
+    if (!contains(column, row)) continue;
+    if (!contains(column, row - 1)) { path.moveTo(column, row); path.lineTo(column + 1, row); }
+    if (!contains(column, row + 1)) { path.moveTo(column, row + 1); path.lineTo(column + 1, row + 1); }
+    if (!contains(column - 1, row)) { path.moveTo(column, row); path.lineTo(column, row + 1); }
+    if (!contains(column + 1, row)) { path.moveTo(column + 1, row); path.lineTo(column + 1, row + 1); }
+  }
+  return path;
 }
 
 function updateHistory() {
@@ -355,20 +370,11 @@ function drawOverlay() {
   }
   overlayContext.lineWidth = 1 / zoom;
   if (selectionMask && state.selection) {
-    overlayContext.beginPath();
-    const contains = (horizontal, vertical) => horizontal >= 0 && vertical >= 0 && horizontal < state.width && vertical < state.height && selectionMask[vertical * state.width + horizontal] > 0;
-    for (let row = 0; row < state.height; row++) for (let column = 0; column < state.width; column++) {
-      if (!contains(column, row)) continue;
-      if (!contains(column, row - 1)) { overlayContext.moveTo(column, row); overlayContext.lineTo(column + 1, row); }
-      if (!contains(column, row + 1)) { overlayContext.moveTo(column, row + 1); overlayContext.lineTo(column + 1, row + 1); }
-      if (!contains(column - 1, row)) { overlayContext.moveTo(column, row); overlayContext.lineTo(column, row + 1); }
-      if (!contains(column + 1, row)) { overlayContext.moveTo(column + 1, row); overlayContext.lineTo(column + 1, row + 1); }
-    }
     overlayContext.strokeStyle = '#fff';
-    overlayContext.stroke();
+    overlayContext.stroke(selectionOutline);
     overlayContext.setLineDash([4 / zoom, 4 / zoom]);
     overlayContext.strokeStyle = '#131313';
-    overlayContext.stroke();
+    overlayContext.stroke(selectionOutline);
     overlayContext.setLineDash([]);
   }
   if (gesture && !gesture.pan) {

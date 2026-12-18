@@ -544,7 +544,9 @@ child layers are no longer separately editable in Paint.NET.
   worker, which reopens it with `pz_open_preview_snapshot` and applies the
   preview command there. A newer preview or a cancel simply terminates the
   worker, so a stale preview can never commit to history and a slow one never
-  blocks the UI.
+  blocks the UI. The selection marching-ants boundary is built as a cached
+  `Path2D` when document state refreshes, so pointer-driven overlay redraws do
+  not rescan the full selection mask.
 
 ## Error handling and testing
 

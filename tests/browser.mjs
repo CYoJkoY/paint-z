@@ -68,6 +68,25 @@ try {
   await page.locator('[aria-label="关闭 native-webp"]').click();
   await page.waitForFunction(() => window.paintZ.getState().width === 800);
   await command({ op: 'new', width: 320, height: 240 });
+  await page.evaluate(() => {
+    window.selectionOutlineBuilds = 0;
+    window.NativePath2D = window.Path2D;
+    window.Path2D = class extends window.NativePath2D {
+      constructor(...args) { super(...args); window.selectionOutlineBuilds++; }
+    };
+  });
+  await command({ op: 'select_rectangle', horizontal: 12, vertical: 14, right: 180, bottom: 160 });
+  assert.equal(await page.evaluate(() => window.selectionOutlineBuilds), 1, 'Selection outline is built when the selection changes');
+  const selectionBounds = await page.locator('#overlay').boundingBox();
+  await page.mouse.move(selectionBounds.x + 12, selectionBounds.y + 12);
+  await page.mouse.move(selectionBounds.x + 30, selectionBounds.y + 30);
+  assert.equal(await page.evaluate(() => window.selectionOutlineBuilds), 1, 'Pointer redraws reuse the cached selection outline');
+  await command({ op: 'select_rectangle', horizontal: 20, vertical: 22, right: 200, bottom: 170 });
+  assert.equal(await page.evaluate(() => window.selectionOutlineBuilds), 2, 'Changing the selection rebuilds its outline');
+  await page.evaluate(() => { window.Path2D = window.NativePath2D; });
+  await command({ op: 'undo' });
+  await command({ op: 'undo' });
+  assert.equal((await state()).undo, 0, 'Selection cache setup leaves the canvas history unchanged');
   const bounds = await page.locator('#overlay').boundingBox();
   await page.locator('[data-tool="perspective"]').click();
   assert.equal(await page.locator('[data-tool="perspective"]').getAttribute('aria-label'), '透视变形');
