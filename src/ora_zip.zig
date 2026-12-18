@@ -44,7 +44,7 @@ pub const Entry = struct {
             const count = decompress.reader.readSliceShort(&extra) catch return error.InvalidOraZip;
             if (count != 0 or decompress.err != null or reader.seek != self.compressed.len) return error.InvalidOraZip;
         }
-        if (std.hash.Crc32.hash(output) != self.checksum) return error.OraChecksumMismatch;
+        if (@import("checksum.zig").hash(output) != self.checksum) return error.OraChecksumMismatch;
         return output;
     }
 };
@@ -156,7 +156,7 @@ pub const Encoder = struct {
             self.output.written().len + self.directory.written().len + bytes.len + 76 + 2 * name.len + 22 > limit) return error.OraTooLarge;
         const offset: u32 = @intCast(self.output.written().len);
         const size: u32 = @intCast(bytes.len);
-        const checksum = std.hash.Crc32.hash(bytes);
+        const checksum = @import("checksum.zig").hash(bytes);
         const name_length: u16 = @intCast(name.len);
         const output = &self.output.writer;
         try writeInteger(output, u32, 0x04034b50);

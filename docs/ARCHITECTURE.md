@@ -452,6 +452,9 @@ strip, which the decoder accepts back.
 a CRC32 trailer and length validation on decode; `PZDOC004` adds layer ids,
 group parents, offsets, the colour profile and an optional ICC blob, while
 `PZDOC005` persists editable text style and `PZDOC006` persists the clipping flag.
+Layer rows and selection rows copy through the sparse tiles (`src/surface.zig`)
+instead of resolving each pixel, and `src/checksum.zig` provides a slice-by-8
+CRC32 that matches `std.hash.Crc32` for the trailer and ZIP checksums.
 
 `src/openraster.zig` adds OpenRaster (`.ora`) layered interchange.
 `src/ora_zip.zig` is a strict ZIP reader (stored/deflate, data descriptors,
@@ -630,6 +633,14 @@ instead of allocating a four-byte `subarray` view for every pixel. A randomized
 reference-equivalence test protects all bins and alpha weights. On a local
 2048x2048 opaque RGBA benchmark, the same-process median fell from 146.1ms to
 34.9ms; timings are directional and not a CI threshold.
+
+Project save/load moved from per-pixel accessors to tile-row copies and swapped
+the byte-at-a-time CRC32 for a slice-by-8 implementation (equivalence tested
+against `std.hash.Crc32` over many lengths). On a local 4096x4096 document with
+a small painted rectangle, project encode fell from about 208ms to 63ms and
+open from about 256ms to 61ms; at 2048x2048 encode fell from 50ms to 16ms and
+open to 14ms. Session recovery re-encodes after edits, so this shortens the
+debounced autosave too. These are directional local numbers, not CI thresholds.
 
 RGBA export now copies each tile row into the packed output with one `@memcpy`
 over the tile's pixel bytes instead of assigning the four color fields per
