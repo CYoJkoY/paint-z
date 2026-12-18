@@ -592,10 +592,19 @@ pub fn surfaceFromRgba(allocator: Allocator, width: u32, height: u32, bytes: []c
 
 pub fn surfaceToRgba(allocator: Allocator, pixels: core.Surface) ![]u8 {
     const bytes = try allocator.alloc(u8, @as(usize, pixels.width) * pixels.height * 4);
-    for (0..pixels.height) |row| for (0..pixels.width) |column| {
-        const value = pixels.get(@intCast(column), @intCast(row));
-        bytes[(row * pixels.width + column) * 4 ..][0..4].* = .{ value.red, value.green, value.blue, value.alpha };
-    };
+    @memset(bytes, 0);
+    const tile_side = core.surface.tile_side;
+    for (pixels.tiles, 0..) |tile, index| {
+        const source = tile orelse continue;
+        const left = (index % pixels.columns) * tile_side;
+        const top = (index / pixels.columns) * tile_side;
+        const width = @min(tile_side, @as(usize, pixels.width) - left);
+        const height = @min(tile_side, @as(usize, pixels.height) - top);
+        for (0..height) |row| for (0..width) |column| {
+            const value = source.pixels[row * tile_side + column];
+            bytes[((top + row) * pixels.width + left + column) * 4 ..][0..4].* = .{ value.red, value.green, value.blue, value.alpha };
+        };
+    }
     return bytes;
 }
 
@@ -631,6 +640,34 @@ fn movePixels(document: *core.Document, horizontal: i32, vertical: i32) !void {
     };
     try blit(pixels, moved, horizontal, vertical);
     if (document.selection != null) try document.setSelection(next_selection);
+}
+
+test "RGBA export matches pixel reads for sparse, partial and full surfaces" {
+    var sparse = try core.Surface.init(std.testing.allocator, 70, 40);
+    defer sparse.deinit();
+    try sparse.set(0, 0, .{ .red = 1, .alpha = 255 });
+    try sparse.set(69, 39, .{ .green = 200, .alpha = 128 });
+    try sparse.set(32, 32, .{ .blue = 77, .alpha = 9 });
+    const sparse_bytes = try surfaceToRgba(std.testing.allocator, sparse);
+    defer std.testing.allocator.free(sparse_bytes);
+    try std.testing.expectEqual(@as(usize, 70 * 40 * 4), sparse_bytes.len);
+    for (0..40) |row| for (0..70) |column| {
+        const value = sparse.get(@intCast(column), @intCast(row));
+        const offset = (row * 70 + column) * 4;
+        try std.testing.expectEqualSlices(u8, &.{ value.red, value.green, value.blue, value.alpha }, sparse_bytes[offset..][0..4]);
+    };
+
+    var full = try core.Surface.init(std.testing.allocator, 35, 34);
+    defer full.deinit();
+    try full.fill(.{ .red = 10, .green = 20, .blue = 30, .alpha = 40 });
+    try full.set(34, 33, .white);
+    const full_bytes = try surfaceToRgba(std.testing.allocator, full);
+    defer std.testing.allocator.free(full_bytes);
+    for (0..34) |row| for (0..35) |column| {
+        const value = full.get(@intCast(column), @intCast(row));
+        const offset = (row * 35 + column) * 4;
+        try std.testing.expectEqualSlices(u8, &.{ value.red, value.green, value.blue, value.alpha }, full_bytes[offset..][0..4]);
+    };
 }
 
 test "frontend selection, clipboard, history, locked layer and atomic errors" {
