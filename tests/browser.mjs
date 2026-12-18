@@ -98,6 +98,27 @@ try {
   await page.locator('[aria-label="关闭 native-webp"]').click();
   await page.waitForFunction(() => window.paintZ.getState().width === 800);
   await command({ op: 'new', width: 320, height: 240 });
+  const restoreBuffer = await page.evaluate(async () => {
+    const canvas = document.getElementById('canvas');
+    const context = canvas.getContext('2d');
+    const putImageData = context.putImageData.bind(context);
+    const seen = [];
+    context.putImageData = (data, ...rest) => { seen.push(data); return putImageData(data, ...rest); };
+    try {
+      window.paintZ.command({ op: 'rectangle', horizontal: 4, vertical: 6, right: 40, bottom: 30, filled: true, color: '#123456' });
+      window.paintZ.command({ op: 'rectangle', horizontal: 10, vertical: 12, right: 60, bottom: 50, filled: true, color: '#654321' });
+      const reused = seen.length === 2 && seen[0] === seen[1] && seen[0].width === 320 && seen[0].height === 240;
+      window.paintZ.command({ op: 'new', width: 200, height: 160 });
+      const rebuilt = seen.at(-1) !== seen[0] && seen.at(-1).width === 200 && seen.at(-1).height === 160;
+      return { reused, rebuilt };
+    } finally {
+      context.putImageData = putImageData;
+      window.paintZ.command({ op: 'new', width: 320, height: 240 });
+    }
+  });
+  assert.ok(restoreBuffer.reused, 'Consecutive canvas restores reuse the same ImageData buffer');
+  assert.ok(restoreBuffer.rebuilt, 'Canvas restores allocate a new ImageData after a size change');
+
   await page.evaluate(() => {
     window.selectionOutlineBuilds = 0;
     window.NativePath2D = window.Path2D;

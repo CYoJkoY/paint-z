@@ -38,6 +38,7 @@ let hoverPosition = null;
 let overlayFrame = 0;
 let overlayStatic = null;
 let overlayStaticKey = null;
+let imageData = null;
 let previewWorker = null;
 let previewInFlight = null;
 let pendingPreview = null;
@@ -281,7 +282,12 @@ function clearHistoryCache() {
 }
 
 function restoreImage() {
-  if (imageBytes?.length === state.width * state.height * 4) context.putImageData(new ImageData(new Uint8ClampedArray(imageBytes), state.width, state.height), 0, 0);
+  if (imageBytes?.length !== state.width * state.height * 4) return;
+  if (!imageData || imageData.width !== state.width || imageData.height !== state.height) {
+    imageData = new ImageData(state.width, state.height);
+  }
+  imageData.data.set(imageBytes);
+  context.putImageData(imageData, 0, 0);
 }
 
 function preview(command) {
