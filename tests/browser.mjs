@@ -14,6 +14,36 @@ try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker;
+    window.NativeTestWorker = NativeWorker;
+    window.previewCommands = [];
+    window.previewWorkerCreations = 0;
+    window.heldPreviewDispatches = [];
+    window.holdPreviewDispatch = false;
+    window.previewResults = 0;
+    window.Worker = class extends NativeWorker {
+      constructor(...args) {
+        super(...args);
+        window.previewWorkerCreations++;
+        this.addEventListener('message', () => { window.previewResults++; });
+      }
+      postMessage(message, transfer) {
+        if (message.type !== 'dispose') window.previewCommands.push(message);
+        if (message.type !== 'dispose' && window.holdPreviewDispatch) {
+          window.heldPreviewDispatches.push({ worker: this, message, transfer });
+          return;
+        }
+        super.postMessage(message, transfer);
+      }
+    };
+    window.releaseHeldPreviewDispatch = () => {
+      const held = window.heldPreviewDispatches.shift();
+      if (!held) return false;
+      window.NativeTestWorker.prototype.postMessage.call(held.worker, held.message, held.transfer);
+      return true;
+    };
+  });
   await page.goto(`http://127.0.0.1:${port}`);
   await page.waitForFunction(() => typeof window.paintZ?.getState === 'function');
   const state = () => page.evaluate(() => window.paintZ.getState());
@@ -90,9 +120,22 @@ try {
   const bounds = await page.locator('#overlay').boundingBox();
   await page.locator('[data-tool="perspective"]').click();
   assert.equal(await page.locator('[data-tool="perspective"]').getAttribute('aria-label'), '透视变形');
+  await page.evaluate(() => {
+    window.previewCommands = [];
+    window.heldPreviewDispatches = [];
+    window.previewResults = 0;
+    window.holdPreviewDispatch = true;
+  });
   await page.mouse.move(bounds.x + 1, bounds.y + 1);
   await page.mouse.down();
   await page.mouse.move(bounds.x + 18, bounds.y + 12, { steps: 4 });
+  await page.waitForFunction(() => window.previewCommands.length === 1 && window.heldPreviewDispatches.length === 1);
+  assert.equal(await page.evaluate(() => window.previewCommands.length), 1, 'only one preview is sent while the worker is busy');
+  await page.evaluate(() => window.releaseHeldPreviewDispatch());
+  await page.waitForFunction(() => window.previewCommands.length === 2 && window.heldPreviewDispatches.length === 1);
+  assert.equal(await page.evaluate(() => window.previewCommands.length), 2, 'superseded pointer frames coalesce into the latest preview');
+  await page.evaluate(() => { window.holdPreviewDispatch = false; window.releaseHeldPreviewDispatch(); });
+  await page.waitForFunction(() => window.previewResults === 2);
   await page.mouse.up();
   assert.equal((await state()).undo, 1, 'dragging a perspective corner commits one undoable transform');
   await command({ op: 'undo' });

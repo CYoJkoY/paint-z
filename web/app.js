@@ -35,6 +35,8 @@ let sizeOperation = 'new';
 let transformCorner = null;
 let hoverPosition = null;
 let previewWorker = null;
+let previewInFlight = null;
+let pendingPreview = null;
 let previewSession = 0;
 let previewSequence = 0;
 let previewDocumentSession = -1;
@@ -282,12 +284,26 @@ function preview(command) {
     if (!previewWorker) {
       previewWorker = new Worker('preview-worker.js', { type: 'module' });
       previewWorker.onmessage = ({ data }) => {
-        if (data.session !== previewSession || data.sequence !== previewSequence) return;
-        if (data.error) { status(data.error, true); return; }
-        if (data.histogram) paintHistogram(element('adjustment-histogram'), data.histogram);
-        if (data.width === state.width && data.height === state.height) context.putImageData(new ImageData(new Uint8ClampedArray(data.pixels), data.width, data.height), 0, 0);
+        const inFlight = previewInFlight && data.session === previewInFlight.session && data.sequence === previewInFlight.sequence;
+        if (inFlight) previewInFlight = null;
+        if (data.session === previewSession && data.sequence === previewSequence) {
+          if (data.error) status(data.error, true);
+          else {
+            if (data.histogram) paintHistogram(element('adjustment-histogram'), data.histogram);
+            if (data.width === state.width && data.height === state.height) context.putImageData(new ImageData(new Uint8ClampedArray(data.pixels), data.width, data.height), 0, 0);
+          }
+        }
+        if (inFlight && pendingPreview) {
+          const next = pendingPreview;
+          pendingPreview = null;
+          dispatchPreview(next);
+        }
       };
-      previewWorker.onerror = (error) => status(error.message, true);
+      previewWorker.onerror = (error) => {
+        previewInFlight = null;
+        pendingPreview = null;
+        status(error.message, true);
+      };
     }
     let project;
     if (previewDocumentSession !== previewSession) {
@@ -296,23 +312,32 @@ function preview(command) {
       previewDocumentSession = previewSession;
     }
     const sequence = ++previewSequence;
-    previewWorker.postMessage({
+    const message = {
       command,
       project: project?.buffer,
       width: state.width,
       height: state.height,
       session: previewSession,
       sequence,
-    }, project ? [project.buffer] : []);
+    };
+    if (previewInFlight) pendingPreview = message;
+    else dispatchPreview(message);
   } catch (error) {
     status(error.message, true);
   }
+}
+
+function dispatchPreview(message) {
+  previewInFlight = { session: message.session, sequence: message.sequence };
+  previewWorker.postMessage(message, message.project ? [message.project] : []);
 }
 
 function invalidatePreview() {
   previewSession++;
   previewSequence++;
   previewDocumentSession = -1;
+  previewInFlight = null;
+  pendingPreview = null;
   previewWorker?.postMessage({ type: 'dispose' });
 }
 
