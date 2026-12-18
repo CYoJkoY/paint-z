@@ -114,7 +114,7 @@ function command(command, rgba, message) {
   try {
     invalidatePreview();
     send(command, rgba);
-    if (command.op === 'new') historyPreviews.clear();
+    if (command.op === 'new') clearHistoryCache();
     if (['undo', 'redo', 'history_jump'].includes(command.op)) gradientHandles = null;
     if (command.op !== 'copy') markEdited();
     cloneOffset = ['clone_stamp', 'heal'].includes(command.op) ? cloneOffset : null;
@@ -183,55 +183,77 @@ function paintHistogram(target, bins, selected = 'rgb') {
 
 function updateHistory() {
   const list = element('history-list');
-  list.replaceChildren();
   const nodes = state.history_nodes ?? [];
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const path = new Set();
   for (let id = state.history_id; id != null && byId.has(id); id = byId.get(id).parent) path.add(id);
+  const visibleIds = new Set(nodes.map((node) => node.id));
+  for (const id of historyRows.keys()) if (!visibleIds.has(id)) historyRows.delete(id);
+  for (const id of historyPreviews.keys()) if (!visibleIds.has(id)) historyPreviews.delete(id);
+  const desiredRows = [];
   nodes.forEach((node) => {
-    const row = document.createElement('button');
+    let row = historyRows.get(node.id);
+    if (!row) {
+      row = document.createElement('button');
+      row.setAttribute('role', 'option');
+      const preview = historyPreview(node);
+      if (preview) row.append(preview);
+      const caption = document.createElement('span');
+      row.append(caption);
+      row.onclick = () => command({ op: 'history_jump', history_id: node.id });
+      historyRows.set(node.id, row);
+    }
     let depth = 0;
     for (let id = node.parent; id != null && byId.has(id); id = byId.get(id).parent) depth += 1;
-    const preview = historyPreview(node);
-    if (preview) row.append(preview);
-    const caption = document.createElement('span');
-    caption.textContent = `${'· '.repeat(depth)}${node.label}${path.has(node.id) ? '' : ' ⑂'}`;
-    row.append(caption);
+    row.lastElementChild.textContent = `${'· '.repeat(depth)}${node.label}${path.has(node.id) ? '' : ' ⑂'}`;
     row.className = node.id === state.history_id ? 'active' : '';
-    row.setAttribute('role', 'option');
     row.setAttribute('aria-selected', node.id === state.history_id);
     row.disabled = node.id === state.history_id;
     row.title = `节点 ${node.id} · 差量 ${node.tiles} 个 tile${path.has(node.id) ? '' : ' · 其他分支'}`;
-    row.onclick = () => command({ op: 'history_jump', history_id: node.id });
-    list.append(row);
+    desiredRows.push(row);
   });
+  if (list.children.length !== desiredRows.length || desiredRows.some((row, index) => list.children[index] !== row)) {
+    const fragment = document.createDocumentFragment();
+    desiredRows.forEach((row) => fragment.append(row));
+    list.replaceChildren(fragment);
+  }
 }
 
 const historyPreviews = new Map();
+const historyRows = new Map();
 
 function historyPreview(node) {
   if (!wasm.pz_history_thumbnail) return null;
   const { id } = node;
-  let bytes = historyPreviews.get(id);
-  if (!bytes) {
+  let preview = historyPreviews.get(id);
+  if (!preview) {
     if (wasm.pz_history_thumbnail(id) !== 1) return null;
-    bytes = resultBytes();
-    historyPreviews.set(id, bytes);
+    const bytes = resultBytes();
+    const longest = Math.max(node.width, node.height);
+    const width = Math.max(1, Math.round(24 * node.width / longest));
+    const height = Math.max(1, Math.round(24 * node.height / longest));
+    if (bytes.length !== width * height * 4) throw new Error(`历史缩略图尺寸不匹配：${bytes.length} bytes, ${width}×${height}`);
+    const canvas = document.createElement('canvas');
+    canvas.className = 'history-preview';
+    canvas.width = 24;
+    canvas.height = 24;
+    const pixels = new Uint8ClampedArray(24 * 24 * 4);
+    const offsetX = Math.floor((24 - width) / 2);
+    const offsetY = Math.floor((24 - height) / 2);
+    for (let y = 0; y < height; y++) {
+      const source = y * width * 4;
+      pixels.set(bytes.subarray(source, source + width * 4), ((offsetY + y) * 24 + offsetX) * 4);
+    }
+    canvas.getContext('2d').putImageData(new ImageData(pixels, 24, 24), 0, 0);
+    preview = { bytes, canvas };
+    historyPreviews.set(id, preview);
   }
-  const longest = Math.max(node.width, node.height);
-  const width = Math.max(1, Math.round(24 * node.width / longest));
-  const height = Math.max(1, Math.round(24 * node.height / longest));
-  if (bytes.length !== width * height * 4) throw new Error(`历史缩略图尺寸不匹配：${bytes.length} bytes, ${width}×${height}`);
-  const buffer = document.createElement('canvas');
-  buffer.width = width; buffer.height = height;
-  buffer.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bytes), width, height), 0, 0);
-  const preview = document.createElement('canvas');
-  preview.className = 'history-preview';
-  preview.width = 24; preview.height = 24;
-  const context = preview.getContext('2d');
-  context.imageSmoothingEnabled = false;
-  context.drawImage(buffer, 0, 0, width, height, Math.floor((24 - width) / 2), Math.floor((24 - height) / 2), width, height);
-  return preview;
+  return preview.canvas;
+}
+
+function clearHistoryCache() {
+  historyPreviews.clear();
+  historyRows.clear();
 }
 
 function restoreImage() {
@@ -453,35 +475,69 @@ function drawOverlay() {
 
 function updateLayers() {
   const list = element('layers');
-  list.replaceChildren();
+  const layers = state.layers;
+  const byId = new Map(layers.map((layer) => [layer.id, layer]));
+  const visibleIds = new Set(layers.map((layer) => layer.id));
+  for (const id of layerRows.keys()) if (!visibleIds.has(id)) layerRows.delete(id);
+  for (const id of layerThumbnails.keys()) if (!visibleIds.has(id)) layerThumbnails.delete(id);
+  const desiredRows = [];
   for (let index = state.layers.length - 1; index >= 0; index--) {
     const layer = state.layers[index];
-    const row = document.createElement('div');
+    let row = layerRows.get(layer.id);
+    if (!row) {
+      row = document.createElement('div');
+      row.setAttribute('role', 'listitem');
+      row.dataset.layerId = String(layer.id);
+      row.tabIndex = 0;
+      const visibility = document.createElement('button');
+      visibility.onclick = (event) => {
+        event.stopPropagation();
+        const currentIndex = state.layers.findIndex((item) => item.id === layer.id);
+        if (currentIndex >= 0) command({ op: 'layer', index: currentIndex, visible: !state.layers[currentIndex].visible });
+      };
+      const preview = document.createElement('canvas');
+      preview.className = 'layer-preview';
+      preview.width = preview.height = 32;
+      const name = document.createElement('span');
+      const kind = document.createElement('small');
+      row.append(visibility, preview, name, kind);
+      row.onclick = () => {
+        const currentIndex = state.layers.findIndex((item) => item.id === layer.id);
+        if (currentIndex >= 0) command({ op: 'layer', index: currentIndex });
+      };
+      row.onkeydown = (event) => { if (event.key === 'Enter') row.click(); };
+      row.ondblclick = () => { if (state.layers.find((item) => item.id === layer.id)?.text) openText(null, false); };
+      layerRows.set(layer.id, row);
+    }
     row.className = `layer-row${index === state.active ? ' active' : ''}`;
-    row.setAttribute('role', 'listitem');
-    const visibility = document.createElement('button');
+    const visibility = row.firstElementChild;
     visibility.textContent = layer.visible ? '●' : '○';
     visibility.title = layer.visible ? '隐藏图层' : '显示图层';
-    visibility.onclick = (event) => { event.stopPropagation(); command({ op: 'layer', index, visible: !layer.visible }); };
-    const name = document.createElement('span');
+    const name = row.children[2];
     name.textContent = layer.name;
-    const kind = document.createElement('small');
+    const kind = row.lastElementChild;
     kind.textContent = `${layer.group ? '组' : layer.text ? 'T' : 'RGBA'}${layer.locked ? ' 锁' : ''}${layer.clipping ? ' 剪' : ''} · ${layer.offset_x},${layer.offset_y}`;
-    row.style.paddingLeft = `${8 + layerDepth(layer.id, state.layers) * 14}px`;
-    const preview = layer.group ? null : layerPreview(layer);
-    row.append(visibility, ...(preview ? [preview] : []), name, kind);
-    row.tabIndex = 0;
-    row.onclick = () => command({ op: 'layer', index });
-    row.onkeydown = (event) => { if (event.key === 'Enter') row.click(); };
-    row.ondblclick = () => { if (layer.text) openText(null, false); };
-    list.append(row);
+    row.style.paddingLeft = `${8 + layerDepth(layer.id, byId) * 14}px`;
+    const thumbnail = layerThumbnails.get(layer.id)?.canvas ?? row.children[1];
+    thumbnail.hidden = layer.group || !layer.thumbnail;
+    if (!layer.group && layer.thumbnail) updateLayerThumbnail(layer, thumbnail);
+    desiredRows.push(row);
+  }
+  if (list.children.length !== desiredRows.length || desiredRows.some((row, position) => list.children[position] !== row)) {
+    const fragment = document.createDocumentFragment();
+    desiredRows.forEach((row) => fragment.append(row));
+    list.replaceChildren(fragment);
   }
   const layer = state.layers[state.active];
   element('layer-name').value = layer.name;
   const sampleLayer = element('sample-layer');
   const previousSample = sampleLayer.value;
-  sampleLayer.replaceChildren(new Option('当前图层', ''), new Option('合成图像', 'merged'));
-  for (const item of [...state.layers].reverse()) if (!item.group) sampleLayer.append(new Option(item.name, `layer:${item.id}`));
+  const sampleSignature = JSON.stringify([...state.layers].reverse().filter((item) => !item.group).map((item) => [item.id, item.name]));
+  if (sampleSignature !== layerSampleSignature) {
+    sampleLayer.replaceChildren(new Option('当前图层', ''), new Option('合成图像', 'merged'));
+    for (const item of [...state.layers].reverse()) if (!item.group) sampleLayer.append(new Option(item.name, `layer:${item.id}`));
+    layerSampleSignature = sampleSignature;
+  }
   sampleLayer.value = [...sampleLayer.options].some((option) => option.value === previousSample) ? previousSample : '';
   element('layer-blend').value = layer.mode;
   element('layer-opacity').value = layer.opacity;
@@ -493,30 +549,34 @@ function updateLayers() {
   element('edit-text').disabled = !layer.text;
 }
 
-function layerPreview(layer) {
-  if (!layer.thumbnail) return null;
+const layerRows = new Map();
+const layerThumbnails = new Map();
+let layerSampleSignature = '';
+
+function updateLayerThumbnail(layer, canvas) {
+  let cached = layerThumbnails.get(layer.id);
+  if (cached?.data === layer.thumbnail && cached.width === state.width && cached.height === state.height) return;
   const binary = atob(layer.thumbnail);
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
   const width = Math.max(1, Math.round(32 * state.width / Math.max(state.width, state.height)));
   const height = Math.max(1, Math.round(32 * state.height / Math.max(state.width, state.height)));
   if (bytes.length !== width * height * 4) throw new Error(`图层缩略图尺寸不匹配：${bytes.length} bytes, ${width}×${height}`);
-  const buffer = document.createElement('canvas');
-  buffer.width = width; buffer.height = height;
-  buffer.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bytes), width, height), 0, 0);
-  const preview = document.createElement('canvas');
-  preview.className = 'layer-preview';
-  preview.width = 32; preview.height = 32;
-  const context = preview.getContext('2d');
-  context.imageSmoothingEnabled = false;
-  context.drawImage(buffer, 0, 0, width, height, Math.floor((32 - width) / 2), Math.floor((32 - height) / 2), width, height);
-  return preview;
+  const pixels = new Uint8ClampedArray(32 * 32 * 4);
+  const offsetX = Math.floor((32 - width) / 2);
+  const offsetY = Math.floor((32 - height) / 2);
+  for (let y = 0; y < height; y++) {
+    const source = y * width * 4;
+    pixels.set(bytes.subarray(source, source + width * 4), ((offsetY + y) * 32 + offsetX) * 4);
+  }
+  canvas.getContext('2d').putImageData(new ImageData(pixels, 32, 32), 0, 0);
+  layerThumbnails.set(layer.id, { data: layer.thumbnail, width: state.width, height: state.height, canvas });
 }
 
 function layerDepth(id, layers) {
   let depth = 0;
-  let item = layers.find((layer) => layer.id === id);
-  while (item?.parent != null && depth < 32) { item = layers.find((layer) => layer.id === item.parent); depth += 1; }
+  let item = layers.get(id);
+  while (item?.parent != null && depth < 32) { item = layers.get(item.parent); depth += 1; }
   return depth;
 }
 
@@ -954,7 +1014,7 @@ function showDocument(index) {
   documentName = documents[index].name;
   dirty = documents[index].dirty;
   if (element('sample-layer').value.startsWith('layer:')) element('sample-layer').value = '';
-  historyPreviews.clear();
+  clearHistoryCache();
   cloneSource = cloneOffset = null;
   gradientHandles = null;
   refresh();
