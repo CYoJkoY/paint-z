@@ -34,7 +34,6 @@ let textIsNew = true;
 let sizeOperation = 'new';
 let transformCorner = null;
 let hoverPosition = null;
-let overlayFrame = 0;
 let previewWorker = null;
 let previewInFlight = null;
 let pendingPreview = null;
@@ -387,8 +386,6 @@ function drawRuler(ruler, length, vertical) {
 }
 
 function drawOverlay() {
-  if (overlayFrame) cancelAnimationFrame(overlayFrame);
-  overlayFrame = 0;
   overlayContext.clearRect(0, 0, overlay.width, overlay.height);
   if (element('grid').checked && zoom >= 4) {
     overlayContext.strokeStyle = '#0003';
@@ -507,11 +504,6 @@ function drawOverlay() {
     overlayContext.stroke();
     overlayContext.setLineDash([]);
   }
-}
-
-function queueOverlayDraw() {
-  if (overlayFrame) return;
-  overlayFrame = requestAnimationFrame(drawOverlay);
 }
 
 function updateLayers() {
@@ -842,7 +834,7 @@ overlay.addEventListener('pointermove', (event) => {
   element('position').textContent = `X ${Math.floor(position.horizontal)}　Y ${Math.floor(position.vertical)}`;
   if (!gesture) {
     hoverPosition = position;
-    queueOverlayDraw();
+    drawOverlay();
     return;
   }
   if (gesture.pointer !== event.pointerId) return;
@@ -860,7 +852,7 @@ overlay.addEventListener('pointermove', (event) => {
   }
   queuePreview();
 });
-overlay.addEventListener('pointerleave', () => { hoverPosition = null; queueOverlayDraw(); });
+overlay.addEventListener('pointerleave', () => { hoverPosition = null; drawOverlay(); });
 
 function endGesture(event, cancel = false) {
   if (!gesture || (event && event.pointerId !== gesture.pointer)) return;

@@ -111,22 +111,6 @@ try {
   await page.mouse.move(selectionBounds.x + 12, selectionBounds.y + 12);
   await page.mouse.move(selectionBounds.x + 30, selectionBounds.y + 30);
   assert.equal(await page.evaluate(() => window.selectionOutlineBuilds), 1, 'Pointer redraws reuse the cached selection outline');
-  const hoverRedraws = await page.evaluate(async () => {
-    const overlay = document.getElementById('overlay');
-    const context = overlay.getContext('2d');
-    const clearRect = context.clearRect.bind(context);
-    let redraws = 0;
-    context.clearRect = (...args) => { redraws++; clearRect(...args); };
-    await new Promise(requestAnimationFrame);
-    redraws = 0;
-    for (let index = 0; index < 12; index++) {
-      overlay.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 40 + index, clientY: 50 + index }));
-    }
-    await new Promise(requestAnimationFrame);
-    context.clearRect = clearRect;
-    return redraws;
-  });
-  assert.equal(hoverRedraws, 1, 'pointer hover redraws are coalesced to one animation frame');
   await command({ op: 'select_rectangle', horizontal: 20, vertical: 22, right: 200, bottom: 170 });
   assert.equal(await page.evaluate(() => window.selectionOutlineBuilds), 2, 'Changing the selection rebuilds its outline');
   await page.evaluate(() => { window.Path2D = window.NativePath2D; });
