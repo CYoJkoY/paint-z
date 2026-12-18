@@ -661,3 +661,15 @@ four-layer document, `pz_render` fell from about 5.5-6.4ms to about 4.5-4.8ms
 and `pz_render_refresh` from about 7.3-8.3ms to about 6.2-6.4ms; the
 2048x2048 numbers on this machine vary several-fold between runs and are not
 used as evidence. Timings are directional and not a CI threshold.
+
+The same compositor now copies runs of fully opaque source pixels on an
+opaque normal layer straight into the destination tile, segmenting each run at
+destination tile edges and clipping it to the canvas, instead of reading and
+blending the backdrop pixel by pixel; partial runs still take the general
+path. Because this machine's timings drift several-fold between runs, the
+result was measured with alternating baseline/candidate builds: four rounds of
+the 512x512 composite benchmark gave 1.05-1.44ms for the baseline and
+0.39-0.47ms after the change (about 2.6x), while the 2048x2048 sparse render
+ranges overlapped and are not claimed. A regression composites a long opaque
+run over a patterned backdrop at three offsets crossing tile edges and both
+canvas borders and compares every pixel with `blend.composite`.
