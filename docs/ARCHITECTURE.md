@@ -638,3 +638,13 @@ four-layer document, `pz_render_refresh` fell from about 614ms to about 114ms
 locally (composite about 87ms, histogram about 17ms); the first refresh of a
 process additionally pays Wasm memory growth and is not part of that figure.
 Timings are directional and not a CI threshold.
+
+Compositing now resolves each destination tile's pixel slice once per tile run
+in a row (through `Surface.writableTile`, which also owns the copy-on-write
+logic used by `setChanged`) and reads source pixels straight from the source
+tile, instead of paying bounds checks and tile lookup for every pixel. Blend,
+clipping and offset handling are unchanged. On a local 512x512 fully opaque
+four-layer document, `pz_render` fell from about 5.5-6.4ms to about 4.5-4.8ms
+and `pz_render_refresh` from about 7.3-8.3ms to about 6.2-6.4ms; the
+2048x2048 numbers on this machine vary several-fold between runs and are not
+used as evidence. Timings are directional and not a CI threshold.
