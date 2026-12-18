@@ -133,10 +133,12 @@ function command(command, rgba, message) {
 function refresh() {
   check(wasm.pz_state());
   state = JSON.parse(decoder.decode(resultBytes()));
-  check(wasm.pz_render());
+  check(wasm.pz_render_refresh());
   imageBytes = resultBytes();
-  check(wasm.pz_mask());
-  selectionMask = resultBytes();
+  if (state.selection) {
+    check(wasm.pz_mask());
+    selectionMask = resultBytes();
+  } else selectionMask = null;
   selectionOutline = state.selection ? buildSelectionOutline() : null;
   drawHistogram();
   if (canvas.width !== state.width || canvas.height !== state.height) {
