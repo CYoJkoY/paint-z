@@ -50,33 +50,21 @@ pub fn encodePng(allocator: Allocator, source: Surface) ![]u8 {
     defer allocator.free(current_row);
     const best_row = try allocator.alloc(u8, row_bytes);
     defer allocator.free(best_row);
-    var raw: Writer.Allocating = .init(allocator);
-    defer raw.deinit();
+    const stride = row_bytes + 1;
+    const raw = try allocator.alloc(u8, stride * source.height);
+    defer allocator.free(raw);
     for (0..source.height) |row| {
         @memcpy(current_row, pixels[row * row_bytes ..][0..row_bytes]);
         const best_filter = bestFilter(current_row, previous_row);
-        for (0..row_bytes) |index| {
-            const left: u8 = if (index >= 4) current_row[index - 4] else 0;
-            const above: u8 = previous_row[index];
-            const corner: u8 = if (index >= 4) previous_row[index - 4] else 0;
-            const predicted: u8 = switch (best_filter) {
-                0 => 0,
-                1 => left,
-                2 => above,
-                3 => @intCast((@as(u16, left) + above) / 2),
-                else => paeth(left, above, corner),
-            };
-            best_row[index] = current_row[index] -% predicted;
-        }
-        try raw.writer.writeByte(best_filter);
-        try raw.writer.writeAll(best_row);
+        raw[row * stride] = best_filter;
+        filterRow(best_filter, current_row, previous_row, raw[row * stride + 1 ..][0..row_bytes]);
         @memcpy(previous_row, current_row);
     }
     var compressed: Writer.Allocating = try .initCapacity(allocator, 4096);
     defer compressed.deinit();
     var window: [std.compress.flate.max_window_len]u8 = undefined;
     var compressor = try std.compress.flate.Compress.init(&compressed.writer, &window, .zlib, .default);
-    try compressor.writer.writeAll(raw.written());
+    try compressor.writer.writeAll(raw);
     try compressor.finish();
     var output: Writer.Allocating = .init(allocator);
     defer output.deinit();
@@ -90,6 +78,38 @@ pub fn encodePng(allocator: Allocator, source: Surface) ![]u8 {
     try chunk(&output.writer, "IDAT", compressed.written());
     try chunk(&output.writer, "IEND", &.{});
     return output.toOwnedSlice();
+}
+
+fn filterRow(filter: u8, row: []const u8, previous: []const u8, out: []u8) void {
+    out[0] = row[0] -% switch (filter) {
+        2 => previous[0],
+        3 => previous[0] / 2,
+        4 => paeth(0, previous[0], 0),
+        else => 0,
+    };
+    for (1..4) |index| out[index] = row[index] -% switch (filter) {
+        0, 1 => 0,
+        2 => previous[index],
+        3 => previous[index] / 2,
+        4 => paeth(0, previous[index], 0),
+        else => unreachable,
+    };
+    switch (filter) {
+        0 => @memcpy(out, row),
+        1 => for (4..row.len) |index| {
+            out[index] = row[index] -% row[index - 4];
+        },
+        2 => for (4..row.len) |index| {
+            out[index] = row[index] -% previous[index];
+        },
+        3 => for (4..row.len) |index| {
+            out[index] = row[index] -% @as(u8, @intCast((@as(u16, row[index - 4]) + previous[index]) / 2));
+        },
+        4 => for (4..row.len) |index| {
+            out[index] = row[index] -% paeth(row[index - 4], previous[index], previous[index - 4]);
+        },
+        else => unreachable,
+    }
 }
 
 fn bestFilter(row: []const u8, previous: []const u8) u8 {
@@ -572,6 +592,35 @@ test "PNG row filter choice matches the per-filter reference scan" {
             }
         }
         try std.testing.expectEqual(reference, bestFilter(&row, &previous));
+    }
+}
+
+test "PNG selected row filters match reference residuals" {
+    var generator: std.Random.DefaultPrng = .init(17);
+    var row: [97 * 4]u8 = undefined;
+    var previous: [97 * 4]u8 = undefined;
+    var actual: [97 * 4]u8 = undefined;
+    var expected: [97 * 4]u8 = undefined;
+    for (0..20) |_| {
+        generator.random().bytes(&row);
+        generator.random().bytes(&previous);
+        for ([_]u8{ 0, 1, 2, 3, 4 }) |filter| {
+            filterRow(filter, &row, &previous, &actual);
+            for (row, 0..) |current, index| {
+                const left: u8 = if (index >= 4) row[index - 4] else 0;
+                const above: u8 = previous[index];
+                const corner: u8 = if (index >= 4) previous[index - 4] else 0;
+                const predicted: u8 = switch (filter) {
+                    0 => 0,
+                    1 => left,
+                    2 => above,
+                    3 => @intCast((@as(u16, left) + above) / 2),
+                    else => paeth(left, above, corner),
+                };
+                expected[index] = current -% predicted;
+            }
+            try std.testing.expectEqualSlices(u8, &expected, &actual);
+        }
     }
 }
 
