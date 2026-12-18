@@ -590,5 +590,9 @@ render/histogram refresh from 12.1ms to 6.5ms and 512x512 composite from 2.2ms
 to 1.6ms. A hard-brush stroke fast path uses squared-distance bounds to avoid
 square roots for full and zero coverage samples while retaining the same
 antialiased edge formula; local 400-point 12px stroke median improved from
-5.5ms to 4.5ms. These figures are environment-specific and are tracked as
-directional comparisons rather than CI thresholds.
+5.5ms to 4.5ms. PNG export now flattens the sparse surface once into a
+contiguous RGBA buffer and computes residuals only for the chosen row filter;
+the new 512x512 PNG encode benchmark measured about 23ms locally, down from
+about 26ms, though raw deflate alone accounts for only ~4.6ms. These figures
+are environment-specific and are tracked as directional comparisons rather
+than CI thresholds.
