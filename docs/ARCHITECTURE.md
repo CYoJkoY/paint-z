@@ -587,5 +587,8 @@ respectively. A further local pass made the Surface-to-RGBA export walk only
 allocated tiles (pre-zeroing the buffer) instead of reading every canvas pixel:
 2048x2048 four-layer sparse render fell from 14.8ms to 4.7ms, 2048x2048
 render/histogram refresh from 12.1ms to 6.5ms and 512x512 composite from 2.2ms
-to 1.6ms. These figures are environment-specific and are tracked as
+to 1.6ms. A hard-brush stroke fast path uses squared-distance bounds to avoid
+square roots for full and zero coverage samples while retaining the same
+antialiased edge formula; local 400-point 12px stroke median improved from
+5.5ms to 4.5ms. These figures are environment-specific and are tracked as
 directional comparisons rather than CI thresholds.
