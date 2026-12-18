@@ -550,6 +550,8 @@ child layers are no longer separately editable in Paint.NET.
   pointer-driven overlay redraws do not rescan the full selection mask. Idle
   pointer hover redraws are coalesced with `requestAnimationFrame`, keeping
   bursts of pointer events to at most one full overlay redraw per frame.
+  Canvas rulers are redrawn only when document dimensions or zoom changes;
+  ordinary edits skip their unchanged layout and tick rendering.
   `pz_render_refresh` composites once and
   returns the canvas RGBA while caching the matching histogram for the next
   `pz_histogram` call; the cache is dropped on edits, document switches and

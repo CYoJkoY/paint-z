@@ -14,6 +14,7 @@ let imageBytes;
 let selectionMask;
 let selectionOutline = null;
 let zoom = 1;
+let rulerLayoutKey = null;
 let currentTool = 'stroke';
 let gesture = null;
 let spaceDown = false;
@@ -343,6 +344,9 @@ function invalidatePreview() {
 }
 
 function layoutCanvas() {
+  const key = `${state.width}:${state.height}:${zoom}`;
+  if (rulerLayoutKey === key) return;
+  rulerLayoutKey = key;
   const width = state.width * zoom;
   const height = state.height * zoom;
   element('paper').style.width = `${width}px`;
