@@ -598,12 +598,13 @@ pub fn surfaceToRgba(allocator: Allocator, pixels: core.Surface) ![]u8 {
         const source = tile orelse continue;
         const left = (index % pixels.columns) * tile_side;
         const top = (index / pixels.columns) * tile_side;
-        const width = @min(tile_side, @as(usize, pixels.width) - left);
-        const height = @min(tile_side, @as(usize, pixels.height) - top);
-        for (0..height) |row| for (0..width) |column| {
-            const value = source.pixels[row * tile_side + column];
-            bytes[((top + row) * pixels.width + left + column) * 4 ..][0..4].* = .{ value.red, value.green, value.blue, value.alpha };
-        };
+        const width: usize = @min(tile_side, @as(usize, pixels.width) - left);
+        const height: usize = @min(tile_side, @as(usize, pixels.height) - top);
+        for (0..height) |row| {
+            const source_row = std.mem.sliceAsBytes(source.pixels[row * tile_side ..][0..width]);
+            const destination = ((top + row) * pixels.width + left) * 4;
+            @memcpy(bytes[destination..][0 .. width * 4], source_row);
+        }
     }
     return bytes;
 }
