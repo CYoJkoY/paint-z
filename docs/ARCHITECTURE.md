@@ -607,3 +607,11 @@ formula so bin output is unchanged. On the same local run, the 512x512
 histogram with a rectangular selection fell from 3.0ms to 1.5ms, the
 512x512 render/histogram refresh from 3.9ms to 3.0ms and the 2048x2048
 four-layer refresh from 8.4ms to 6.5ms.
+
+PNG row filter selection now scores all five filters (none, sub, up, average,
+Paeth) in a single pass over the row with a residual-magnitude lookup table,
+instead of five separate passes; the lowest-scoring filter still wins with the
+same tie-breaking order, so encoded bytes are unchanged (verified against the
+previous encoder by hashing its output for several surfaces). A regression test
+compares the chosen filter against the per-filter reference scan on random
+rows. The 512x512 PNG encode benchmark fell from about 22ms to 13.6ms locally.

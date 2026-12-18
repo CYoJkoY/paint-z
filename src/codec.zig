@@ -11,6 +11,12 @@ const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const signature = "\x89PNG\r\n\x1a\n";
 
+const magnitude: [256]u8 = blk: {
+    var table: [256]u8 = undefined;
+    for (&table, 0..) |*value, residual| value.* = @intCast(if (residual > 127) 256 - residual else residual);
+    break :blk table;
+};
+
 fn chunk(writer: *Writer, kind: *const [4]u8, bytes: []const u8) !void {
     try writer.writeInt(u32, @intCast(bytes.len), .big);
     try writer.writeAll(kind);
@@ -48,30 +54,7 @@ pub fn encodePng(allocator: Allocator, source: Surface) ![]u8 {
     defer raw.deinit();
     for (0..source.height) |row| {
         @memcpy(current_row, pixels[row * row_bytes ..][0..row_bytes]);
-        var best_filter: u8 = 0;
-        var best_score: u64 = std.math.maxInt(u64);
-        for ([_]u8{ 0, 1, 2, 3, 4 }) |filter| {
-            var score: u64 = 0;
-            for (0..row_bytes) |index| {
-                const left: u8 = if (index >= 4) current_row[index - 4] else 0;
-                const above: u8 = previous_row[index];
-                const corner: u8 = if (index >= 4) previous_row[index - 4] else 0;
-                const predicted: u8 = switch (filter) {
-                    0 => 0,
-                    1 => left,
-                    2 => above,
-                    3 => @intCast((@as(u16, left) + above) / 2),
-                    else => paeth(left, above, corner),
-                };
-                const residual: u8 = current_row[index] -% predicted;
-                const signed: i16 = if (residual > 127) @as(i16, residual) - 256 else residual;
-                score += @intCast(@abs(signed));
-            }
-            if (score < best_score) {
-                best_filter = filter;
-                best_score = score;
-            }
-        }
+        const best_filter = bestFilter(current_row, previous_row);
         for (0..row_bytes) |index| {
             const left: u8 = if (index >= 4) current_row[index - 4] else 0;
             const above: u8 = previous_row[index];
@@ -107,6 +90,25 @@ pub fn encodePng(allocator: Allocator, source: Surface) ![]u8 {
     try chunk(&output.writer, "IDAT", compressed.written());
     try chunk(&output.writer, "IEND", &.{});
     return output.toOwnedSlice();
+}
+
+fn bestFilter(row: []const u8, previous: []const u8) u8 {
+    var scores: [5]u64 = @splat(0);
+    for (row, 0..) |current, index| {
+        const left: u8 = if (index >= 4) row[index - 4] else 0;
+        const above: u8 = previous[index];
+        const corner: u8 = if (index >= 4) previous[index - 4] else 0;
+        scores[0] += magnitude[current];
+        scores[1] += magnitude[current -% left];
+        scores[2] += magnitude[current -% above];
+        scores[3] += magnitude[current -% @as(u8, @intCast((@as(u16, left) + above) / 2))];
+        scores[4] += magnitude[current -% paeth(left, above, corner)];
+    }
+    var best: u8 = 0;
+    for (scores[1..], 1..) |score, filter| {
+        if (score < scores[best]) best = @intCast(filter);
+    }
+    return best;
 }
 
 fn paeth(left: u8, above: u8, upper_left: u8) u8 {
@@ -536,6 +538,41 @@ test "PNG round trip preserves sparse, partial-edge and full surfaces" {
     var full_decoded = try decodePng(std.testing.allocator, full_bytes);
     defer full_decoded.deinit();
     for (0..34) |row| for (0..35) |column| try std.testing.expect(full_decoded.get(@intCast(column), @intCast(row)).eql(full.get(@intCast(column), @intCast(row))));
+}
+
+test "PNG row filter choice matches the per-filter reference scan" {
+    var generator: std.Random.DefaultPrng = .init(7);
+    var row: [97 * 4]u8 = undefined;
+    var previous: [97 * 4]u8 = undefined;
+    for (0..20) |_| {
+        generator.random().bytes(&row);
+        generator.random().bytes(&previous);
+        var reference: u8 = 0;
+        var best: u64 = std.math.maxInt(u64);
+        for ([_]u8{ 0, 1, 2, 3, 4 }) |filter| {
+            var score: u64 = 0;
+            for (row, 0..) |current, index| {
+                const left: u8 = if (index >= 4) row[index - 4] else 0;
+                const above: u8 = previous[index];
+                const corner: u8 = if (index >= 4) previous[index - 4] else 0;
+                const predicted: u8 = switch (filter) {
+                    0 => 0,
+                    1 => left,
+                    2 => above,
+                    3 => @intCast((@as(u16, left) + above) / 2),
+                    else => paeth(left, above, corner),
+                };
+                const residual: u8 = current -% predicted;
+                const signed: i16 = if (residual > 127) @as(i16, residual) - 256 else residual;
+                score += @intCast(@abs(signed));
+            }
+            if (score < best) {
+                reference = filter;
+                best = score;
+            }
+        }
+        try std.testing.expectEqual(reference, bestFilter(&row, &previous));
+    }
 }
 
 test "BMP, TGA and binary/ASCII PPM round trips" {
