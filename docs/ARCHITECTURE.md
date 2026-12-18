@@ -555,6 +555,9 @@ child layers are no longer separately editable in Paint.NET.
   `pz_histogram` call; the cache is dropped on edits, document switches and
   dispose. `pz_mask` exports only the selection surface's allocated tiles, and
   the browser skips it entirely when the document has no selection.
+  `pz_render` exports the composite to RGBA by visiting only allocated
+  Surface tiles over a pre-zeroed buffer, so sparse large canvases cost their
+  real pixels rather than the full canvas.
 
 ## Error handling and testing
 
@@ -580,5 +583,9 @@ render, down from 139ms before sparse compositing), 1.4ms (stroke + undo) and
 normal-layer compositor fast path measured 1.3ms (512x512 composite), 7.2ms
 (2048x2048 four-layer render), 8.7ms (2048x2048 render/histogram refresh) and
 0.5ms (stroke + undo); the prior local medians were 3.3ms, 9.7ms and 0.5ms,
-respectively. These figures are environment-specific and are tracked as
+respectively. A further local pass made the Surface-to-RGBA export walk only
+allocated tiles (pre-zeroing the buffer) instead of reading every canvas pixel:
+2048x2048 four-layer sparse render fell from 14.8ms to 4.7ms, 2048x2048
+render/histogram refresh from 12.1ms to 6.5ms and 512x512 composite from 2.2ms
+to 1.6ms. These figures are environment-specific and are tracked as
 directional comparisons rather than CI thresholds.
