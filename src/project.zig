@@ -3,6 +3,7 @@ const Document = @import("document.zig").Document;
 const Color = @import("color.zig").Color;
 const Mode = @import("blend.zig").Mode;
 const Allocator = std.mem.Allocator;
+const tile_side = @import("surface.zig").tile_side;
 const magic_v1 = "PZDOC001";
 const magic_v2 = "PZDOC002";
 const magic_v3 = "PZDOC003";
@@ -61,11 +62,21 @@ pub fn encode(allocator: Allocator, document: Document) ![]u8 {
         cursor += 4;
         @memcpy(bytes[cursor..][0..layer.name.len], layer.name);
         cursor += layer.name.len;
-        for (0..document.height) |row| for (0..document.width) |column| {
-            const value = layer.pixels.get(@intCast(column), @intCast(row));
-            bytes[cursor..][0..4].* = .{ value.red, value.green, value.blue, value.alpha };
-            cursor += 4;
-        };
+        for (0..document.height) |row| {
+            const tile_row = row / tile_side;
+            const tile_inner_row = row % tile_side;
+            var column: usize = 0;
+            while (column < document.width) {
+                const tile_column = column / tile_side;
+                const span = @min(tile_side - column % tile_side, document.width - column);
+                if (layer.pixels.tiles[tile_row * layer.pixels.columns + tile_column]) |tile| {
+                    const source = std.mem.sliceAsBytes(tile.pixels[tile_inner_row * tile_side + column % tile_side ..][0..span]);
+                    @memcpy(bytes[cursor..][0 .. span * 4], source);
+                } else @memset(bytes[cursor..][0 .. span * 4], 0);
+                cursor += span * 4;
+                column += span;
+            }
+        }
         if (layer.text) |text| {
             std.mem.writeInt(i32, bytes[cursor..][0..4], text.horizontal, .little);
             std.mem.writeInt(i32, bytes[cursor + 4 ..][0..4], text.vertical, .little);
@@ -78,11 +89,21 @@ pub fn encode(allocator: Allocator, document: Document) ![]u8 {
             cursor += text.content.len;
         }
     }
-    if (document.selection) |selection| for (0..document.height) |row| for (0..document.width) |column| {
-        bytes[cursor] = selection.coverage(@intCast(column), @intCast(row));
-        cursor += 1;
+    if (document.selection) |selection| for (0..document.height) |row| {
+        const tile_row = row / tile_side;
+        const tile_inner_row = row % tile_side;
+        var column: usize = 0;
+        while (column < document.width) {
+            const tile_column = column / tile_side;
+            const span = @min(tile_side - column % tile_side, document.width - column);
+            if (selection.mask.tiles[tile_row * selection.mask.columns + tile_column]) |tile| {
+                for (0..span) |offset| bytes[cursor + offset] = tile.pixels[tile_inner_row * tile_side + column % tile_side + offset].alpha;
+            } else @memset(bytes[cursor..][0..span], 0);
+            cursor += span;
+            column += span;
+        }
     };
-    std.mem.writeInt(u32, bytes[cursor..][0..4], std.hash.Crc32.hash(bytes[0..cursor]), .little);
+    std.mem.writeInt(u32, bytes[cursor..][0..4], @import("checksum.zig").hash(bytes[0..cursor]), .little);
     return bytes;
 }
 
@@ -106,7 +127,7 @@ const Cursor = struct {
 pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
     if (bytes.len > max_file_size) return error.ProjectTooLarge;
     if (bytes.len < 24 or (!std.mem.startsWith(u8, bytes, magic) and !std.mem.startsWith(u8, bytes, magic_v5) and !std.mem.startsWith(u8, bytes, magic_v4) and !std.mem.startsWith(u8, bytes, magic_v3) and !std.mem.startsWith(u8, bytes, magic_v2) and !std.mem.startsWith(u8, bytes, magic_v1))) return error.InvalidProject;
-    if (std.hash.Crc32.hash(bytes[0 .. bytes.len - 4]) != std.mem.readInt(u32, bytes[bytes.len - 4 ..][0..4], .little)) return error.ProjectChecksumMismatch;
+    if (@import("checksum.zig").hash(bytes[0 .. bytes.len - 4]) != std.mem.readInt(u32, bytes[bytes.len - 4 ..][0..4], .little)) return error.ProjectChecksumMismatch;
     const version_six = std.mem.startsWith(u8, bytes, magic);
     const version_five = version_six or std.mem.startsWith(u8, bytes, magic_v5);
     const version_four = version_five or std.mem.startsWith(u8, bytes, magic_v4);
@@ -163,10 +184,22 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
         layer.mode = @fromBackingInt(@intCast(metadata[2]));
         layer.locked = metadata[3] & 1 != 0;
         const pixels = try cursor.take(@as(usize, width) * height * 4);
-        for (0..height) |row| for (0..width) |column| {
-            const pixel = pixels[(row * width + column) * 4 ..][0..4];
-            try layer.pixels.set(@intCast(column), @intCast(row), Color.rgba(pixel[0], pixel[1], pixel[2], pixel[3]));
-        };
+        for (0..height) |row| {
+            const tile_row = row / tile_side;
+            const tile_inner_row = row % tile_side;
+            var column: usize = 0;
+            while (column < width) {
+                const tile_column = column / tile_side;
+                const span = @min(tile_side - column % tile_side, width - column);
+                const source = pixels[(row * width + column) * 4 ..][0 .. span * 4];
+                const tile_index = tile_row * layer.pixels.columns + tile_column;
+                if (layer.pixels.tiles[tile_index] != null or !std.mem.allEqual(u8, source, 0)) {
+                    const destination = try layer.pixels.writableTile(tile_index);
+                    @memcpy(std.mem.sliceAsBytes(destination[tile_inner_row * tile_side + column % tile_side ..][0..span]), source);
+                }
+                column += span;
+            }
+        }
         if (metadata[3] & 2 != 0) {
             const horizontal = try cursor.integer(i32);
             const vertical = try cursor.integer(i32);
@@ -187,10 +220,23 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
     if (has_selection) {
         var selection = try @import("selection.zig").Selection.init(allocator, width, height);
         errdefer selection.deinit();
-        for (0..height) |row| for (0..width) |column| {
-            const alpha = try cursor.take(1);
-            try selection.mask.set(@intCast(column), @intCast(row), .{ .alpha = alpha[0] });
-        };
+        for (0..height) |row| {
+            const tile_row = row / tile_side;
+            const tile_inner_row = row % tile_side;
+            var column: usize = 0;
+            while (column < width) {
+                const tile_column = column / tile_side;
+                const span = @min(tile_side - column % tile_side, width - column);
+                const source = try cursor.take(span);
+                var nonzero = false;
+                for (source) |alpha| nonzero = nonzero or alpha != 0;
+                if (nonzero) {
+                    const destination = try selection.mask.writableTile(tile_row * selection.mask.columns + tile_column);
+                    for (source, 0..) |alpha, offset| destination[tile_inner_row * tile_side + column % tile_side + offset].alpha = alpha;
+                }
+                column += span;
+            }
+        }
         document.selection = selection;
     }
     if (cursor.offset != cursor.bytes.len) return error.InvalidProject;
@@ -307,7 +353,7 @@ test "project v4 text opens with default style" {
     @memcpy(legacy[clipping_offset..legacy_style], current[clipping_offset + 1 .. current_style]);
     @memcpy(legacy[legacy_style..], current[current_style + 4 ..]);
     @memcpy(legacy[0..8], magic_v4);
-    std.mem.writeInt(u32, legacy[legacy.len - 4 ..][0..4], std.hash.Crc32.hash(legacy[0 .. legacy.len - 4]), .little);
+    std.mem.writeInt(u32, legacy[legacy.len - 4 ..][0..4], @import("checksum.zig").hash(legacy[0 .. legacy.len - 4]), .little);
     var decoded = try decode(std.testing.allocator, legacy);
     defer decoded.deinit();
     const actual = decoded.layers.items[0].text.?;
