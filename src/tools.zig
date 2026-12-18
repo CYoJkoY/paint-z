@@ -56,6 +56,12 @@ fn segmentCoverage(point: Point, start: Point, end: Point, brush: Brush) f64 {
     const radius = brush.diameter * pressure / 2;
     const distance = distanceSquared(point, start, end);
     if (brush.pixelated) return if (distance <= radius * radius) pressure else 0;
+    if (brush.hardness == 1) {
+        const inner_radius = radius - 0.5;
+        if (inner_radius > 0 and distance <= inner_radius * inner_radius) return pressure;
+        const outer_radius = radius + 0.5;
+        if (distance >= outer_radius * outer_radius) return 0;
+    }
     return pressure * std.math.clamp((radius + 0.5 - @sqrt(distance)) / @max(1, radius * (1 - brush.hardness)), 0, 1);
 }
 
@@ -120,6 +126,26 @@ pub fn stroke(surface: *Surface, points: []const Point, brush: Brush) !void {
         const value = coverage[(row - minimum_vertical) * width + column - minimum_horizontal];
         if (value != 0) try apply(surface, @intCast(column), @intCast(row), brush, value);
     };
+}
+
+test "hard brush squared-distance fast path preserves antialiased coverage" {
+    const start: Point = .{ .horizontal = 4.25, .vertical = 3.5, .pressure = 0.35 };
+    const end: Point = .{ .horizontal = 12.75, .vertical = 8.5, .pressure = 0.9 };
+    for ([_]f64{ 0.4, 1, 2, 8, 32 }) |diameter| {
+        const brush: Brush = .{ .diameter = diameter, .hardness = 1 };
+        for (0..24) |row| for (0..24) |column| {
+            const sample: Point = .{ .horizontal = @as(f64, @floatFromInt(column)) + 0.5, .vertical = @as(f64, @floatFromInt(row)) + 0.5 };
+            const delta_x = end.horizontal - start.horizontal;
+            const delta_y = end.vertical - start.vertical;
+            const length_squared = delta_x * delta_x + delta_y * delta_y;
+            const fraction = std.math.clamp(((sample.horizontal - start.horizontal) * delta_x + (sample.vertical - start.vertical) * delta_y) / length_squared, 0, 1);
+            const pressure = start.pressure * (1 - fraction) + end.pressure * fraction;
+            const radius = diameter * pressure / 2;
+            const distance = @sqrt(distanceSquared(sample, start, end));
+            const expected = pressure * std.math.clamp(radius + 0.5 - distance, 0, 1);
+            try std.testing.expectApproxEqAbs(expected, segmentCoverage(sample, start, end, brush), 1e-12);
+        };
+    }
 }
 
 pub fn retouch(destination: *Surface, points: []const Point, offset_x: i32, offset_y: i32, brush: Brush, healing: bool) !void {
