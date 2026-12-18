@@ -1,4 +1,5 @@
 import { createCurveEditor } from './curve-editor.js';
+import { buildSelectionOutline as createSelectionOutline } from './selection-outline.js';
 
 const element = (id) => document.getElementById(id);
 const canvas = element('canvas');
@@ -200,16 +201,7 @@ function paintHistogram(target, bins, selected = 'rgb') {
 }
 
 function buildSelectionOutline() {
-  const path = new Path2D();
-  const contains = (horizontal, vertical) => horizontal >= 0 && vertical >= 0 && horizontal < state.width && vertical < state.height && selectionMask[vertical * state.width + horizontal] > 0;
-  for (let row = 0; row < state.height; row++) for (let column = 0; column < state.width; column++) {
-    if (!contains(column, row)) continue;
-    if (!contains(column, row - 1)) { path.moveTo(column, row); path.lineTo(column + 1, row); }
-    if (!contains(column, row + 1)) { path.moveTo(column, row + 1); path.lineTo(column + 1, row + 1); }
-    if (!contains(column - 1, row)) { path.moveTo(column, row); path.lineTo(column, row + 1); }
-    if (!contains(column + 1, row)) { path.moveTo(column + 1, row); path.lineTo(column + 1, row + 1); }
-  }
-  return path;
+  return createSelectionOutline(selectionMask, state.width, state.height, state.bounds);
 }
 
 function updateHistory() {

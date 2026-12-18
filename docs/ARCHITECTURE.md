@@ -547,8 +547,9 @@ child layers are no longer separately editable in Paint.NET.
   results without blocking the UI. The main thread allows one request in
   flight and retains only the newest pending preview, dropping superseded
   pointer frames when rendering falls behind. The selection marching-ants
-  boundary is built as a cached `Path2D` when document state refreshes, so
-  pointer-driven overlay redraws do not rescan the full selection mask. Idle
+  boundary is built as a cached `Path2D` when document state refreshes, scanning
+  only the selection bounds and checking neighboring pixels, so pointer-driven
+  overlay redraws do not rescan the selection mask. Idle
   pointer hover redraws are coalesced with `requestAnimationFrame`, keeping
   bursts of pointer events to at most one full overlay redraw per frame.
   Canvas rulers are redrawn only when document dimensions or zoom changes;
