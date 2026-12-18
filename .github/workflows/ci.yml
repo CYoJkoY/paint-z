@@ -96,6 +96,8 @@ jobs:
       - name: Install Playwright
         run: |
           npm init -y
+          # web/*.js are browser ES modules; keep Node from treating them as CommonJS.
+          npm pkg set type=module
           npm install --no-audit --no-fund playwright@1
           npx playwright install chromium
       - name: Format check
