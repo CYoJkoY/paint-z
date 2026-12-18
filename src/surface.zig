@@ -134,6 +134,11 @@ pub const Surface = struct {
     pub fn set(self: *Surface, horizontal: i32, vertical: i32, value: Color) !void {
         if (horizontal < 0 or vertical < 0 or horizontal >= self.width or vertical >= self.height) return;
         if (self.get(horizontal, vertical).eql(value)) return;
+        try self.setChanged(horizontal, vertical, value);
+    }
+
+    pub fn setChanged(self: *Surface, horizontal: i32, vertical: i32, value: Color) !void {
+        if (horizontal < 0 or vertical < 0 or horizontal >= self.width or vertical >= self.height) return;
         const column: usize = @intCast(horizontal);
         const row: usize = @intCast(vertical);
         const slot = &self.tiles[(row / tile_side) * self.columns + column / tile_side];
@@ -204,6 +209,19 @@ test "sparse tiles copy only on mutation and clip outside canvas" {
     try std.testing.expect(original.get(-1, 0).eql(.transparent));
     try std.testing.expectEqual(1, original.allocatedTiles());
     try std.testing.expectError(error.InvalidDimensions, Surface.init(std.testing.allocator, 0, 8));
+}
+
+test "known changed pixel writes preserve copy on write" {
+    var original = try Surface.init(std.testing.allocator, 8, 8);
+    defer original.deinit();
+    try original.set(2, 3, .white);
+    var snapshot = try original.clone();
+    defer snapshot.deinit();
+    try original.setChanged(2, 3, .black);
+    try std.testing.expect(original.get(2, 3).eql(.black));
+    try std.testing.expect(snapshot.get(2, 3).eql(.white));
+    try original.setChanged(-1, 3, .white);
+    try std.testing.expectEqual(1, original.allocatedTiles());
 }
 
 test "alpha bytes preserve sparse selection coverage and transparent tiles" {

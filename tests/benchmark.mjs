@@ -57,6 +57,7 @@ function measureEditing() {
   const side = 2048;
   const pixels = layeredDocument(side);
   measure('sparse render 2048x2048 4 layers', () => check(wasm.pz_render()), 20);
+  measure('refresh composite + histogram 2048x2048 4 layers', () => check(wasm.pz_render_refresh()), 20);
   const dab = { op: 'stroke', diameter: 8, points: [{ horizontal: 80, vertical: 80 }], color: '#ffffff' };
   measure('stroke + undo 2048x2048', () => {
     command(dab);

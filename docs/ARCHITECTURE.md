@@ -566,10 +566,15 @@ sample plug-in ABI. `tests/pdn-real.mjs` (skipped without `PAINTNET_DIR` and a
 .NET 11 SDK) runs real Paint.NET classic effects, both a plain `Flip.dll` and a
 property-based `GaussianBlurPlus.dll`, and compares exact and blended pixels.
 `tests/benchmark.mjs` measures composite and project-encode latency (median and
-p95) on a 512x512 document, a four-layer 2048x2048 sparse render, an 8px
-stroke plus undo, and 1000 document-tab round trips. It also asserts that the
+p95) on a 512x512 document, a four-layer 2048x2048 sparse render and combined
+render/histogram refresh, an 8px stroke plus undo, and 1000 document-tab round trips. It also asserts that the
 full 2048x2048 composite is byte-identical after undo and tab switching. The
 CI verify job runs it on the Windows runner; latest medians there were 4.1ms
 (512x512 composite), 3.0ms (project encode), 10.2ms (2048x2048 four-layer
 render, down from 139ms before sparse compositing), 1.4ms (stroke + undo) and
-0.04ms (1000 tab round trips).
+0.04ms (1000 tab round trips). A local Windows benchmark after adding an opaque
+normal-layer compositor fast path measured 1.3ms (512x512 composite), 7.2ms
+(2048x2048 four-layer render), 8.7ms (2048x2048 render/histogram refresh) and
+0.5ms (stroke + undo); the prior local medians were 3.3ms, 9.7ms and 0.5ms,
+respectively. These figures are environment-specific and are tracked as
+directional comparisons rather than CI thresholds.

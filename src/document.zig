@@ -290,7 +290,11 @@ pub const Document = struct {
                     foreground.alpha = @intCast((@as(u32, foreground.alpha) * @as(u32, @import("color.zig").scale(mask.alpha, coverage.opacity)) + 127) / 255);
                 }
                 if (foreground.alpha == 0) continue;
-                try result.set(destination_x, destination_y, blend.composite(result.get(destination_x, destination_y), foreground, mode, opacity));
+                if (mode == .normal and opacity == 255 and foreground.alpha == 255) {
+                    try result.setChanged(destination_x, destination_y, foreground);
+                    continue;
+                }
+                try result.setChanged(destination_x, destination_y, blend.composite(result.get(destination_x, destination_y), foreground, mode, opacity));
             };
         }
     }
@@ -395,6 +399,18 @@ test "sparse compositing preserves transparent pixels and clips offset tiles" {
     try std.testing.expectEqual(Color.rgba(255, 0, 0, 128), composite_pixels.get(31, 32));
     try std.testing.expectEqual(Color.rgba(0, 0, 0, 255), composite_pixels.get(63, 39));
     try std.testing.expectEqual(Color.transparent, composite_pixels.get(64, 39));
+}
+
+test "opaque normal layer replaces destination pixels exactly" {
+    var doc = try Document.init(std.testing.allocator, 2, 1);
+    defer doc.deinit();
+    try doc.activePixels().set(0, 0, Color.rgba(20, 30, 40, 100));
+    try doc.addLayer("Opaque");
+    try doc.activePixels().set(0, 0, Color.rgba(200, 100, 50, 255));
+    var composite_pixels = try doc.composite();
+    defer composite_pixels.deinit();
+    try std.testing.expectEqual(Color.rgba(200, 100, 50, 255), composite_pixels.get(0, 0));
+    try std.testing.expectEqual(Color.transparent, composite_pixels.get(1, 0));
 }
 
 test "groups composite child offsets and inherit edit locks" {
