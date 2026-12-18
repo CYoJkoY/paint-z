@@ -598,3 +598,12 @@ the new 512x512 PNG encode benchmark measured about 23ms locally, down from
 about 26ms, though raw deflate alone accounts for only ~4.6ms. These figures
 are environment-specific and are tracked as directional comparisons rather
 than CI thresholds.
+
+The histogram now walks each allocated source tile and reads the matching
+selection tile's coverage directly (skipping tiles outside the selection,
+and the 255-coverage multiply) instead of resolving every pixel through
+`Selection.coverage`; luminance still uses the original floating point
+formula so bin output is unchanged. On the same local run, the 512x512
+histogram with a rectangular selection fell from 3.0ms to 1.5ms, the
+512x512 render/histogram refresh from 3.9ms to 3.0ms and the 2048x2048
+four-layer refresh from 8.4ms to 6.5ms.

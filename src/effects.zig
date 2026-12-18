@@ -67,6 +67,8 @@ pub fn histogram(source: Surface, selection: ?*const Selection) !Histogram {
     var result: Histogram = .{};
     for (source.tiles, 0..) |source_tile, tile_index| {
         const pixels = source_tile orelse continue;
+        const mask_pixels = if (selection) |mask| mask.mask.tiles[tile_index] else null;
+        if (selection != null and mask_pixels == null) continue;
         const tile_column = tile_index % source.columns;
         const tile_row = tile_index / source.columns;
         const left = tile_column * tile_side;
@@ -74,11 +76,9 @@ pub fn histogram(source: Surface, selection: ?*const Selection) !Histogram {
         const width = @min(tile_side, @as(usize, source.width) - left);
         const height = @min(tile_side, @as(usize, source.height) - top);
         for (0..height) |row| for (0..width) |column| {
-            const horizontal: i32 = @intCast(left + column);
-            const vertical: i32 = @intCast(top + row);
             const pixel = pixels.pixels[row * tile_side + column];
-            const coverage = if (selection) |mask| mask.coverage(horizontal, vertical) else 255;
-            const weight = @as(u64, pixel.alpha) * coverage / 255;
+            const coverage: u8 = if (mask_pixels) |mask| mask.pixels[row * tile_side + column].alpha else 255;
+            const weight: u64 = if (coverage == 255) pixel.alpha else @as(u64, pixel.alpha) * coverage / 255;
             if (weight == 0) continue;
             result.red[pixel.red] += weight;
             result.green[pixel.green] += weight;
@@ -306,6 +306,21 @@ test "histogram weights visible alpha and selected coverage" {
     try std.testing.expectEqual(@as(u64, 128), stats.total_weight);
     try std.testing.expectEqual(@as(u64, 128), stats.red[200]);
     try std.testing.expectEqual(@as(u64, 128), stats.luminance[58]);
+}
+
+test "histogram reads selection coverage per tile and skips unselected tiles" {
+    var source = try Surface.init(std.testing.allocator, 64, 32);
+    defer source.deinit();
+    try source.fill(.{ .red = 90, .green = 90, .blue = 90, .alpha = 255 });
+    var selection = try Selection.init(std.testing.allocator, 64, 32);
+    defer selection.deinit();
+    try selection.mask.set(33, 4, .{ .alpha = 255 });
+    try selection.mask.set(40, 4, .{ .alpha = 255 });
+    try selection.mask.set(41, 4, .{ .alpha = 51 });
+    const stats = try histogram(source, &selection);
+    try std.testing.expectEqual(@as(u64, 255 + 255 + 51), stats.total_weight);
+    try std.testing.expectEqual(@as(u64, 255 + 255 + 51), stats.red[90]);
+    try std.testing.expectEqual(@as(u64, 255 + 255 + 51), stats.luminance[90]);
 }
 
 test "curves interpolate control points and isolate selected channels" {
