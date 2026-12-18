@@ -1,5 +1,6 @@
 const std = @import("std");
 const Surface = @import("surface.zig").Surface;
+const tile_side = @import("surface.zig").tile_side;
 const Color = @import("color.zig").Color;
 const scale = @import("color.zig").scale;
 const blend = @import("blend.zig");
@@ -211,17 +212,58 @@ pub fn shape(surface: *Surface, bounds: Rect, kind: Shape, filled: bool, brush: 
     const last_row: usize = @intCast(std.math.clamp(bounds.bottom, 0, @as(i32, @intCast(surface.height))));
     const first_column: usize = @intCast(std.math.clamp(bounds.left, 0, @as(i32, @intCast(surface.width))));
     const last_column: usize = @intCast(std.math.clamp(bounds.right, 0, @as(i32, @intCast(surface.width))));
-    for (first_row..last_row) |row| for (first_column..last_column) |column| {
-        const horizontal: f64 = @as(f64, @floatFromInt(column)) + 0.5;
+    for (first_row..last_row) |row| {
         const vertical: f64 = @as(f64, @floatFromInt(row)) + 0.5;
-        const distance = switch (kind) {
-            .rectangle => @min(width / 2 - @abs(horizontal - center_horizontal), height / 2 - @abs(vertical - center_vertical)),
-            .ellipse => (1 - @sqrt(std.math.pow(f64, (horizontal - center_horizontal) / (width / 2), 2) + std.math.pow(f64, (vertical - center_vertical) / (height / 2), 2))) * @min(width, height) / 2,
+        const vertical_distance = switch (kind) {
+            .rectangle => height / 2 - @abs(vertical - center_vertical),
+            .ellipse => (vertical - center_vertical) / (height / 2),
         };
-        var coverage = std.math.clamp(distance + 0.5, 0, 1);
-        if (!filled) coverage *= std.math.clamp(brush.diameter + 0.5 - distance, 0, 1);
-        try apply(surface, @intCast(column), @intCast(row), brush, @intFromFloat(@round(coverage * 255)));
-    };
+        var column = first_column;
+        while (column < last_column) {
+            // Pixels inside one tile row segment share a tile, so the segment is
+            // resolved once instead of through per-pixel bounds and tile lookups.
+            const tile_start = column % tile_side;
+            const end = @min(last_column, column + tile_side - tile_start);
+            var opacities: [tile_side]u8 = @splat(0);
+            var has_coverage = false;
+            for (column..end) |current| {
+                const horizontal: f64 = @as(f64, @floatFromInt(current)) + 0.5;
+                const distance = switch (kind) {
+                    .rectangle => @min(width / 2 - @abs(horizontal - center_horizontal), vertical_distance),
+                    .ellipse => (1 - @sqrt(std.math.pow(f64, (horizontal - center_horizontal) / (width / 2), 2) + std.math.pow(f64, vertical_distance, 2))) * @min(width, height) / 2,
+                };
+                var coverage = std.math.clamp(distance + 0.5, 0, 1);
+                if (!filled) coverage *= std.math.clamp(brush.diameter + 0.5 - distance, 0, 1);
+                const covered: u8 = @intFromFloat(@round(coverage * 255));
+                if (covered == 0) continue;
+                if (brush.selection) |selection| if (!selection.contains(@intCast(current), @intCast(row))) continue;
+                const mask = if (brush.mask) |selection_mask| selection_mask.coverage(@intCast(current), @intCast(row)) else 255;
+                const opacity = scale(scale(covered, brush.opacity), mask);
+                if (opacity == 0) continue;
+                opacities[current - column] = opacity;
+                has_coverage = true;
+            }
+            if (!has_coverage) {
+                column = end;
+                continue;
+            }
+            const segment = try surface.rowSlice((row / tile_side) * surface.columns + column / tile_side, row % tile_side, tile_start, end - column);
+            for (segment, column..end) |*pixel, current| {
+                const opacity = opacities[current - column];
+                if (opacity == 0) continue;
+                const original = pixel.*;
+                if (brush.erase) {
+                    var result = original;
+                    result.alpha = scale(result.alpha, 255 - @as(u32, scale(opacity, brush.color.alpha)));
+                    if (result.alpha == 0) result = .transparent;
+                    pixel.* = result;
+                } else {
+                    pixel.* = blend.composite(original, brush.color, .normal, opacity);
+                }
+            }
+            column = end;
+        }
+    }
 }
 
 fn similar(left: Color, right: Color, tolerance: u8) bool {
@@ -616,6 +658,59 @@ test "ellipse outline and premultiplied gradient" {
     try std.testing.expectEqual(0, surface.get(5, 5).alpha);
     try gradient(&surface, .{ .horizontal = 0, .vertical = 0 }, .{ .horizontal = 10, .vertical = 0 }, .transparent, Color.rgba(255, 0, 0, 255), null);
     try std.testing.expectEqual(255, surface.get(5, 5).red);
+}
+
+test "tile-row shape writing matches the per-pixel reference model" {
+    const width = 71;
+    const height = 45;
+    const cases = [_]struct { bounds: Rect, kind: Shape, filled: bool, brush: Brush }{
+        .{ .bounds = .{ .left = 3, .top = 2, .right = 64, .bottom = 39 }, .kind = .rectangle, .filled = true, .brush = .{ .color = Color.rgba(20, 200, 90, 255), .diameter = 4 } },
+        .{ .bounds = .{ .left = -5, .top = 9, .right = 40, .bottom = 52 }, .kind = .ellipse, .filled = true, .brush = .{ .color = Color.rgba(240, 30, 10, 180), .diameter = 7, .opacity = 160 } },
+        .{ .bounds = .{ .left = 10, .top = -3, .right = 69, .bottom = 30 }, .kind = .ellipse, .filled = false, .brush = .{ .color = Color.rgba(10, 20, 250, 255), .diameter = 3, .hardness = 0.8 } },
+        .{ .bounds = .{ .left = 30, .top = 12, .right = 33, .bottom = 15 }, .kind = .rectangle, .filled = false, .brush = .{ .color = Color.rgba(255, 255, 255, 255), .diameter = 2, .erase = true } },
+    };
+    for (cases) |case| {
+        var surface = try Surface.init(std.testing.allocator, width, height);
+        defer surface.deinit();
+        for (0..height) |row| for (0..width) |column| try surface.set(@intCast(column), @intCast(row), Color.rgba(@truncate(column * 3), @truncate(row * 5), 77, 128));
+        var reference = try surface.clone();
+        defer reference.deinit();
+        try shape(&surface, case.bounds, case.kind, case.filled, case.brush);
+
+        // Independent model: same geometry, but every pixel resolved through
+        // the per-pixel accessors and the documented coverage formula.
+        const shape_width = @as(f64, @floatFromInt(@as(i64, case.bounds.right) - case.bounds.left));
+        const shape_height = @as(f64, @floatFromInt(@as(i64, case.bounds.bottom) - case.bounds.top));
+        const center_horizontal = @as(f64, @floatFromInt(case.bounds.left)) + shape_width / 2;
+        const center_vertical = @as(f64, @floatFromInt(case.bounds.top)) + shape_height / 2;
+        for (0..height) |row| for (0..width) |column| {
+            const horizontal: f64 = @as(f64, @floatFromInt(column)) + 0.5;
+            const vertical: f64 = @as(f64, @floatFromInt(row)) + 0.5;
+            const distance = switch (case.kind) {
+                .rectangle => @min(shape_width / 2 - @abs(horizontal - center_horizontal), shape_height / 2 - @abs(vertical - center_vertical)),
+                .ellipse => (1 - @sqrt(std.math.pow(f64, (horizontal - center_horizontal) / (shape_width / 2), 2) + std.math.pow(f64, (vertical - center_vertical) / (shape_height / 2), 2))) * @min(shape_width, shape_height) / 2,
+            };
+            const inside_box = column >= case.bounds.left and column < case.bounds.right and row >= case.bounds.top and row < case.bounds.bottom;
+            var coverage = if (inside_box) std.math.clamp(distance + 0.5, 0, 1) else 0;
+            if (!case.filled) coverage *= std.math.clamp(case.brush.diameter + 0.5 - distance, 0, 1);
+            const covered: u8 = @intFromFloat(@round(coverage * 255));
+            if (covered == 0) continue;
+            const mask = if (case.brush.mask) |selection_mask| selection_mask.coverage(@intCast(column), @intCast(row)) else 255;
+            const opacity = @import("color.zig").scale(@import("color.zig").scale(covered, case.brush.opacity), mask);
+            const original = reference.get(@intCast(column), @intCast(row));
+            const expected = if (case.brush.erase) blk: {
+                var result = original;
+                result.alpha = @import("color.zig").scale(result.alpha, 255 - @as(u32, @import("color.zig").scale(opacity, case.brush.color.alpha)));
+                if (result.alpha == 0) break :blk Color.transparent;
+                break :blk result;
+            } else blend.composite(original, case.brush.color, .normal, opacity);
+            try reference.set(@intCast(column), @intCast(row), expected);
+        };
+        for (0..height) |row| for (0..width) |column| {
+            try std.testing.expectEqual(reference.get(@intCast(column), @intCast(row)), surface.get(@intCast(column), @intCast(row)));
+        };
+        try std.testing.expectEqual(reference.allocatedTiles(), surface.allocatedTiles());
+    }
 }
 
 test "gradient kinds follow Paint.NET geometry and honour a soft selection mask" {

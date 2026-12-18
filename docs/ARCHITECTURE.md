@@ -283,6 +283,10 @@ result before committing it.
   `pressure`, interpolated along the segment, so a pen stroke changes width
   per sample rather than averaging one value over the stroke.
 - `shape` renders rectangle/ellipse outlines or fills with anti-aliased edges.
+  It resolves each row one tile-wide segment at a time: coverage, selection
+  clip and mask become a small opacity buffer, then one writable tile slice is
+  blended in bulk, so pixels pay a single tile lookup per segment instead of
+  per pixel.
 - `floodFill` is a 4-connected BFS with optional colour tolerance and a
   rectangular selection clip.
 - `gradientMaskedKind` implements the four Paint.NET gradient geometries
