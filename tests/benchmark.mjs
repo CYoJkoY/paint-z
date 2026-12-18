@@ -120,4 +120,11 @@ const longStroke = {
 };
 measure('400-point stroke 512x512', () => { command(longStroke); command({ op: 'undo' }); }, 10);
 measureEditing();
+command({ op: 'new', width: 4096, height: 4096 });
+command({ op: 'select_rectangle', horizontal: 32, vertical: 32, right: 96, bottom: 96 });
+measure('editor state 4096x4096 with 64x64 selection', () => check(wasm.pz_state()), 20);
+assert.deepEqual(JSON.parse(decoder.decode(result())).bounds, { left: 32, top: 32, right: 96, bottom: 96 });
+command({ op: 'select_all' });
+measure('editor state 4096x4096 with full selection', () => check(wasm.pz_state()), 20);
+assert.deepEqual(JSON.parse(decoder.decode(result())).bounds, { left: 0, top: 0, right: 4096, bottom: 4096 });
 wasm.pz_dispose();

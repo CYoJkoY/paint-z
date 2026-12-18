@@ -98,7 +98,8 @@ ellipses, polygons and magic-wand regions are rasterised into it, then combined
 with `replace`/`add`/`subtract`/`intersect`/`xor`. `invert`, `grow` (dilated
 disc) and `feather` (box blur) refine it. Every painting tool and effect takes
 the mask as an optional clip, so a selection gates all edits without special
-cases in each tool.
+cases in each tool. Selection bounds scan nonzero coverage only in allocated
+mask tiles that could extend the current bounds.
 
 ## Text
 

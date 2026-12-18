@@ -2,6 +2,7 @@ const std = @import("std");
 const Surface = @import("surface.zig").Surface;
 const Color = @import("color.zig").Color;
 const tools = @import("tools.zig");
+const tile_side = @import("surface.zig").tile_side;
 
 pub const Combine = enum { replace, add, subtract, intersect, xor };
 
@@ -166,15 +167,23 @@ pub const Selection = struct {
 
     pub fn bounds(self: Selection) ?tools.Rect {
         var result: tools.Rect = .{ .left = @intCast(self.mask.width), .top = @intCast(self.mask.height), .right = 0, .bottom = 0 };
-        for (0..self.mask.height) |row| for (0..self.mask.width) |column| {
-            const horizontal: i32 = @intCast(column);
-            const vertical: i32 = @intCast(row);
-            if (!self.contains(horizontal, vertical)) continue;
-            result.left = @min(result.left, horizontal);
-            result.top = @min(result.top, vertical);
-            result.right = @max(result.right, horizontal + 1);
-            result.bottom = @max(result.bottom, vertical + 1);
-        };
+        for (self.mask.tiles, 0..) |slot, index| {
+            const tile = slot orelse continue;
+            const left = (index % self.mask.columns) * tile_side;
+            const top = (index / self.mask.columns) * tile_side;
+            const width = @min(tile_side, @as(usize, self.mask.width) - left);
+            const height = @min(tile_side, @as(usize, self.mask.height) - top);
+            if (left >= result.left and top >= result.top and left + width <= result.right and top + height <= result.bottom) continue;
+            for (0..height) |row| for (0..width) |column| {
+                if (tile.pixels[row * tile_side + column].alpha == 0) continue;
+                const horizontal: i32 = @intCast(left + column);
+                const vertical: i32 = @intCast(top + row);
+                result.left = @min(result.left, horizontal);
+                result.top = @min(result.top, vertical);
+                result.right = @max(result.right, horizontal + 1);
+                result.bottom = @max(result.bottom, vertical + 1);
+            };
+        }
         return if (result.right > result.left and result.bottom > result.top) result else null;
     }
 };
@@ -184,6 +193,24 @@ fn similar(first: Color, second: Color, tolerance: u8) bool {
         if (@abs(@as(i16, @field(first, field)) - @as(i16, @field(second, field))) > tolerance) return false;
     }
     return true;
+}
+
+test "selection bounds ignore transparent tiles and clip partial-edge tiles" {
+    var selection = try Selection.init(std.testing.allocator, 71, 67);
+    defer selection.deinit();
+    const corner_tile = try selection.mask.writableTile(selection.mask.tiles.len - 1);
+    corner_tile[tile_side * tile_side - 1] = .white;
+    try selection.mask.set(0, 0, .{ .red = 255, .alpha = 0 });
+    try std.testing.expectEqual(null, selection.bounds());
+
+    try selection.mask.set(32, 31, .{ .alpha = 1 });
+    try std.testing.expectEqual(tools.Rect{ .left = 32, .top = 31, .right = 33, .bottom = 32 }, selection.bounds().?);
+    try selection.mask.set(70, 66, .white);
+    try selection.mask.set(21, 64, .{ .alpha = 128 });
+    try std.testing.expectEqual(tools.Rect{ .left = 21, .top = 31, .right = 71, .bottom = 67 }, selection.bounds().?);
+
+    try selection.mask.fill(.white);
+    try std.testing.expectEqual(tools.Rect{ .left = 0, .top = 0, .right = 71, .bottom = 67 }, selection.bounds().?);
 }
 
 test "wand connectivity, polygon, combination and snapshot isolation" {
