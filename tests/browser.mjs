@@ -147,7 +147,7 @@ try {
   assert.equal(hoverRedraws, 1, 'pointer hover redraws are coalesced to one animation frame');
   await command({ op: 'select_rectangle', horizontal: 20, vertical: 22, right: 200, bottom: 170 });
   assert.equal(await page.evaluate(() => window.selectionOutlineBuilds), 2, 'Changing the selection rebuilds its outline');
-  assert.ok(await page.evaluate(() => { const count = window.overlayStaticStrokeCalls; window.restoreOverlayStrokeCounter(); return count > staticOverlayDraws; }), 'Changing the selection rebuilds the static overlay');
+  assert.ok(await page.evaluate((previous) => { const count = window.overlayStaticStrokeCalls; window.restoreOverlayStrokeCounter(); return count > previous; }, staticOverlayDraws), 'Changing the selection rebuilds the static overlay');
   await page.evaluate(() => { window.Path2D = window.NativePath2D; });
   await command({ op: 'undo' });
   await command({ op: 'undo' });
