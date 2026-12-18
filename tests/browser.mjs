@@ -105,6 +105,24 @@ try {
   await page.waitForSelector('#history-list .history-preview');
   assert.ok(await page.locator('#history-list .history-preview').count() >= 2, 'History entries carry thumbnails');
   await command({ op: 'add_layer', name: 'Stamp target' });
+  await page.evaluate(() => {
+    window.cachedBaseLayerRow = document.querySelector('#layers [data-layer-id="1"]');
+    window.cachedBaseLayerPreview = window.cachedBaseLayerRow.querySelector('.layer-preview');
+    window.cachedHistoryRow = document.querySelector('#history-list button');
+  });
+  await command({ op: 'rectangle', horizontal: 2, vertical: 2, right: 5, bottom: 5, filled: true, color: '#00ff00' });
+  assert.equal(await page.evaluate(() => document.querySelector('#layers [data-layer-id="1"]') === window.cachedBaseLayerRow), true, 'Layer rows are reused across document refreshes');
+  assert.equal(await page.evaluate(() => document.querySelector('#layers [data-layer-id="1"] .layer-preview') === window.cachedBaseLayerPreview), true, 'Unchanged layer thumbnails keep their canvas');
+  assert.equal(await page.evaluate(() => [...document.querySelectorAll('#history-list button')].includes(window.cachedHistoryRow)), true, 'Existing history rows are reused after adding a branch');
+  await command({ op: 'undo' });
+  const refreshAllocations = await page.evaluate(() => {
+    const elements = [];
+    const createElement = Document.prototype.createElement;
+    Document.prototype.createElement = function (...args) { elements.push(args[0]); return createElement.apply(this, args); };
+    try { window.paintZ.command({ op: 'layer', index: 1 }); return elements; }
+    finally { Document.prototype.createElement = createElement; }
+  });
+  assert.deepEqual(refreshAllocations, ['button', 'canvas', 'span'], 'A layer-selection refresh creates only the new history entry, not replacement layer rows or thumbnails');
   await page.locator('[data-tool="clone_stamp"]').click();
   assert.equal(await page.locator('#clone-aligned-label').isVisible(), true);
   assert.equal(await page.locator('#sample-layer-label').isVisible(), true);
