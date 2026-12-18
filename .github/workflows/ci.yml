@@ -108,6 +108,8 @@ jobs:
         run: zig build web
       - name: Wasm tests
         run: node tests/wasm.mjs
+      - name: Preview histogram tests
+        run: node tests/histogram.mjs
       - name: Browser tests
         env:
           PAINTZ_PLAYWRIGHT: ${{ github.workspace }}/node_modules/playwright

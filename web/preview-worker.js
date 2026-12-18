@@ -1,3 +1,5 @@
+import { histogram } from './histogram.js';
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const response = await fetch('paint-z.wasm');
@@ -9,21 +11,6 @@ let opened = false;
 
 function resultBytes() {
   return new Uint8Array(wasm.memory.buffer, wasm.pz_result(), wasm.pz_length()).slice();
-}
-
-function histogram(pixels) {
-  const bins = { red: Array(256).fill(0), green: Array(256).fill(0), blue: Array(256).fill(0), luminance: Array(256).fill(0), total_weight: 0 };
-  for (let offset = 0; offset < pixels.length; offset += 4) {
-    const [red, green, blue, alpha] = pixels.subarray(offset, offset + 4);
-    if (!alpha) continue;
-    const luminance = Math.round(0.2126 * red + 0.7152 * green + 0.0722 * blue);
-    bins.red[red] += alpha;
-    bins.green[green] += alpha;
-    bins.blue[blue] += alpha;
-    bins.luminance[luminance] += alpha;
-    bins.total_weight += alpha;
-  }
-  return bins;
 }
 
 self.onmessage = ({ data }) => {

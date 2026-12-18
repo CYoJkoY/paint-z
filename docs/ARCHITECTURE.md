@@ -622,3 +622,9 @@ writer and per-byte filter switch. A regression test compares residual bytes
 against the reference formula for every filter. The local 512x512 PNG encode
 median moved from 13.6ms to 12.1ms (p95 13.1ms); this directional result is
 environment-specific and not a CI threshold.
+
+The effects-preview worker now builds histograms by indexing RGBA bytes directly
+instead of allocating a four-byte `subarray` view for every pixel. A randomized
+reference-equivalence test protects all bins and alpha weights. On a local
+2048x2048 opaque RGBA benchmark, the same-process median fell from 146.1ms to
+34.9ms; timings are directional and not a CI threshold.
