@@ -34,6 +34,9 @@ let sizeOperation = 'new';
 let transformCorner = null;
 let hoverPosition = null;
 let previewWorker = null;
+let previewSession = 0;
+let previewSequence = 0;
+let previewDocumentSession = -1;
 let gridSubdivision = 2;
 let gradientHandles = null;
 let curveEditor = null;
@@ -52,6 +55,27 @@ const blendNames = {
 const effectNames = {
   invert: '反色', grayscale: '灰度', sepia: '怀旧', brightness: '亮度', contrast: '对比度', saturation: '饱和度', hue: '色相', gamma: '伽马', threshold: '阈值', posterize: '色调分离',
   levels: '色阶', curves: '曲线', noise: '噪点', vignette: '暗角', box_blur: '方框模糊', gaussian_blur: '高斯模糊', sharpen: '锐化', emboss: '浮雕', edge: '边缘检测', pixelate: '像素化',
+};
+const toolExtensions = [];
+
+window.paintZ = {
+  registerTool(definition) {
+    if (!definition?.id || typeof definition.select !== 'function') throw new TypeError('工具扩展需要 id 和 select()');
+    if (tools.some(([id]) => id === definition.id) || toolExtensions.some((item) => item.id === definition.id)) throw new Error(`工具 ${definition.id} 已存在`);
+    toolExtensions.push(definition);
+    if (wasm) {
+      addToolButton(toolsElement, [definition.id, definition.label, definition.shortcut ?? '', definition.icon ?? '◆']);
+      tools.push([definition.id, definition.label, definition.shortcut ?? '', definition.icon ?? '◆']);
+    }
+    return () => {
+      const index = toolExtensions.indexOf(definition);
+      if (index < 0) return;
+      toolExtensions.splice(index, 1);
+      tools.splice(tools.findIndex(([id]) => id === definition.id), 1);
+      toolsElement.querySelector(`[data-tool="${CSS.escape(definition.id)}"]`)?.remove();
+      if (currentTool === definition.id) selectTool('stroke');
+    };
+  },
 };
 
 function status(message, error = false) {
@@ -88,8 +112,7 @@ function send(command, rgba, preview = false) {
 
 function command(command, rgba, message) {
   try {
-    previewWorker?.terminate();
-    previewWorker = null;
+    invalidatePreview();
     send(command, rgba);
     if (command.op === 'new') historyPreviews.clear();
     if (['undo', 'redo', 'history_jump'].includes(command.op)) gradientHandles = null;
@@ -216,27 +239,42 @@ function restoreImage() {
 }
 
 function preview(command) {
-  previewWorker?.terminate();
   try {
-    check(wasm.pz_encode(0));
-    const project = resultBytes();
-    const transferable = project.buffer;
-    const worker = new Worker('preview-worker.js', { type: 'module' });
-    previewWorker = worker;
-    worker.onmessage = ({ data }) => {
-      if (previewWorker !== worker) return;
-      previewWorker = null;
-      worker.terminate();
-      if (data.error) { status(data.error, true); return; }
-      if (data.histogram) paintHistogram(element('adjustment-histogram'), data.histogram);
-      if (data.width === state.width && data.height === state.height) context.putImageData(new ImageData(new Uint8ClampedArray(data.pixels), data.width, data.height), 0, 0);
-    };
-    worker.onerror = (error) => { if (previewWorker === worker) { previewWorker = null; status(error.message, true); worker.terminate(); } };
-    worker.postMessage({ command, project: transferable, width: state.width, height: state.height }, [transferable]);
+    if (!previewWorker) {
+      previewWorker = new Worker('preview-worker.js', { type: 'module' });
+      previewWorker.onmessage = ({ data }) => {
+        if (data.session !== previewSession || data.sequence !== previewSequence) return;
+        if (data.error) { status(data.error, true); return; }
+        if (data.histogram) paintHistogram(element('adjustment-histogram'), data.histogram);
+        if (data.width === state.width && data.height === state.height) context.putImageData(new ImageData(new Uint8ClampedArray(data.pixels), data.width, data.height), 0, 0);
+      };
+      previewWorker.onerror = (error) => status(error.message, true);
+    }
+    let project;
+    if (previewDocumentSession !== previewSession) {
+      check(wasm.pz_encode(0));
+      project = resultBytes();
+      previewDocumentSession = previewSession;
+    }
+    const sequence = ++previewSequence;
+    previewWorker.postMessage({
+      command,
+      project: project?.buffer,
+      width: state.width,
+      height: state.height,
+      session: previewSession,
+      sequence,
+    }, project ? [project.buffer] : []);
   } catch (error) {
-    previewWorker = null;
     status(error.message, true);
   }
+}
+
+function invalidatePreview() {
+  previewSession++;
+  previewSequence++;
+  previewDocumentSession = -1;
+  previewWorker?.postMessage({ type: 'dispose' });
 }
 
 function layoutCanvas() {
@@ -313,6 +351,17 @@ function drawOverlay() {
   }
   if (gesture && !gesture.pan) {
     const operation = gestureCommand();
+    if (['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify'].includes(gesture.tool)) {
+      overlayContext.beginPath();
+      gesture.points.forEach((point, index) => overlayContext[index ? 'lineTo' : 'moveTo'](point.horizontal, point.vertical));
+      overlayContext.lineCap = 'round';
+      overlayContext.lineJoin = 'round';
+      overlayContext.lineWidth = Math.max(1 / zoom, gesture.settings.diameter);
+      overlayContext.globalAlpha = Math.max(0.12, gesture.settings.opacity / 255 * 0.55);
+      overlayContext.strokeStyle = gesture.tool === 'erase' ? '#ffffff' : gesture.settings.color;
+      overlayContext.stroke();
+      overlayContext.globalAlpha = 1;
+    }
     overlayContext.strokeStyle = '#d23e36';
     overlayContext.setLineDash([5 / zoom, 3 / zoom]);
     if (gesture.tool === 'select_lasso') {
@@ -472,6 +521,21 @@ function layerDepth(id, layers) {
 }
 
 function selectTool(tool) {
+  const extension = toolExtensions.find((item) => item.id === tool);
+  if (extension) {
+    extension.select();
+    currentTool = tool;
+    for (const button of element('tools').querySelectorAll('[data-tool]')) {
+      const selected = button.dataset.tool === tool;
+      button.classList.toggle('active', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    }
+    element('tool-name').textContent = extension.label;
+    status(extension.status ?? `${extension.label} · 拖动画布使用工具`);
+    drawOverlay();
+    savePreferences();
+    return;
+  }
   if (tool !== currentTool && tool !== 'gradient') gradientHandles = null;
   currentTool = tool;
   for (const button of element('tools').querySelectorAll('[data-tool]')) {
@@ -491,7 +555,7 @@ function selectTool(tool) {
   element('gradient-transparency-label').hidden = tool !== 'gradient';
   element('gradient-reverse-label').hidden = tool !== 'gradient';
   element('grid-controls').hidden = tool !== 'grid_warp';
-  element('tool-name').textContent = tools.find(([value]) => value === tool)[1];
+  element('tool-name').textContent = tools.find(([value]) => value === tool)?.[1] ?? tool;
   overlay.style.cursor = tool === 'hand' ? 'grab' : tool === 'text' ? 'text' : 'crosshair';
   status(tool === 'clone_stamp' ? 'Alt+点击设置图章采样源' : tool === 'dodge' ? '明暗 · 左键绘制高光，右键绘制暗部（触屏或手写笔可 Alt+左键压暗）' : tool === 'perspective' ? '拖动角点进行四点透视变形 · 释放应用' : tool === 'grid_warp' ? `拖动 ${gridSubdivision}×${gridSubdivision} 网格控制点变形 · 释放应用` : tool === 'liquify' ? '液化 · 拖动画布推挤像素，可切换收缩/膨胀/旋转/平滑' : `${element('tool-name').textContent} · 拖动画布使用工具`);
   drawOverlay();
@@ -667,7 +731,7 @@ overlay.addEventListener('pointerdown', (event) => {
   const gradientOptions = gradientHandle ? gradientHandles.options : null;
   const settings = brushSettings();
   if (gradientOptions) Object.assign(settings, { color: gradientOptions.color, secondary: gradientOptions.secondary, gradient_kind: gradientOptions.gradient_kind });
-  gesture = { pointer: event.pointerId, tool: currentTool, operation: tonalBurn ? 'burn' : currentTool, points, settings, gradientHandle, gradientOptions, bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, gridColumns: gridSubdivision, gridRows: gridSubdivision, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey && !tonalDirection ? 'subtract' : event.shiftKey ? 'add' : element('combine').value };
+  gesture = { pointer: event.pointerId, tool: currentTool, operation: tonalBurn ? 'burn' : currentTool, points, settings, gradientHandle, gradientOptions, bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, gridColumns: gridSubdivision, gridRows: gridSubdivision, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey && !tonalDirection ? 'subtract' : event.shiftKey ? 'add' : element('combine').value, previewSession: ++previewSession };
   queuePreview();
 });
 
@@ -704,6 +768,7 @@ function endGesture(event, cancel = false) {
   const completedGesture = gesture;
   if (overlay.hasPointerCapture(gesture.pointer)) overlay.releasePointerCapture(gesture.pointer);
   gesture = null;
+  invalidatePreview();
   transformCorner = null;
   overlay.style.cursor = currentTool === 'hand' ? 'grab' : currentTool === 'text' ? 'text' : 'crosshair';
   if (operation && !cancel) {
@@ -766,8 +831,6 @@ function effectCommand() {
 
 function effectsPreview() {
   clearTimeout(previewTimer);
-  previewWorker?.terminate();
-  previewWorker = null;
   const operation = effectCommand();
   if (!operation || element('effects-dialog').querySelector('button[value="ok"]').disabled) {
     restoreImage();
@@ -886,8 +949,7 @@ function selectSession(item) {
 function showDocument(index) {
   endGesture(null, true);
   clearTimeout(previewTimer);
-  previewWorker?.terminate();
-  previewWorker = null;
+  invalidatePreview();
   activeDocument = index;
   documentName = documents[index].name;
   dirty = documents[index].dirty;
@@ -1245,6 +1307,7 @@ function showEffectSettings() {
   } else effectsPreview();
 }
 element('effects').onclick = () => {
+  invalidatePreview();
   element('effects-dialog').returnValue = '';
   element('effects-dialog').showModal();
   freshAdjustment = true;
@@ -1275,7 +1338,7 @@ element('layer-nest').onclick = () => {
 };
 element('layer-unnest').onclick = () => command({ op: 'layer', index: state.active, ungroup: true });
 element('effects-dialog').addEventListener('close', () => {
-  clearTimeout(previewTimer); previewWorker?.terminate(); previewWorker = null; restoreImage();
+  clearTimeout(previewTimer); invalidatePreview(); restoreImage();
   if (element('effects-dialog').returnValue === 'ok') {
     const operation = effectCommand();
     if (operation) command(operation);
@@ -1283,6 +1346,8 @@ element('effects-dialog').addEventListener('close', () => {
 });
 element('swap').onclick = () => { const previous = element('color').value; element('color').value = element('secondary').value; element('secondary').value = previous; savePreferences(); };
 element('zoom').onchange = () => setZoom(+element('zoom').value);
+element('zoom-in').onclick = () => setZoom(zoom * 1.25);
+element('zoom-out').onclick = () => setZoom(zoom / 1.25);
 for (const id of preferenceFields) {
   element(id).addEventListener('input', savePreferences);
   element(id).addEventListener('change', savePreferences);
@@ -1350,6 +1415,9 @@ window.addEventListener('keydown', (event) => {
   if (key === 'delete' || key === 'backspace') { event.preventDefault(); command({ op: 'clear' }); }
   else if (key === 'x') element('swap').click();
   else if (key === '[' || key === ']') { element('diameter').value = Math.min(1024, Math.max(1, +element('diameter').value + (key === '[' ? -1 : 1))); savePreferences(); }
+  else if (key === '+' || key === '=') setZoom(zoom * 1.25);
+  else if (key === '-') setZoom(zoom / 1.25);
+  else if (key === '0') element('fit').click();
   else if (key === 'u') selectTool('dodge');
   else { const tool = tools.find((entry) => entry[2].toLowerCase() === key); if (tool) selectTool(tool[0]); }
 });
@@ -1366,5 +1434,5 @@ try {
   refresh(); renderTabs(); applyPreferences();
   if (recovered) status('已恢复上次编辑会话');
   else scheduleSessionSave();
-  window.paintZ = { command, getState: () => structuredClone(state), getTool: () => currentTool };
+  Object.assign(window.paintZ, { command, getState: () => structuredClone(state), getTool: () => currentTool });
 } catch (error) { status(`${error.message} · 请通过 HTTP 打开，而不是双击 HTML`, true); }

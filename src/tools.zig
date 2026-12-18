@@ -95,11 +95,30 @@ pub fn stroke(surface: *Surface, points: []const Point, brush: Brush) !void {
     const maximum_horizontal: usize = @intFromFloat(std.math.clamp(@ceil(right + radius + 1), 0, @as(f64, @floatFromInt(surface.width))));
     const minimum_vertical: usize = @intFromFloat(std.math.clamp(@floor(top - radius - 1), 0, @as(f64, @floatFromInt(surface.height))));
     const maximum_vertical: usize = @intFromFloat(std.math.clamp(@ceil(bottom + radius + 1), 0, @as(f64, @floatFromInt(surface.height))));
+    const width = maximum_horizontal - minimum_horizontal;
+    const height = maximum_vertical - minimum_vertical;
+    const coverage = try surface.allocator.alloc(u8, width * height);
+    defer surface.allocator.free(coverage);
+    @memset(coverage, 0);
+
+    const segments = if (points.len == 1) 1 else points.len - 1;
+    for (0..segments) |index| {
+        const start = points[if (points.len == 1) 0 else index];
+        const end = points[if (points.len == 1) 0 else index + 1];
+        const segment_left: usize = @intFromFloat(std.math.clamp(@floor(@min(start.horizontal, end.horizontal) - radius - 1), @as(f64, @floatFromInt(minimum_horizontal)), @as(f64, @floatFromInt(maximum_horizontal))));
+        const segment_right: usize = @intFromFloat(std.math.clamp(@ceil(@max(start.horizontal, end.horizontal) + radius + 1), @as(f64, @floatFromInt(minimum_horizontal)), @as(f64, @floatFromInt(maximum_horizontal))));
+        const segment_top: usize = @intFromFloat(std.math.clamp(@floor(@min(start.vertical, end.vertical) - radius - 1), @as(f64, @floatFromInt(minimum_vertical)), @as(f64, @floatFromInt(maximum_vertical))));
+        const segment_bottom: usize = @intFromFloat(std.math.clamp(@ceil(@max(start.vertical, end.vertical) + radius + 1), @as(f64, @floatFromInt(minimum_vertical)), @as(f64, @floatFromInt(maximum_vertical))));
+        for (segment_top..segment_bottom) |row| for (segment_left..segment_right) |column| {
+            const sample: Point = .{ .horizontal = @as(f64, @floatFromInt(column)) + 0.5, .vertical = @as(f64, @floatFromInt(row)) + 0.5 };
+            const value: u8 = @intFromFloat(@round(255 * segmentCoverage(sample, start, end, brush)));
+            const slot = (row - minimum_vertical) * width + column - minimum_horizontal;
+            coverage[slot] = @max(coverage[slot], value);
+        };
+    }
     for (minimum_vertical..maximum_vertical) |row| for (minimum_horizontal..maximum_horizontal) |column| {
-        const sample: Point = .{ .horizontal = @as(f64, @floatFromInt(column)) + 0.5, .vertical = @as(f64, @floatFromInt(row)) + 0.5 };
-        var coverage = segmentCoverage(sample, points[0], points[0], brush);
-        for (points[0 .. points.len - 1], points[1..]) |start, end| coverage = @max(coverage, segmentCoverage(sample, start, end, brush));
-        try apply(surface, @intCast(column), @intCast(row), brush, @intFromFloat(@round(255 * coverage)));
+        const value = coverage[(row - minimum_vertical) * width + column - minimum_horizontal];
+        if (value != 0) try apply(surface, @intCast(column), @intCast(row), brush, value);
     };
 }
 
