@@ -1545,7 +1545,17 @@ element('brush-preset-delete').onclick = () => {
 renderBrushPresets();
 element('grid').onchange = () => { overlayStaticKey = null; drawOverlay(); savePreferences(); };
 element('fit').onclick = () => setZoom(Math.min((viewport.clientWidth - 120) / state.width, (viewport.clientHeight - 120) / state.height, 1));
-viewport.addEventListener('wheel', (event) => { if (event.ctrlKey && state) { event.preventDefault(); setZoom(zoom * (event.deltaY < 0 ? 1.25 : 0.8)); } }, { passive: false });
+viewport.addEventListener('wheel', (event) => {
+  if (!event.ctrlKey || !state || !event.deltaY) return;
+  event.preventDefault();
+  const anchor = point(event);
+  const previousZoom = zoom;
+  setZoom(zoom * (event.deltaY < 0 ? 1.25 : 0.8));
+  if (zoom === previousZoom || anchor.horizontal < 0 || anchor.vertical < 0 || anchor.horizontal >= state.width || anchor.vertical >= state.height) return;
+  const bounds = overlay.getBoundingClientRect();
+  viewport.scrollLeft += bounds.left + anchor.horizontal * zoom - event.clientX;
+  viewport.scrollTop += bounds.top + anchor.vertical * zoom - event.clientY;
+}, { passive: false });
 viewport.addEventListener('dragover', (event) => event.preventDefault());
 viewport.addEventListener('drop', (event) => { event.preventDefault(); importAsLayer = event.shiftKey; openFile(event.dataTransfer.files[0]); });
 window.addEventListener('beforeunload', (event) => { if (dirty || documents.some((item) => item.dirty)) { event.preventDefault(); event.returnValue = ''; } });

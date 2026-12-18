@@ -251,6 +251,29 @@ try {
   await page.locator('#zoom-in').click();
   assert.ok(await page.evaluate(() => { const count = window.rulerRedraws; window.restoreRulerCounter(); return count > 0; }), 'Zoom changes redraw the rulers');
   await page.locator('#zoom-out').click();
+  await page.locator('#zoom').selectOption('4');
+  const wheelZoom = await page.evaluate(() => {
+    const viewport = document.getElementById('viewport');
+    const overlay = document.getElementById('overlay');
+    const zoom = document.getElementById('zoom');
+    viewport.scrollTo(96, 96);
+    const viewportBounds = viewport.getBoundingClientRect();
+    const clientX = Math.round(viewportBounds.left + viewport.clientWidth / 2);
+    const clientY = Math.round(viewportBounds.top + viewport.clientHeight / 2);
+    const documentPoint = () => {
+      const bounds = overlay.getBoundingClientRect();
+      return [(clientX - bounds.left) / +zoom.value, (clientY - bounds.top) / +zoom.value];
+    };
+    const initial = documentPoint();
+    return [-120, 120].map((deltaY) => {
+      const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, clientX, clientY, deltaY });
+      overlay.dispatchEvent(event);
+      return { zoom: +zoom.value, prevented: event.defaultPrevented, drift: documentPoint().map((coordinate, index) => Math.abs(coordinate - initial[index])) };
+    });
+  });
+  assert.deepEqual(wheelZoom.map((sample) => sample.zoom), [5, 4]);
+  assert.ok(wheelZoom.every((sample) => sample.prevented && sample.drift.every((axis) => axis <= 1)), `Wheel zoom keeps the cursor's image point within one pixel: ${JSON.stringify(wheelZoom)}`);
+  await page.locator('#zoom').selectOption('1');
   await command({ op: 'undo' });
   const refreshAllocations = await page.evaluate(() => {
     const elements = [];
