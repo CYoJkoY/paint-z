@@ -192,6 +192,22 @@ try {
   assert.equal(await page.evaluate(() => document.querySelector('#layers [data-layer-id="1"]') === window.cachedBaseLayerRow), true, 'Layer rows are reused across document refreshes');
   assert.equal(await page.evaluate(() => document.querySelector('#layers [data-layer-id="1"] .layer-preview') === window.cachedBaseLayerPreview), true, 'Unchanged layer thumbnails keep their canvas');
   assert.equal(await page.evaluate(() => [...document.querySelectorAll('#history-list button')].includes(window.cachedHistoryRow)), true, 'Existing history rows are reused after adding a branch');
+  const rulerRedraws = await page.evaluate(() => {
+    const prototype = Object.getPrototypeOf(document.querySelector('#ruler-x').getContext('2d'));
+    const original = prototype.fillRect;
+    window.rulerRedraws = 0;
+    window.restoreRulerCounter = () => { prototype.fillRect = original; };
+    prototype.fillRect = function (...args) {
+      if (this.canvas.id === 'ruler-x' || this.canvas.id === 'ruler-y') window.rulerRedraws++;
+      return original.apply(this, args);
+    };
+    window.paintZ.command({ op: 'layer', index: 1 });
+    return window.rulerRedraws;
+  });
+  assert.equal(rulerRedraws, 0, 'Editing without layout changes does not redraw ruler canvases');
+  await page.locator('#zoom-in').click();
+  assert.ok(await page.evaluate(() => { const count = window.rulerRedraws; window.restoreRulerCounter(); return count > 0; }), 'Zoom changes redraw the rulers');
+  await page.locator('#zoom-out').click();
   await command({ op: 'undo' });
   const refreshAllocations = await page.evaluate(() => {
     const elements = [];
