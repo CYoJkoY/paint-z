@@ -107,7 +107,12 @@ jobs:
       - name: Unit tests
         run: zig build test
       - name: Build the browser editor
-        run: zig build web
+        shell: pwsh
+        run: |
+          zig build web
+          foreach ($file in 'index.html', 'app.js', 'curve-editor.js', 'histogram.js', 'style.css', 'preview-worker.js', 'paint-z.wasm') {
+            if (!(Test-Path "zig-out/web/$file")) { throw "zig build web did not install $file" }
+          }
       - name: Wasm tests
         run: node tests/wasm.mjs
       - name: Preview histogram tests
