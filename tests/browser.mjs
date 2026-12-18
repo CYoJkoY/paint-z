@@ -104,13 +104,32 @@ try {
     window.Path2D = class extends window.NativePath2D {
       constructor(...args) { super(...args); window.selectionOutlineBuilds++; }
     };
+    const stroke = CanvasRenderingContext2D.prototype.stroke;
+    window.overlayStaticStrokeCalls = 0;
+    window.restoreOverlayStrokeCounter = () => { CanvasRenderingContext2D.prototype.stroke = stroke; };
+    CanvasRenderingContext2D.prototype.stroke = function (...args) {
+      const overlay = document.getElementById('overlay');
+      if (this.canvas !== overlay && this.canvas.width === overlay.width && this.canvas.height === overlay.height) window.overlayStaticStrokeCalls++;
+      return stroke.apply(this, args);
+    };
   });
   await command({ op: 'select_rectangle', horizontal: 12, vertical: 14, right: 180, bottom: 160 });
   assert.equal(await page.evaluate(() => window.selectionOutlineBuilds), 1, 'Selection outline is built when the selection changes');
+  const staticOverlayDraws = await page.evaluate(() => window.overlayStaticStrokeCalls);
+  assert.ok(staticOverlayDraws > 0, 'Static selection overlay is rasterized into its cache');
   const selectionBounds = await page.locator('#overlay').boundingBox();
   await page.mouse.move(selectionBounds.x + 12, selectionBounds.y + 12);
   await page.mouse.move(selectionBounds.x + 30, selectionBounds.y + 30);
   assert.equal(await page.evaluate(() => window.selectionOutlineBuilds), 1, 'Pointer redraws reuse the cached selection outline');
+  assert.equal(await page.evaluate(() => window.overlayStaticStrokeCalls), staticOverlayDraws, 'Pointer redraws reuse the rasterized static overlay');
+  const zoomOverlayDraws = await page.evaluate(() => window.overlayStaticStrokeCalls);
+  await page.locator('#zoom').selectOption('4');
+  assert.ok(await page.evaluate((previous) => window.overlayStaticStrokeCalls > previous, zoomOverlayDraws), 'Zoom changes rebuild the static overlay');
+  const gridOverlayDraws = await page.evaluate(() => window.overlayStaticStrokeCalls);
+  await page.locator('#grid').check();
+  assert.ok(await page.evaluate((previous) => window.overlayStaticStrokeCalls > previous, gridOverlayDraws), 'Enabling the pixel grid rebuilds the static overlay');
+  await page.locator('#grid').uncheck();
+  await page.locator('#zoom').selectOption('1');
   const hoverRedraws = await page.evaluate(async () => {
     const overlay = document.getElementById('overlay');
     const context = overlay.getContext('2d');
@@ -129,6 +148,7 @@ try {
   assert.equal(hoverRedraws, 1, 'pointer hover redraws are coalesced to one animation frame');
   await command({ op: 'select_rectangle', horizontal: 20, vertical: 22, right: 200, bottom: 170 });
   assert.equal(await page.evaluate(() => window.selectionOutlineBuilds), 2, 'Changing the selection rebuilds its outline');
+  assert.ok(await page.evaluate((previous) => { const count = window.overlayStaticStrokeCalls; window.restoreOverlayStrokeCounter(); return count > previous; }, staticOverlayDraws), 'Changing the selection rebuilds the static overlay');
   await page.evaluate(() => { window.Path2D = window.NativePath2D; });
   await command({ op: 'undo' });
   await command({ op: 'undo' });

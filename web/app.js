@@ -36,6 +36,8 @@ let sizeOperation = 'new';
 let transformCorner = null;
 let hoverPosition = null;
 let overlayFrame = 0;
+let overlayStatic = null;
+let overlayStaticKey = null;
 let previewWorker = null;
 let previewInFlight = null;
 let pendingPreview = null;
@@ -144,6 +146,7 @@ function refresh() {
     selectionMask = resultBytes();
   } else selectionMask = null;
   selectionOutline = state.selection ? buildSelectionOutline() : null;
+  overlayStaticKey = null;
   drawHistogram();
   if (canvas.width !== state.width || canvas.height !== state.height) {
     canvas.width = overlay.width = state.width;
@@ -394,23 +397,56 @@ function drawOverlay() {
   if (overlayFrame) cancelAnimationFrame(overlayFrame);
   overlayFrame = 0;
   overlayContext.clearRect(0, 0, overlay.width, overlay.height);
-  if (element('grid').checked && zoom >= 4) {
-    overlayContext.strokeStyle = '#0003';
-    overlayContext.lineWidth = 1 / zoom;
-    overlayContext.beginPath();
-    for (let column = 0; column <= state.width; column++) { overlayContext.moveTo(column, 0); overlayContext.lineTo(column, state.height); }
-    for (let row = 0; row <= state.height; row++) { overlayContext.moveTo(0, row); overlayContext.lineTo(state.width, row); }
-    overlayContext.stroke();
-  }
+  const gridEnabled = element('grid').checked && zoom >= 4;
+  const hasStaticOverlay = gridEnabled || (selectionMask && state.selection);
+  if (hasStaticOverlay && overlay.width * overlay.height <= 16 * 1024 * 1024) {
+    const key = `${overlay.width}:${overlay.height}:${zoom}:${gridEnabled}:${selectionOutline}`;
+    if (overlayStaticKey !== key) {
+      if (!overlayStatic) overlayStatic = document.createElement('canvas');
+      overlayStatic.width = overlay.width;
+      overlayStatic.height = overlay.height;
+      const context = overlayStatic.getContext('2d');
+      if (gridEnabled) {
+        context.strokeStyle = '#0003';
+        context.lineWidth = 1 / zoom;
+        context.beginPath();
+        for (let column = 0; column <= state.width; column++) { context.moveTo(column, 0); context.lineTo(column, state.height); }
+        for (let row = 0; row <= state.height; row++) { context.moveTo(0, row); context.lineTo(state.width, row); }
+        context.stroke();
+      }
+      if (selectionMask && state.selection) {
+        context.lineWidth = 1 / zoom;
+        context.strokeStyle = '#fff';
+        context.stroke(selectionOutline);
+        context.setLineDash([4 / zoom, 4 / zoom]);
+        context.strokeStyle = '#131313';
+        context.stroke(selectionOutline);
+        context.setLineDash([]);
+      }
+      overlayStaticKey = key;
+    }
+    overlayContext.drawImage(overlayStatic, 0, 0);
+  } else if (hasStaticOverlay) {
+    if (gridEnabled) {
+      overlayContext.strokeStyle = '#0003';
+      overlayContext.lineWidth = 1 / zoom;
+      overlayContext.beginPath();
+      for (let column = 0; column <= state.width; column++) { overlayContext.moveTo(column, 0); overlayContext.lineTo(column, state.height); }
+      for (let row = 0; row <= state.height; row++) { overlayContext.moveTo(0, row); overlayContext.lineTo(state.width, row); }
+      overlayContext.stroke();
+    }
+    if (selectionMask && state.selection) {
+      overlayContext.lineWidth = 1 / zoom;
+      overlayContext.strokeStyle = '#fff';
+      overlayContext.stroke(selectionOutline);
+      overlayContext.setLineDash([4 / zoom, 4 / zoom]);
+      overlayContext.strokeStyle = '#131313';
+      overlayContext.stroke(selectionOutline);
+      overlayContext.setLineDash([]);
+    }
+    overlayStaticKey = null;
+  } else overlayStaticKey = null;
   overlayContext.lineWidth = 1 / zoom;
-  if (selectionMask && state.selection) {
-    overlayContext.strokeStyle = '#fff';
-    overlayContext.stroke(selectionOutline);
-    overlayContext.setLineDash([4 / zoom, 4 / zoom]);
-    overlayContext.strokeStyle = '#131313';
-    overlayContext.stroke(selectionOutline);
-    overlayContext.setLineDash([]);
-  }
   if (gesture && !gesture.pan) {
     const operation = gestureCommand();
     if (['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify'].includes(gesture.tool)) {
@@ -1226,6 +1262,7 @@ async function browserImage(file) {
 
 function setZoom(value) {
   zoom = Math.min(16, Math.max(0.125, value));
+  overlayStaticKey = null;
   const select = element('zoom');
   if (![...select.options].some((option) => +option.value === zoom)) select.add(new Option(`${Math.round(zoom * 100)}%`, zoom));
   select.value = zoom;
@@ -1498,7 +1535,7 @@ element('brush-preset-delete').onclick = () => {
   status(`已删除笔刷预设「${name}」`);
 };
 renderBrushPresets();
-element('grid').onchange = () => { drawOverlay(); savePreferences(); };
+element('grid').onchange = () => { overlayStaticKey = null; drawOverlay(); savePreferences(); };
 element('fit').onclick = () => setZoom(Math.min((viewport.clientWidth - 120) / state.width, (viewport.clientHeight - 120) / state.height, 1));
 viewport.addEventListener('wheel', (event) => { if (event.ctrlKey && state) { event.preventDefault(); setZoom(zoom * (event.deltaY < 0 ? 1.25 : 0.8)); } }, { passive: false });
 viewport.addEventListener('dragover', (event) => event.preventDefault());
