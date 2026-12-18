@@ -615,3 +615,10 @@ same tie-breaking order, so encoded bytes are unchanged (verified against the
 previous encoder by hashing its output for several surfaces). A regression test
 compares the chosen filter against the per-filter reference scan on random
 rows. The 512x512 PNG encode benchmark fell from about 22ms to 13.6ms locally.
+
+PNG row residual generation now writes directly into a precisely sized scanline
+buffer and specializes the chosen filter once per row, avoiding the growable
+writer and per-byte filter switch. A regression test compares residual bytes
+against the reference formula for every filter. The local 512x512 PNG encode
+median moved from 13.6ms to 12.1ms (p95 13.1ms); this directional result is
+environment-specific and not a CI threshold.
