@@ -136,7 +136,23 @@ pub const Surface = struct {
     }
 
     pub fn fill(self: *Surface, value: Color) !void {
-        for (0..self.height) |row| for (0..self.width) |column| try self.set(@intCast(column), @intCast(row), value);
+        if (value.eql(.transparent)) {
+            self.clearTiles();
+            return;
+        }
+        const rows = (@as(usize, self.height) + tile_side - 1) / tile_side;
+        for (0..rows) |tile_row| for (0..self.columns) |tile_column| {
+            const index = tile_row * self.columns + tile_column;
+            if (self.tiles[index]) |tile| {
+                if (tile.references == 1 and for (tile.pixels) |pixel| {
+                    if (!pixel.eql(value)) break false;
+                } else true) continue;
+            }
+            const replacement = try self.allocator.create(Tile);
+            replacement.* = .{ .pixels = @splat(value) };
+            if (self.tiles[index]) |tile| self.release(tile);
+            self.tiles[index] = replacement;
+        };
     }
 
     pub fn allocatedTiles(self: Surface) usize {

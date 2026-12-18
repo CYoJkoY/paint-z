@@ -79,5 +79,10 @@ command({ op: 'new', width: 512, height: 512 });
 command({ op: 'rectangle', horizontal: 32, vertical: 32, right: 480, bottom: 480, filled: true, color: '#3677c8' });
 measure('composite 512x512', () => check(wasm.pz_render()));
 measure('project encode 512x512', () => check(wasm.pz_encode(0)), 10);
+const longStroke = {
+  op: 'stroke', diameter: 12, color: '#ffffff',
+  points: Array.from({ length: 400 }, (_, index) => ({ horizontal: 40 + index, vertical: 256 + Math.sin(index / 12) * 160 })),
+};
+measure('400-point stroke 512x512', () => { command(longStroke); command({ op: 'undo' }); }, 10);
 measureEditing();
 wasm.pz_dispose();

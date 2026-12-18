@@ -15,7 +15,7 @@ try {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(`http://127.0.0.1:${port}`);
-  await page.waitForFunction(() => !!window.paintZ);
+  await page.waitForFunction(() => typeof window.paintZ?.getState === 'function');
   const state = () => page.evaluate(() => window.paintZ.getState());
   const command = (operation) => page.evaluate((operation) => window.paintZ.command(operation), operation);
   assert.equal((await state()).width, 800);
@@ -79,13 +79,28 @@ try {
   await command({ op: 'undo' });
   assert.equal((await state()).undo, 0);
   await page.locator('[data-tool="stroke"]').click();
+  await page.locator('#diameter').fill('18');
   await page.mouse.move(bounds.x + 30, bounds.y + 40);
   await page.mouse.down();
   await page.mouse.move(bounds.x + 120, bounds.y + 80, { steps: 10 });
+  await page.waitForFunction(() => {
+    const pixels = document.getElementById('overlay').getContext('2d').getImageData(0, 0, 320, 240).data;
+    for (let offset = 3; offset < pixels.length; offset += 4) if (pixels[offset]) return true;
+    return false;
+  });
+  assert.ok(await page.locator('#overlay').evaluate((canvas) => canvas.getContext('2d').getImageData(30, 30, 80, 60).data.some((value, index) => index % 4 === 3 && value > 0)), 'brush path appears on overlay before pointer release');
   await page.mouse.up();
   assert.equal((await state()).undo, 1);
   const alpha = await page.evaluate(() => document.getElementById('canvas').getContext('2d').getImageData(70, 58, 1, 1).data[3]);
   assert.ok(alpha > 0, 'brush gesture paints pixels');
+  await page.evaluate(() => {
+    window.extensionSelectionCount = 0;
+    window.unregisterTestTool = window.paintZ.registerTool({ id: 'browser-test-tool', label: '测试扩展', select: () => window.extensionSelectionCount++ });
+  });
+  await page.locator('[data-tool="browser-test-tool"]').click();
+  assert.equal(await page.evaluate(() => window.extensionSelectionCount), 1, 'registered tool runs its selection callback');
+  await page.evaluate(() => window.unregisterTestTool());
+  assert.equal(await page.locator('[data-tool="browser-test-tool"]').count(), 0, 'unregistered tool is removed from the toolbox');
   await command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 320, bottom: 240, filled: true, color: '#ff0000' });
   await page.waitForSelector('#history-list .history-preview');
   assert.ok(await page.locator('#history-list .history-preview').count() >= 2, 'History entries carry thumbnails');
@@ -583,7 +598,7 @@ try {
   const openDocumentCount = await page.locator('#tabs [role="tab"]').count();
   await page.waitForTimeout(500);
   await page.reload();
-  await page.waitForFunction(() => !!window.paintZ);
+  await page.waitForFunction(() => typeof window.paintZ?.getState === 'function');
   assert.equal(await count(), 1, 'brush presets survive a reload');
   assert.equal(await page.locator('#tabs [role="tab"]').count(), openDocumentCount, 'all open document tabs recover after reload');
   assert.equal((await state()).undo, 0, 'reload restores content without undo history');
@@ -615,7 +630,7 @@ try {
   await page.locator('#color').fill('#123456');
   await page.locator('#zoom').selectOption('4');
   await page.reload();
-  await page.waitForFunction(() => !!window.paintZ);
+  await page.waitForFunction(() => typeof window.paintZ?.getState === 'function');
   assert.equal(await page.locator('#zoom').inputValue(), '4', 'zoom survives a reload');
   assert.ok(await page.locator('#grid').isChecked(), 'pixel grid survives a reload');
   assert.equal(await page.locator('#grid-controls output').textContent(), '3 × 3', 'grid warp subdivision survives a reload');
@@ -627,7 +642,7 @@ try {
   await page.waitForTimeout(500);
   page.on('dialog', (dialog) => dialog.accept());
   await page.reload();
-  await page.waitForFunction(() => !!window.paintZ && window.paintZ.getState().width === 24);
+  await page.waitForFunction(() => typeof window.paintZ?.getState === 'function' && window.paintZ.getState().width === 24);
   assert.equal((await state()).height, 20, 'active document recovers after reload');
   const recoveredPixel = await page.evaluate(() => [...document.querySelector('#canvas').getContext('2d').getImageData(5, 6, 1, 1).data]);
   assert.deepEqual(recoveredPixel, [39, 164, 92, 255], 'unsaved pixels recover from IndexedDB session snapshot');
