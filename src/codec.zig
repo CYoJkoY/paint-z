@@ -1,5 +1,6 @@
 const std = @import("std");
 const Surface = @import("surface.zig").Surface;
+const tile_side = @import("surface.zig").tile_side;
 const Color = @import("color.zig").Color;
 const jpeg = @import("jpeg.zig");
 const gif = @import("gif.zig");
@@ -22,6 +23,20 @@ fn chunk(writer: *Writer, kind: *const [4]u8, bytes: []const u8) !void {
 
 pub fn encodePng(allocator: Allocator, source: Surface) ![]u8 {
     const row_bytes = @as(usize, source.width) * 4;
+    const pixels = try allocator.alloc(u8, row_bytes * source.height);
+    defer allocator.free(pixels);
+    @memset(pixels, 0);
+    for (source.tiles, 0..) |tile, index| {
+        const present = tile orelse continue;
+        const left = (index % source.columns) * tile_side;
+        const top = (index / source.columns) * tile_side;
+        const width = @min(tile_side, @as(usize, source.width) - left);
+        const height = @min(tile_side, @as(usize, source.height) - top);
+        for (0..height) |row| for (0..width) |column| {
+            const value = present.pixels[row * tile_side + column];
+            pixels[((top + row) * source.width + left + column) * 4 ..][0..4].* = .{ value.red, value.green, value.blue, value.alpha };
+        };
+    }
     const previous_row = try allocator.alloc(u8, row_bytes);
     defer allocator.free(previous_row);
     @memset(previous_row, 0);
@@ -32,10 +47,7 @@ pub fn encodePng(allocator: Allocator, source: Surface) ![]u8 {
     var raw: Writer.Allocating = .init(allocator);
     defer raw.deinit();
     for (0..source.height) |row| {
-        for (0..source.width) |column| {
-            const value = source.get(@intCast(column), @intCast(row));
-            current_row[column * 4 ..][0..4].* = .{ value.red, value.green, value.blue, value.alpha };
-        }
+        @memcpy(current_row, pixels[row * row_bytes ..][0..row_bytes]);
         var best_filter: u8 = 0;
         var best_score: u64 = std.math.maxInt(u64);
         for ([_]u8{ 0, 1, 2, 3, 4 }) |filter| {
@@ -58,20 +70,20 @@ pub fn encodePng(allocator: Allocator, source: Surface) ![]u8 {
             if (score < best_score) {
                 best_filter = filter;
                 best_score = score;
-                for (0..row_bytes) |index| {
-                    const left: u8 = if (index >= 4) current_row[index - 4] else 0;
-                    const above: u8 = previous_row[index];
-                    const corner: u8 = if (index >= 4) previous_row[index - 4] else 0;
-                    const predicted: u8 = switch (filter) {
-                        0 => 0,
-                        1 => left,
-                        2 => above,
-                        3 => @intCast((@as(u16, left) + above) / 2),
-                        else => paeth(left, above, corner),
-                    };
-                    best_row[index] = current_row[index] -% predicted;
-                }
             }
+        }
+        for (0..row_bytes) |index| {
+            const left: u8 = if (index >= 4) current_row[index - 4] else 0;
+            const above: u8 = previous_row[index];
+            const corner: u8 = if (index >= 4) previous_row[index - 4] else 0;
+            const predicted: u8 = switch (best_filter) {
+                0 => 0,
+                1 => left,
+                2 => above,
+                3 => @intCast((@as(u16, left) + above) / 2),
+                else => paeth(left, above, corner),
+            };
+            best_row[index] = current_row[index] -% predicted;
         }
         try raw.writer.writeByte(best_filter);
         try raw.writer.writeAll(best_row);
@@ -501,6 +513,29 @@ test "PNG round trip spans multiple deflate blocks, preserves straight alpha" {
     try std.testing.expectError(error.TruncatedPng, decodePng(std.testing.allocator, bytes[0 .. bytes.len - 2]));
     bytes[29] ^= 1;
     try std.testing.expectError(error.PngChecksumMismatch, decodePng(std.testing.allocator, bytes));
+}
+
+test "PNG round trip preserves sparse, partial-edge and full surfaces" {
+    var sparse = try Surface.init(std.testing.allocator, 70, 40);
+    defer sparse.deinit();
+    try sparse.set(0, 0, Color.rgba(1, 2, 3, 255));
+    try sparse.set(32, 32, Color.rgba(9, 8, 7, 64));
+    try sparse.set(69, 39, Color.rgba(200, 150, 100, 128));
+    const sparse_bytes = try encodePng(std.testing.allocator, sparse);
+    defer std.testing.allocator.free(sparse_bytes);
+    var sparse_decoded = try decodePng(std.testing.allocator, sparse_bytes);
+    defer sparse_decoded.deinit();
+    for (0..40) |row| for (0..70) |column| try std.testing.expect(sparse_decoded.get(@intCast(column), @intCast(row)).eql(sparse.get(@intCast(column), @intCast(row))));
+
+    var full = try Surface.init(std.testing.allocator, 35, 34);
+    defer full.deinit();
+    try full.fill(Color.rgba(10, 20, 30, 40));
+    try full.set(34, 33, .white);
+    const full_bytes = try encodePng(std.testing.allocator, full);
+    defer std.testing.allocator.free(full_bytes);
+    var full_decoded = try decodePng(std.testing.allocator, full_bytes);
+    defer full_decoded.deinit();
+    for (0..34) |row| for (0..35) |column| try std.testing.expect(full_decoded.get(@intCast(column), @intCast(row)).eql(full.get(@intCast(column), @intCast(row))));
 }
 
 test "BMP, TGA and binary/ASCII PPM round trips" {

@@ -87,6 +87,7 @@ measure('editor state 512x512', () => check(wasm.pz_state()));
 command({ op: 'select_none' });
 measure('selection mask without selection 512x512', () => check(wasm.pz_mask()));
 measure('project encode 512x512', () => check(wasm.pz_encode(0)), 10);
+measure('PNG encode 512x512', () => check(wasm.pz_encode(1)), 10);
 const longStroke = {
   op: 'stroke', diameter: 12, color: '#ffffff',
   points: Array.from({ length: 400 }, (_, index) => ({ horizontal: 40 + index, vertical: 256 + Math.sin(index / 12) * 160 })),
