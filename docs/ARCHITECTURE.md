@@ -547,7 +547,9 @@ child layers are no longer separately editable in Paint.NET.
   flight and retains only the newest pending preview, dropping superseded
   pointer frames when rendering falls behind. The selection marching-ants
   boundary is built as a cached `Path2D` when document state refreshes, so
-  pointer-driven overlay redraws do not rescan the full selection mask.
+  pointer-driven overlay redraws do not rescan the full selection mask. Idle
+  pointer hover redraws are coalesced with `requestAnimationFrame`, keeping
+  bursts of pointer events to at most one full overlay redraw per frame.
   `pz_render_refresh` composites once and
   returns the canvas RGBA while caching the matching histogram for the next
   `pz_histogram` call; the cache is dropped on edits, document switches and
