@@ -270,32 +270,48 @@ pub const Document = struct {
 
     fn compositeSurface(result: *Surface, source: Surface, offset_x: i32, offset_y: i32, mode: blend.Mode, opacity: u8, clip: ?Clip) !void {
         if (source.width == 0 or source.height == 0) return;
+        const result_width: i32 = @intCast(result.width);
+        const result_height: i32 = @intCast(result.height);
         for (0..source.tiles.len) |tile_index| {
             if (!source.hasAllocatedTile(tile_index)) continue;
+            const source_pixels = source.tiles[tile_index].?.pixels;
             const tile_column = tile_index % source.columns;
             const tile_row = tile_index / source.columns;
             const source_left = tile_column * tile_side;
             const source_top = tile_row * tile_side;
             const tile_width = @min(tile_side, @as(usize, source.width) - source_left);
             const tile_height = @min(tile_side, @as(usize, source.height) - source_top);
-            for (0..tile_height) |row| for (0..tile_width) |column| {
-                const source_x: i32 = @intCast(source_left + column);
+            for (0..tile_height) |row| {
                 const source_y: i32 = @intCast(source_top + row);
-                const destination_x = source_x +| offset_x;
                 const destination_y = source_y +| offset_y;
-                if (destination_x < 0 or destination_y < 0 or destination_x >= result.width or destination_y >= result.height) continue;
-                var foreground = source.get(source_x, source_y);
-                if (clip) |coverage| {
-                    const mask = coverage.pixels.get(destination_x - coverage.offset_x, destination_y - coverage.offset_y);
-                    foreground.alpha = @intCast((@as(u32, foreground.alpha) * @as(u32, @import("color.zig").scale(mask.alpha, coverage.opacity)) + 127) / 255);
+                if (destination_y < 0 or destination_y >= result_height) continue;
+                var cached_index: usize = std.math.maxInt(usize);
+                var destination_pixels: []Color = undefined;
+                for (0..tile_width) |column| {
+                    const source_x: i32 = @intCast(source_left + column);
+                    const destination_x = source_x +| offset_x;
+                    if (destination_x < 0 or destination_x >= result_width) continue;
+                    const destination_column: usize = @intCast(destination_x);
+                    const destination_row: usize = @intCast(destination_y);
+                    const destination_index = (destination_row / tile_side) * result.columns + destination_column / tile_side;
+                    if (destination_index != cached_index) {
+                        destination_pixels = try result.writableTile(destination_index);
+                        cached_index = destination_index;
+                    }
+                    const destination_offset = (destination_row % tile_side) * tile_side + destination_column % tile_side;
+                    var foreground = source_pixels[row * tile_side + column];
+                    if (clip) |coverage| {
+                        const mask = coverage.pixels.get(destination_x - coverage.offset_x, destination_y - coverage.offset_y);
+                        foreground.alpha = @intCast((@as(u32, foreground.alpha) * @as(u32, @import("color.zig").scale(mask.alpha, coverage.opacity)) + 127) / 255);
+                    }
+                    if (foreground.alpha == 0) continue;
+                    if (mode == .normal and opacity == 255 and foreground.alpha == 255) {
+                        destination_pixels[destination_offset] = foreground;
+                        continue;
+                    }
+                    destination_pixels[destination_offset] = blend.composite(destination_pixels[destination_offset], foreground, mode, opacity);
                 }
-                if (foreground.alpha == 0) continue;
-                if (mode == .normal and opacity == 255 and foreground.alpha == 255) {
-                    try result.setChanged(destination_x, destination_y, foreground);
-                    continue;
-                }
-                try result.setChanged(destination_x, destination_y, blend.composite(result.get(destination_x, destination_y), foreground, mode, opacity));
-            };
+            }
         }
     }
 

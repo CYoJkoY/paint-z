@@ -141,7 +141,13 @@ pub const Surface = struct {
         if (horizontal < 0 or vertical < 0 or horizontal >= self.width or vertical >= self.height) return;
         const column: usize = @intCast(horizontal);
         const row: usize = @intCast(vertical);
-        const slot = &self.tiles[(row / tile_side) * self.columns + column / tile_side];
+        const pixels = try self.writableTile((row / tile_side) * self.columns + column / tile_side);
+        pixels[(row % tile_side) * tile_side + column % tile_side] = value;
+    }
+
+    /// Pixels of an allocated tile, made unique so they can be written in place.
+    pub fn writableTile(self: *Surface, index: usize) ![]Color {
+        const slot = &self.tiles[index];
         if (slot.*) |tile| {
             if (tile.references > 1) {
                 const replacement = try self.allocator.create(Tile);
@@ -155,7 +161,7 @@ pub const Surface = struct {
             replacement.* = .{};
             slot.* = replacement;
         }
-        slot.*.?.pixels[(row % tile_side) * tile_side + column % tile_side] = value;
+        return &slot.*.?.pixels;
     }
 
     pub fn fill(self: *Surface, value: Color) !void {
