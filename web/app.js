@@ -10,7 +10,7 @@ const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 let wasm;
 let state;
-let imageBytes;
+let committedImage = null;
 let selectionMask;
 let selectionOutline = null;
 let zoom = 1;
@@ -90,8 +90,12 @@ function status(message, error = false) {
   element('status').style.color = error ? '#ff9184' : '';
 }
 
+function resultView() {
+  return new Uint8Array(wasm.memory.buffer, wasm.pz_result(), wasm.pz_length());
+}
+
 function resultBytes() {
-  return new Uint8Array(wasm.memory.buffer, wasm.pz_result(), wasm.pz_length()).slice();
+  return resultView().slice();
 }
 
 function check(result) {
@@ -140,7 +144,10 @@ function refresh() {
   check(wasm.pz_state());
   state = JSON.parse(decoder.decode(resultBytes()));
   check(wasm.pz_render_refresh());
-  imageBytes = resultBytes();
+  if (!committedImage || committedImage.width !== state.width || committedImage.height !== state.height) {
+    committedImage = new ImageData(state.width, state.height);
+  }
+  committedImage.data.set(resultView());
   if (state.selection) {
     check(wasm.pz_mask());
     selectionMask = resultBytes();
@@ -281,7 +288,7 @@ function clearHistoryCache() {
 }
 
 function restoreImage() {
-  if (imageBytes?.length === state.width * state.height * 4) context.putImageData(new ImageData(new Uint8ClampedArray(imageBytes), state.width, state.height), 0, 0);
+  if (committedImage?.width === state.width && committedImage.height === state.height) context.putImageData(committedImage, 0, 0);
 }
 
 function preview(command) {
@@ -848,9 +855,10 @@ overlay.addEventListener('pointerdown', (event) => {
     const vertical = Math.floor(start.vertical);
     const offset = (vertical * state.width + horizontal) * 4;
     if (horizontal < 0 || vertical < 0 || horizontal >= state.width || vertical >= state.height) return;
-    element('color').value = `#${Array.from(imageBytes.slice(offset, offset + 3), (value) => value.toString(16).padStart(2, '0')).join('')}`;
-    element('brush-opacity').value = Math.round(imageBytes[offset + 3] / 255 * 100);
-    status(`取色 ${element('color').value} · Alpha ${imageBytes[offset + 3]}`);
+    const pixels = committedImage.data;
+    element('color').value = `#${Array.from(pixels.subarray(offset, offset + 3), (value) => value.toString(16).padStart(2, '0')).join('')}`;
+    element('brush-opacity').value = Math.round(pixels[offset + 3] / 255 * 100);
+    status(`取色 ${element('color').value} · Alpha ${pixels[offset + 3]}`);
     return;
   }
   if (currentTool === 'text') { openText(start, true); return; }
