@@ -285,7 +285,8 @@ uses adjustable strength, brush opacity and per-sample pen pressure. Hovering
 shows the current brush diameter. The adjacent `液化` brush can push, pinch,
 bloat, twirl or smooth pixels under the brush; move-pixels,
 move-selection, four-corner perspective and hand tools; layer visibility, name, blend mode, opacity,
-lock and grouping (nest/unnest into groups); ruler, pixel grid, zoom and pan;
+lock and grouping (nest/unnest into groups); ruler, pixel grid, zoom and pan
+(Ctrl+wheel keeps the image point under the cursor in view, within scroll limits);
 the gradient tool keeps its last start/end handles so either endpoint can be
 dragged again with the same colours, geometry, repeat, stops, dithering and
 transparency options, as one undoable step;
