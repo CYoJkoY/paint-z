@@ -129,6 +129,7 @@ try {
   await page.locator('#grid').check();
   assert.ok(await page.evaluate((previous) => window.overlayStaticStrokeCalls > previous, gridOverlayDraws), 'Enabling the pixel grid rebuilds the static overlay');
   await page.locator('#grid').uncheck();
+  await page.locator('#zoom').selectOption('1');
   const hoverRedraws = await page.evaluate(async () => {
     const overlay = document.getElementById('overlay');
     const context = overlay.getContext('2d');
