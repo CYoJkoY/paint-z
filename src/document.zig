@@ -287,7 +287,42 @@ pub const Document = struct {
                 if (destination_y < 0 or destination_y >= result_height) continue;
                 var cached_index: usize = std.math.maxInt(usize);
                 var destination_pixels: []Color = undefined;
-                for (0..tile_width) |column| {
+                const source_row = source_pixels[row * tile_side ..][0..tile_width];
+                const replaces = mode == .normal and opacity == 255 and clip == null;
+                var column: usize = 0;
+                while (column < tile_width) : (column += 1) {
+                    // An opaque normal layer replaces the backdrop wherever it
+                    // is fully covered, so a run of opaque source pixels is
+                    // copied segment by segment at destination tile edges
+                    // without reading or blending what is underneath.
+                    if (replaces and source_row[column].alpha == 255) {
+                        var run: usize = 0;
+                        while (column + run < tile_width and source_row[column + run].alpha == 255) run += 1;
+                        const destination_start: i32 = @as(i32, @intCast(source_left + column)) +| offset_x;
+                        // Pixels of the run that fall outside the canvas are
+                        // dropped exactly as the general path would drop them.
+                        const visible_start = @max(destination_start, 0);
+                        const visible_end = @min(destination_start + @as(i32, @intCast(run)), result_width);
+                        if (visible_start < visible_end) {
+                            const destination_row: usize = @intCast(destination_y);
+                            var source_column = column + @as(usize, @intCast(visible_start - destination_start));
+                            var destination_column: usize = @intCast(visible_start);
+                            var remaining: usize = @intCast(visible_end - visible_start);
+                            while (remaining > 0) {
+                                const tile_start = destination_column % tile_side;
+                                const in_tile = @min(remaining, tile_side - tile_start);
+                                const run_pixels = try result.writableTile((destination_row / tile_side) * result.columns + destination_column / tile_side);
+                                const destination_offset = (destination_row % tile_side) * tile_side + tile_start;
+                                @memcpy(run_pixels[destination_offset..][0..in_tile], source_row[source_column..][0..in_tile]);
+                                source_column += in_tile;
+                                destination_column += in_tile;
+                                remaining -= in_tile;
+                            }
+                        }
+                        // The loop's continue expression advances past the run.
+                        column += run - 1;
+                        continue;
+                    }
                     const source_x: i32 = @intCast(source_left + column);
                     const destination_x = source_x +| offset_x;
                     if (destination_x < 0 or destination_x >= result_width) continue;
@@ -427,6 +462,41 @@ test "opaque normal layer replaces destination pixels exactly" {
     defer composite_pixels.deinit();
     try std.testing.expectEqual(Color.rgba(200, 100, 50, 255), composite_pixels.get(0, 0));
     try std.testing.expectEqual(Color.transparent, composite_pixels.get(1, 0));
+}
+
+test "opaque normal runs match per-pixel compositing across tile edges" {
+    const width = 140;
+    const height = 70;
+    var doc = try Document.init(std.testing.allocator, width, height);
+    defer doc.deinit();
+    // A patterned backdrop makes a missed or shifted copy visible, and the
+    // offsets move the run across tile boundaries and past both canvas edges.
+    for (0..height) |row| for (0..width) |column| {
+        try doc.activePixels().set(@intCast(column), @intCast(row), Color.rgba(@truncate(column * 7), @truncate(row * 5), 90, 255));
+    };
+    try doc.addLayer("Opaque");
+    for (0..height) |row| for (0..width) |column| {
+        if ((column + row) % 37 == 0) continue;
+        try doc.activePixels().set(@intCast(column), @intCast(row), Color.rgba(@truncate(column), @truncate(row * 3), 200, 255));
+    };
+    const offsets = [_]struct { horizontal: i32, vertical: i32 }{
+        .{ .horizontal = -3, .vertical = 2 },
+        .{ .horizontal = -37, .vertical = -5 },
+        .{ .horizontal = 131, .vertical = 61 },
+    };
+    for (offsets) |offset| {
+        doc.layers.items[1].offset_x = offset.horizontal;
+        doc.layers.items[1].offset_y = offset.vertical;
+        var actual = try doc.composite();
+        defer actual.deinit();
+        for (0..height) |row| for (0..width) |column| {
+            const horizontal: i32 = @intCast(column);
+            const vertical: i32 = @intCast(row);
+            const foreground = doc.layers.items[1].pixels.get(horizontal - offset.horizontal, vertical - offset.vertical);
+            const expected = if (foreground.alpha == 255) foreground else blend.composite(doc.layers.items[0].pixels.get(horizontal, vertical), foreground, .normal, 255);
+            try std.testing.expectEqual(expected, actual.get(horizontal, vertical));
+        };
+    }
 }
 
 test "groups composite child offsets and inherit edit locks" {
