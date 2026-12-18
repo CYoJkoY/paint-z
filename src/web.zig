@@ -3,6 +3,7 @@ const frontend = @import("frontend");
 const core = @import("paintz");
 const allocator = std.heap.wasm_allocator;
 var output: ?[]u8 = null;
+var histogram_cache: ?[]u8 = null;
 const max_documents = 32;
 var sessions: [max_documents]?frontend.Session = @splat(null);
 var active_index: usize = 0;
@@ -10,6 +11,11 @@ var active_index: usize = 0;
 fn replaceOutput(bytes: []u8) void {
     if (output) |old| allocator.free(old);
     output = bytes;
+}
+
+fn invalidateHistogram() void {
+    if (histogram_cache) |bytes| allocator.free(bytes);
+    histogram_cache = null;
 }
 
 fn failure(err: anyerror) u32 {
@@ -39,6 +45,7 @@ fn input(pointer: usize, length: usize) []const u8 {
 
 export fn pz_apply(pointer: usize, length: usize, rgba_pointer: usize, rgba_length: usize) u32 {
     const active = current() catch |err| return failure(err);
+    invalidateHistogram();
     active.applyJson(input(pointer, length), input(rgba_pointer, rgba_length)) catch |err| return failure(err);
     return 1;
 }
@@ -61,6 +68,7 @@ fn selectDocument(index: usize, bytes: []const u8) !void {
         previous.clipboard = null;
     }
     active_index = index;
+    invalidateHistogram();
 }
 
 export fn pz_select(index: usize, pointer: usize, length: usize) u32 {
@@ -83,18 +91,21 @@ export fn pz_snapshot(index: usize) u32 {
 
 export fn pz_open(pointer: usize, length: usize) u32 {
     const active = current() catch |err| return failure(err);
+    invalidateHistogram();
     active.open(input(pointer, length)) catch |err| return failure(err);
     return 1;
 }
 
 export fn pz_import_layers(pointer: usize, length: usize) u32 {
     const active = current() catch |err| return failure(err);
+    invalidateHistogram();
     active.importLayers(input(pointer, length)) catch |err| return failure(err);
     return 1;
 }
 
 export fn pz_open_preview_snapshot(pointer: usize, length: usize) u32 {
     const active = current() catch |err| return failure(err);
+    invalidateHistogram();
     active.open(input(pointer, length)) catch |err| return failure(err);
     return 1;
 }
@@ -120,6 +131,10 @@ export fn pz_state() u32 {
 }
 
 export fn pz_histogram() u32 {
+    if (histogram_cache) |bytes| {
+        replaceOutput(allocator.dupe(u8, bytes) catch |err| return failure(err));
+        return 1;
+    }
     const active = current() catch |err| return failure(err);
     replaceOutput(active.histogram(allocator) catch |err| return failure(err));
     return 1;
@@ -151,13 +166,36 @@ export fn pz_render() u32 {
     return 1;
 }
 
+export fn pz_render_refresh() u32 {
+    const active = current() catch |err| return failure(err);
+    var pixels = active.editor.document.composite() catch |err| return failure(err);
+    defer pixels.deinit();
+    const rgba = frontend.surfaceToRgba(allocator, pixels) catch |err| return failure(err);
+    const selection: ?*const core.Selection = if (active.editor.document.selection) |*mask| mask else null;
+    const bins = core.effects.histogram(pixels, selection) catch |err| {
+        allocator.free(rgba);
+        return failure(err);
+    };
+    const histogram_json = std.json.Stringify.valueAlloc(allocator, bins, .{}) catch |err| {
+        allocator.free(rgba);
+        return failure(err);
+    };
+    invalidateHistogram();
+    histogram_cache = histogram_json;
+    replaceOutput(rgba);
+    return 1;
+}
+
 export fn pz_mask() u32 {
     const active = current() catch |err| return failure(err);
     const document = &active.editor.document;
-    const bytes = allocator.alloc(u8, @as(usize, document.width) * document.height) catch |err| return failure(err);
-    for (0..document.height) |row| for (0..document.width) |column| {
-        bytes[row * document.width + column] = if (document.selection) |selection| selection.coverage(@intCast(column), @intCast(row)) else 0;
+    const selection = document.selection orelse {
+        const empty = allocator.alloc(u8, @as(usize, document.width) * document.height) catch |err| return failure(err);
+        @memset(empty, 0);
+        replaceOutput(empty);
+        return 1;
     };
+    const bytes = selection.mask.alphaBytes(allocator) catch |err| return failure(err);
     replaceOutput(bytes);
     return 1;
 }
@@ -212,6 +250,7 @@ export fn pz_dispose() void {
         slot.* = null;
     }
     active_index = 0;
+    invalidateHistogram();
     if (output) |bytes| allocator.free(bytes);
     output = null;
 }

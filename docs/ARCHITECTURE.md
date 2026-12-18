@@ -546,7 +546,11 @@ child layers are no longer separately editable in Paint.NET.
   worker, so a stale preview can never commit to history and a slow one never
   blocks the UI. The selection marching-ants boundary is built as a cached
   `Path2D` when document state refreshes, so pointer-driven overlay redraws do
-  not rescan the full selection mask.
+  not rescan the full selection mask. `pz_render_refresh` composites once and
+  returns the canvas RGBA while caching the matching histogram for the next
+  `pz_histogram` call; the cache is dropped on edits, document switches and
+  dispose. `pz_mask` exports only the selection surface's allocated tiles, and
+  the browser skips it entirely when the document has no selection.
 
 ## Error handling and testing
 

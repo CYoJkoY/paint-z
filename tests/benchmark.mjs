@@ -78,6 +78,13 @@ function measureEditing() {
 command({ op: 'new', width: 512, height: 512 });
 command({ op: 'rectangle', horizontal: 32, vertical: 32, right: 480, bottom: 480, filled: true, color: '#3677c8' });
 measure('composite 512x512', () => check(wasm.pz_render()));
+measure('refresh composite + histogram 512x512', () => check(wasm.pz_render_refresh()));
+command({ op: 'select_rectangle', horizontal: 16, vertical: 16, right: 300, bottom: 200 });
+measure('selection mask 512x512', () => check(wasm.pz_mask()));
+measure('histogram with selection 512x512', () => check(wasm.pz_histogram()));
+measure('editor state 512x512', () => check(wasm.pz_state()));
+command({ op: 'select_none' });
+measure('selection mask without selection 512x512', () => check(wasm.pz_mask()));
 measure('project encode 512x512', () => check(wasm.pz_encode(0)), 10);
 const longStroke = {
   op: 'stroke', diameter: 12, color: '#ffffff',

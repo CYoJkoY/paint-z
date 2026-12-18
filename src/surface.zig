@@ -113,6 +113,24 @@ pub const Surface = struct {
         return tile.pixels[(row % tile_side) * tile_side + column % tile_side];
     }
 
+    pub fn alphaBytes(self: Surface, allocator: Allocator) ![]u8 {
+        const bytes = try allocator.alloc(u8, @as(usize, self.width) * self.height);
+        @memset(bytes, 0);
+        for (self.tiles, 0..) |tile, index| {
+            const source = tile orelse continue;
+            const tile_column = index % self.columns;
+            const tile_row = index / self.columns;
+            const left = tile_column * tile_side;
+            const top = tile_row * tile_side;
+            const width = @min(tile_side, @as(usize, self.width) - left);
+            const height = @min(tile_side, @as(usize, self.height) - top);
+            for (0..height) |row| for (0..width) |column| {
+                bytes[(top + row) * self.width + left + column] = source.pixels[row * tile_side + column].alpha;
+            };
+        }
+        return bytes;
+    }
+
     pub fn set(self: *Surface, horizontal: i32, vertical: i32, value: Color) !void {
         if (horizontal < 0 or vertical < 0 or horizontal >= self.width or vertical >= self.height) return;
         if (self.get(horizontal, vertical).eql(value)) return;
@@ -186,6 +204,19 @@ test "sparse tiles copy only on mutation and clip outside canvas" {
     try std.testing.expect(original.get(-1, 0).eql(.transparent));
     try std.testing.expectEqual(1, original.allocatedTiles());
     try std.testing.expectError(error.InvalidDimensions, Surface.init(std.testing.allocator, 0, 8));
+}
+
+test "alpha bytes preserve sparse selection coverage and transparent tiles" {
+    var surface = try Surface.init(std.testing.allocator, 35, 34);
+    defer surface.deinit();
+    try surface.set(0, 0, .{ .alpha = 17 });
+    try surface.set(32, 33, .{ .alpha = 231 });
+    const bytes = try surface.alphaBytes(std.testing.allocator);
+    defer std.testing.allocator.free(bytes);
+    try std.testing.expectEqual(@as(usize, 35 * 34), bytes.len);
+    try std.testing.expectEqual(@as(u8, 17), bytes[0]);
+    try std.testing.expectEqual(@as(u8, 0), bytes[34]);
+    try std.testing.expectEqual(@as(u8, 231), bytes[33 * 35 + 32]);
 }
 
 test "sparse window crosses tile edges and clears uncovered pixels" {

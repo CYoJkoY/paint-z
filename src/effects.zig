@@ -1,5 +1,6 @@
 const std = @import("std");
 const Surface = @import("surface.zig").Surface;
+const tile_side = @import("surface.zig").tile_side;
 const Color = @import("color.zig").Color;
 const Selection = @import("selection.zig").Selection;
 
@@ -64,20 +65,29 @@ fn endpointTangent(first_interval: f64, second_interval: f64, first_secant: f64,
 pub fn histogram(source: Surface, selection: ?*const Selection) !Histogram {
     if (selection) |mask| if (mask.mask.width != source.width or mask.mask.height != source.height) return error.DimensionMismatch;
     var result: Histogram = .{};
-    for (0..source.height) |row| for (0..source.width) |column| {
-        const horizontal: i32 = @intCast(column);
-        const vertical: i32 = @intCast(row);
-        const pixel = source.get(horizontal, vertical);
-        const coverage = if (selection) |mask| mask.coverage(horizontal, vertical) else 255;
-        const weight = @as(u64, pixel.alpha) * coverage / 255;
-        if (weight == 0) continue;
-        result.red[pixel.red] += weight;
-        result.green[pixel.green] += weight;
-        result.blue[pixel.blue] += weight;
-        const luminance: u8 = @intFromFloat(@round(0.2126 * @as(f64, @floatFromInt(pixel.red)) + 0.7152 * @as(f64, @floatFromInt(pixel.green)) + 0.0722 * @as(f64, @floatFromInt(pixel.blue))));
-        result.luminance[luminance] += weight;
-        result.total_weight += weight;
-    };
+    for (source.tiles, 0..) |source_tile, tile_index| {
+        const pixels = source_tile orelse continue;
+        const tile_column = tile_index % source.columns;
+        const tile_row = tile_index / source.columns;
+        const left = tile_column * tile_side;
+        const top = tile_row * tile_side;
+        const width = @min(tile_side, @as(usize, source.width) - left);
+        const height = @min(tile_side, @as(usize, source.height) - top);
+        for (0..height) |row| for (0..width) |column| {
+            const horizontal: i32 = @intCast(left + column);
+            const vertical: i32 = @intCast(top + row);
+            const pixel = pixels.pixels[row * tile_side + column];
+            const coverage = if (selection) |mask| mask.coverage(horizontal, vertical) else 255;
+            const weight = @as(u64, pixel.alpha) * coverage / 255;
+            if (weight == 0) continue;
+            result.red[pixel.red] += weight;
+            result.green[pixel.green] += weight;
+            result.blue[pixel.blue] += weight;
+            const luminance: u8 = @intFromFloat(@round(0.2126 * @as(f64, @floatFromInt(pixel.red)) + 0.7152 * @as(f64, @floatFromInt(pixel.green)) + 0.0722 * @as(f64, @floatFromInt(pixel.blue))));
+            result.luminance[luminance] += weight;
+            result.total_weight += weight;
+        };
+    }
     return result;
 }
 
