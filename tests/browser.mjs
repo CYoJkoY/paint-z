@@ -302,6 +302,32 @@ try {
   const alpha = await canvasAlpha(125, 60);
   assert.ok(alpha > 0, 'brush gesture paints pixels');
   assert.equal(await overlayHasInk(60, 45, 30, 30), false, 'Committing clears the live brush path');
+  const previousDiameter = await page.locator('#diameter').inputValue();
+  await page.locator('#diameter').fill('1');
+  const previousScroll = await page.evaluate(() => { const viewport = document.getElementById('viewport'); return [viewport.scrollLeft, viewport.scrollTop]; });
+  await page.locator('#zoom').selectOption('0.125');
+  const lowZoomBounds = await page.locator('#overlay').boundingBox();
+  const previousPreviewCount = await page.evaluate(() => window.previewCommands.length);
+  const livePathCount = await page.evaluate(() => window.liveOverlayPaths.length);
+  await page.evaluate(() => {
+    const arc = CanvasRenderingContext2D.prototype.arc;
+    window.restoreOverlayArc = () => { CanvasRenderingContext2D.prototype.arc = arc; };
+    CanvasRenderingContext2D.prototype.arc = function (...args) {
+      if (this.canvas.id === 'overlay') window.liveBrushDabRadius = args[2];
+      return arc.apply(this, args);
+    };
+  });
+  await page.mouse.move(lowZoomBounds.x + 100 * 0.125, lowZoomBounds.y + 100 * 0.125);
+  await page.mouse.down();
+  await page.waitForFunction((previous) => window.previewCommands.length > previous, previousPreviewCount);
+  assert.equal(await page.evaluate(() => window.liveBrushDabRadius), 4, 'The initial brush dab matches the minimum visible brush width at low zoom');
+  await page.evaluate(() => window.restoreOverlayArc());
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await page.locator('#zoom').selectOption('1');
+  await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), previousScroll);
+  await page.locator('#diameter').fill(previousDiameter);
+  await page.evaluate((count) => { window.liveOverlayPaths.splice(count); }, livePathCount);
   await page.locator('[data-tool="select_lasso"]').click();
   await page.mouse.move(bounds.x + 45, bounds.y + 145);
   await page.mouse.down();

@@ -541,7 +541,7 @@ function drawOverlay() {
       if (gesture.points.length === 1) {
         const [{ horizontal, vertical }] = gesture.points;
         overlayContext.beginPath();
-        overlayContext.arc(horizontal, vertical, gesture.settings.diameter / 2, 0, Math.PI * 2);
+        overlayContext.arc(horizontal, vertical, overlayContext.lineWidth / 2, 0, Math.PI * 2);
         overlayContext.fillStyle = overlayContext.strokeStyle;
         overlayContext.fill();
       }

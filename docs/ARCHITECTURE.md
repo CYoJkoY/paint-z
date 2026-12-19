@@ -627,7 +627,8 @@ child layers are no longer separately editable in Paint.NET.
   bursts of pointer events to at most one full overlay redraw per frame.
   Brush and lasso gestures append new samples to a gesture-local `Path2D`
   rather than replaying previous samples in JavaScript on each redraw. A
-  one-point brush gesture also paints a circular dab so pointer-down feedback
+  one-point brush gesture also paints a circular dab matching the visible
+  brush width so pointer-down feedback
   appears before the first move event. The
   lasso draws a closed copy so that subsequent samples extend its open path.
   On release, the selection core sorts edge crossings per intersecting row and
