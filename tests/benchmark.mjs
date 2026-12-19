@@ -99,6 +99,12 @@ function measureEditing() {
     const stroke = { op: 'stroke', points, diameter: 12, color: '#ffffff' };
     measure(`preview stroke full ${count} points 2048x2048 4 layers`, () => previewCommand(stroke), 10);
     measure(`preview stroke patch ${count} points 2048x2048 4 layers`, () => previewStrokePatchCommand(stroke), 10);
+    if (count === 400) {
+      const prefixes = Array.from({ length: 30 }, (_, index) => Math.ceil((index + 1) * points.length / 30));
+      measure('cumulative stroke preview 400 points over 30 frames 2048x2048 4 layers', () => {
+        for (const prefix of prefixes) previewStrokePatchCommand({ ...stroke, points: points.slice(0, prefix) });
+      }, 5);
+    }
   }
   const opaquePixels = new Uint8Array(side * side * 4);
   for (let offset = 0; offset < opaquePixels.length; offset += 4) {

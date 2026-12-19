@@ -606,6 +606,11 @@ property-based `GaussianBlurPlus.dll`, and compares exact and blended pixels.
 p95) on a 512x512 document, a four-layer 2048x2048 sparse render and combined
 render/histogram refresh, full and region stroke previews, an 8px stroke plus undo, and 1000 document-tab round trips. It also asserts that the
 full 2048x2048 composite is byte-identical after undo and tab switching. The
+stroke preview benchmark also replays a 400-point path as 30 cumulative
+animation-frame updates; the local Windows baseline is 81.7ms total (2.7ms per
+frame on average), compared with 4.8ms for one full 400-point patch. Preview
+work runs in a Worker while the pointer path is drawn immediately on the
+overlay, so the cumulative number is tracked without a CI timing threshold.
 CI verify job runs it on the Windows runner; latest medians there were 4.1ms
 (512x512 composite), 3.0ms (project encode), 10.2ms (2048x2048 four-layer
 render, down from 139ms before sparse compositing), 1.4ms (stroke + undo) and
