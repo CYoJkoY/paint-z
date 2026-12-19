@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { histogram } from '../web/histogram.js';
 import { deriveHistoryLayout } from '../web/history-layout.js';
 
-const wasmModule = await WebAssembly.compile(await readFile('zig-out/web/paint-z.wasm'));
+const wasmModule = await WebAssembly.compile(await readFile(process.env.PAINTZ_BENCHMARK_WASM || 'zig-out/web/paint-z.wasm'));
 const instance = await WebAssembly.instantiate(wasmModule, {});
 const wasm = instance.exports;
 const decoder = new TextDecoder();
@@ -107,6 +107,12 @@ async function measureFreshFill(name, side, operation, iterations) {
   }
   values.sort((left, right) => left - right);
   console.log(`${name}: median=${values[Math.floor(values.length / 2)].toFixed(4)}ms min=${values[0].toFixed(4)}ms n=${iterations}`);
+}
+
+if (process.argv.includes('--selection-invert')) {
+  measureSelectionInversion();
+  wasm.pz_dispose();
+  process.exit(0);
 }
 
 function referenceHistogram(pixels) {
@@ -302,4 +308,20 @@ assert.deepEqual(JSON.parse(decoder.decode(result())).bounds, { left: 32, top: 3
 command({ op: 'select_all' });
 measure('editor state 4096x4096 with full selection', () => check(wasm.pz_state()), 20);
 assert.deepEqual(JSON.parse(decoder.decode(result())).bounds, { left: 0, top: 0, right: 4096, bottom: 4096 });
+function measureSelectionInversion() {
+  for (const side of [2048, 4096]) {
+    const values = [];
+    for (let iteration = -2; iteration < 7; iteration += 1) {
+      command({ op: 'new', width: side, height: side });
+      command({ op: 'select_rectangle', horizontal: 32, vertical: 32, right: 96, bottom: 96 });
+      const start = performance.now();
+      command({ op: 'select_invert' });
+      const elapsed = performance.now() - start;
+      if (iteration >= 0) values.push(elapsed);
+    }
+    values.sort((left, right) => left - right);
+    console.log(`selection invert ${side}x${side}: median=${values[3].toFixed(4)}ms min=${values[0].toFixed(4)}ms n=7`);
+  }
+}
+measureSelectionInversion();
 wasm.pz_dispose();

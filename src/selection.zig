@@ -191,9 +191,16 @@ pub const Selection = struct {
     }
 
     pub fn invert(self: *Selection) !void {
-        for (0..self.mask.height) |row| for (0..self.mask.width) |column| {
-            try self.mask.set(@intCast(column), @intCast(row), .{ .alpha = 255 - self.coverage(@intCast(column), @intCast(row)) });
-        };
+        for (0..self.mask.tiles.len) |index| {
+            const left = index % self.mask.columns * tile_side;
+            const top = index / self.mask.columns * tile_side;
+            const width = @min(tile_side, @as(usize, self.mask.width) - left);
+            const height = @min(tile_side, @as(usize, self.mask.height) - top);
+            const pixels = try self.mask.writableTile(index);
+            for (0..height) |row| {
+                for (pixels[row * tile_side ..][0..width]) |*pixel| pixel.* = .{ .alpha = 255 - pixel.alpha };
+            }
+        }
     }
 
     fn solidOpaqueRectangle(source: Surface) ?tools.Rect {
@@ -615,6 +622,39 @@ test "selection bounds ignore transparent tiles and clip partial-edge tiles" {
 
     try selection.mask.fill(.white);
     try std.testing.expectEqual(tools.Rect{ .left = 0, .top = 0, .right = 71, .bottom = 67 }, selection.bounds().?);
+}
+
+test "selection inversion matches per-pixel reference and preserves snapshots and padding" {
+    for ([_][2]u32{ .{ 1, 1 }, .{ 64, 32 }, .{ 71, 39 } }) |dimensions| {
+        for (0..3) |pattern| {
+            var selection = try Selection.init(std.testing.allocator, dimensions[0], dimensions[1]);
+            defer selection.deinit();
+            if (pattern == 1) try selection.mask.fill(.white);
+            if (pattern == 2) {
+                for (0..dimensions[1]) |row| for (0..dimensions[0]) |column| {
+                    if ((row + column) % 5 == 0) try selection.mask.set(@intCast(column), @intCast(row), .{ .red = 73, .alpha = @truncate(row * 17 + column * 31) });
+                };
+            }
+            var snapshot = try selection.clone();
+            defer snapshot.deinit();
+            try selection.invert();
+            for (selection.mask.tiles, 0..) |slot, index| {
+                const tile = slot.?;
+                const original = snapshot.mask.tiles[index];
+                for (0..tile_side) |row| for (0..tile_side) |column| {
+                    const horizontal = index % selection.mask.columns * tile_side + column;
+                    const vertical = index / selection.mask.columns * tile_side + row;
+                    const before = if (original) |pixels| pixels.pixels[row * tile_side + column] else Color.transparent;
+                    const expected: Color = if (horizontal < dimensions[0] and vertical < dimensions[1]) .{ .alpha = 255 - before.alpha } else before;
+                    try std.testing.expectEqual(expected, tile.pixels[row * tile_side + column]);
+                };
+            }
+            try selection.invert();
+            for (0..dimensions[1]) |row| for (0..dimensions[0]) |column| {
+                try std.testing.expectEqual(snapshot.coverage(@intCast(column), @intCast(row)), selection.coverage(@intCast(column), @intCast(row)));
+            };
+        }
+    }
 }
 
 test "wand connectivity, polygon, combination and snapshot isolation" {

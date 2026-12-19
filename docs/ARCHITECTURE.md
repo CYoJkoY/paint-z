@@ -107,6 +107,16 @@ the mask as an optional clip, so a selection gates all edits without special
 cases in each tool. Selection bounds scan nonzero coverage only in allocated
 mask tiles that could extend the current bounds.
 
+Inversion acquires each writable mask tile once and complements alpha in its
+valid rows, resetting RGB as before. Partial edge-tile padding is untouched and
+shared tiles retain copy-on-write isolation. `tests/benchmark.mjs` includes
+2048x2048 and 4096x4096 inversion (or runs only these cases with
+`--selection-invert`); `PAINTZ_BENCHMARK_WASM` selects an alternate build for
+comparison. Three alternating local baseline/candidate rounds measured
+2048x2048 medians of 14.79–15.76ms versus 3.73–4.31ms, and 4096x4096 medians
+of 62.32–64.74ms versus 15.63–15.97ms. These are directional host-specific
+measurements, not CI thresholds.
+
 Contiguous wand and bucket fills traverse connected regions as horizontal spans.
 Each discovered span is marked in a per-pixel visited bitmap, while adjacent
 rows are scanned only across the span's horizontal extent. Wand spans write
