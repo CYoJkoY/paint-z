@@ -23,6 +23,17 @@ function command(value) {
     wasm.pz_free(pointer, bytes.length);
   }
 }
+function previewCommand(value) {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  const pointer = wasm.pz_alloc(bytes.length);
+  if (!pointer) throw new Error('Wasm allocation failed');
+  try {
+    new Uint8Array(wasm.memory.buffer, pointer, bytes.length).set(bytes);
+    check(wasm.pz_preview(pointer, bytes.length, 0, 0));
+  } finally {
+    wasm.pz_free(pointer, bytes.length);
+  }
+}
 function measure(name, run, iterations = 15) {
   for (let index = 0; index < 3; index += 1) run();
   const values = [];
@@ -72,6 +83,11 @@ function layeredDocument(side) {
 function measureEditing() {
   const side = 2048;
   const pixels = layeredDocument(side);
+  for (const count of [25, 100, 400]) {
+    const points = Array.from({ length: count }, (_, index) => ({ horizontal: 64 + index % 512, vertical: 64 + (index * 7) % 512 }));
+    const stroke = { op: 'stroke', points, diameter: 12, color: '#ffffff' };
+    measure(`preview stroke ${count} points 2048x2048 4 layers`, () => previewCommand(stroke), 10);
+  }
   const opaquePixels = new Uint8Array(side * side * 4);
   for (let offset = 0; offset < opaquePixels.length; offset += 4) {
     opaquePixels[offset] = offset;
