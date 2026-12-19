@@ -334,6 +334,13 @@ try {
   const selectedHistoryIndex = await page.locator('#history-list [role="option"][aria-selected="true"]').evaluate((row) => [...row.parentElement.children].indexOf(row));
   assert.equal(await page.locator('#history-list [role="option"][aria-selected="true"]').isDisabled(), false, 'The current history item remains keyboard focusable');
   assert.deepEqual(await historyOptions.evaluateAll((rows) => rows.map((row) => row.tabIndex)), Array.from({ length: historyCount }, (_, index) => index === selectedHistoryIndex ? 0 : -1), 'History exposes one Tab stop');
+  {
+    const historyState = await state();
+    const activeNode = historyState.history_nodes.find((node) => node.id === historyState.history_id);
+    const activeCaption = page.locator('#history-list [role="option"][aria-selected="true"] span');
+    assert.equal(await activeCaption.textContent(), activeNode.label, 'History keeps labels free of repeated depth prefixes');
+    assert.match(await activeCaption.evaluate((caption) => caption.style.paddingInlineStart), /^\d+px$/, 'History shows depth as indentation');
+  }
   await historyOptions.nth(selectedHistoryIndex).focus();
   const colorsBeforeHistoryShortcut = await page.evaluate(() => [document.getElementById('color').value, document.getElementById('secondary').value]);
   await page.keyboard.press('x');

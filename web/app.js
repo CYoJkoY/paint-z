@@ -1,4 +1,5 @@
 import { createCurveEditor } from './curve-editor.js';
+import { deriveHistoryLayout } from './history-layout.js';
 import { buildSelectionOutline as createSelectionOutline } from './selection-outline.js';
 
 const element = (id) => document.getElementById(id);
@@ -228,9 +229,7 @@ function buildSelectionOutline() {
 function updateHistory() {
   const list = element('history-list');
   const nodes = state.history_nodes ?? [];
-  const byId = new Map(nodes.map((node) => [node.id, node]));
-  const path = new Set();
-  for (let id = state.history_id; id != null && byId.has(id); id = byId.get(id).parent) path.add(id);
+  const { depths, activePath: path } = deriveHistoryLayout(nodes, state.history_id);
   const visibleIds = new Set(nodes.map((node) => node.id));
   for (const id of historyRows.keys()) if (!visibleIds.has(id)) historyRows.delete(id);
   for (const id of historyPreviews.keys()) if (!visibleIds.has(id)) historyPreviews.delete(id);
@@ -260,9 +259,9 @@ function updateHistory() {
       };
       historyRows.set(node.id, row);
     }
-    let depth = 0;
-    for (let id = node.parent; id != null && byId.has(id); id = byId.get(id).parent) depth += 1;
-    row.lastElementChild.textContent = `${'· '.repeat(depth)}${node.label}${path.has(node.id) ? '' : ' ⑂'}`;
+    const depth = depths.get(node.id) ?? 0;
+    row.lastElementChild.textContent = `${node.label}${path.has(node.id) ? '' : ' ⑂'}`;
+    row.lastElementChild.style.paddingInlineStart = `${depth * 12}px`;
     row.className = node.id === state.history_id ? 'active' : '';
     row.setAttribute('aria-selected', node.id === state.history_id);
     row.tabIndex = node.id === state.history_id ? 0 : -1;

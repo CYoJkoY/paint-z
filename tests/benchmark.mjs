@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
 import assert from 'node:assert/strict';
 import { histogram } from '../web/histogram.js';
+import { deriveHistoryLayout } from '../web/history-layout.js';
 
 const { instance } = await WebAssembly.instantiate(await readFile('zig-out/web/paint-z.wasm'), {});
 const wasm = instance.exports;
@@ -84,6 +85,9 @@ function referenceHistogram(pixels) {
   }
   return bins;
 }
+
+const historyNodes = Array.from({ length: 20_000 }, (_, id) => ({ id, parent: id ? id - 1 : null }));
+measure('history layout 20000 nodes', () => deriveHistoryLayout(historyNodes, historyNodes.length - 1), 10);
 
 function layeredDocument(side) {
   command({ op: 'new', width: side, height: side });
