@@ -392,12 +392,12 @@ try {
   assert.ok(wheelZoom.every((sample) => sample.prevented && sample.drift.every((axis) => axis <= 1)), `Wheel zoom keeps the cursor's image point within one pixel: ${JSON.stringify(wheelZoom)}`);
   await page.locator('#zoom').selectOption('1');
   await page.locator('#new').click();
-  await page.locator('#new-width').fill('8000');
-  await page.locator('#new-height').fill('8000');
+  await page.locator('#new-width').fill('9000');
+  await page.locator('#new-height').fill('9000');
   await page.locator('#new-dialog button[value="ok"]').click();
   assert.equal(await page.locator('#new-dialog').isVisible(), true, 'An oversized canvas keeps the size dialog open');
-  assert.match(await page.locator('#size-error').textContent(), /67 百万像素/, 'The size dialog explains the pixel limit before Wasm rejects the request');
-  assert.deepEqual(await page.evaluate(() => [document.getElementById('new-width').value, document.getElementById('new-height').value]), ['8000', '8000'], 'Rejected sizes stay in the inputs');
+  assert.match(await page.locator('#size-error').textContent(), /67,108,864/, 'The size dialog explains the pixel limit before Wasm rejects the request');
+  assert.deepEqual(await page.evaluate(() => [document.getElementById('new-width').value, document.getElementById('new-height').value]), ['9000', '9000'], 'Rejected sizes stay in the inputs');
   assert.equal((await state()).width, 800, 'A rejected size does not change the document');
   await page.locator('#new-width').fill('320');
   await page.locator('#new-height').fill('240');

@@ -1480,7 +1480,7 @@ element('size-confirm').addEventListener('click', () => {
     element('new-dialog').close('ok');
     return;
   }
-  element('size-error').textContent = `画布最多 ${wasm.pz_max_pixels() / 1000000} 百万像素，请减小宽度或高度。`;
+  element('size-error').textContent = `画布最多 ${wasm.pz_max_pixels().toLocaleString('en-US')} 像素，请减小宽度或高度。`;
   element('new-width').focus();
 });
 element('new-dialog').addEventListener('close', () => {
