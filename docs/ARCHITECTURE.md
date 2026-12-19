@@ -372,6 +372,10 @@ the UI, and is exposed through the read-only `pz_histogram` Wasm entry point.
 Vignette uses a dedicated path that calculates radial attenuation once per
 pixel, reusing the row's vertical square across pixels and applying the factor
 to all three channels; other effects do not pay for this specialized work.
+Both blurs are separable with a sliding window. Box blur reads each source row
+once into a buffer and slides the horizontal sums over that buffer instead of
+re-resolving tile coordinates through `Surface.get` per column; the vertical
+pass keeps a ring of horizontal sums so each row is added and removed once.
 
 `curves` is also available: `curveTable` validates 2–32 monotonic control
 points that span input 0 to 255 and interpolates them with monotone cubic
