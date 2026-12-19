@@ -207,6 +207,22 @@ try {
   await page.locator('[data-tool="stroke"]').click();
   await page.locator('#diameter').fill('18');
   await page.evaluate(() => {
+    const NativePath = window.Path2D;
+    window.liveOverlayPaths = [];
+    window.Path2D = class extends NativePath {
+      constructor(...args) {
+        super(...args);
+        if (!args.length) {
+          this.segments = 0;
+          window.liveOverlayPaths.push(this);
+        }
+      }
+      lineTo(...args) {
+        if (this.segments != null) this.segments++;
+        super.lineTo(...args);
+      }
+    };
+    window.restoreLivePathCounter = () => { window.Path2D = NativePath; };
     window.previewCommands = [];
     window.previewResults = 0;
     window.previewMessages = [];
@@ -215,8 +231,15 @@ try {
   await page.mouse.move(bounds.x + 30, bounds.y + 40);
   await page.mouse.down();
   await page.waitForFunction(() => window.heldPreviewDispatches.length === 1);
-  await page.mouse.move(bounds.x + 120, bounds.y + 80, { steps: 4 });
-  await page.evaluate(() => new Promise(requestAnimationFrame));
+  for (let sample = 1; sample <= 4; sample++) {
+    await page.mouse.move(bounds.x + 30 + 22.5 * sample, bounds.y + 40 + 10 * sample);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+  }
+  assert.deepEqual(await page.evaluate(() => window.liveOverlayPaths.map((path) => path.segments)), [4], 'Separate pointer frames append exactly one segment per brush sample');
+  const overlayHasInk = (horizontal, vertical, width, height) => page.locator('#overlay').evaluate((canvas, area) =>
+    canvas.getContext('2d').getImageData(...area).data.some((value, index) => index % 4 === 3 && value > 0),
+  [horizontal, vertical, width, height]);
+  assert.ok(await overlayHasInk(60, 45, 30, 30), 'Brush feedback is visible while all worker previews are held');
   await page.evaluate(() => window.releaseHeldPreviewDispatch());
   await page.waitForFunction(() => window.previewResults === 1 && window.heldPreviewDispatches.length === 1);
   assert.ok(await page.evaluate(() => {
@@ -237,10 +260,12 @@ try {
   await page.mouse.up();
   assert.equal(await canvasAlpha(30, 40), 0, 'Cancelling restores the committed canvas');
   assert.equal(await canvasAlpha(120, 80), 0, 'The late worker frame cannot repaint a cancelled stroke');
+  assert.equal(await overlayHasInk(60, 45, 30, 30), false, 'Cancelling clears the live brush path');
   assert.equal((await state()).undo, 0, 'Cancelling does not create a history entry');
   await page.mouse.move(bounds.x + 30, bounds.y + 40);
   await page.mouse.down();
   await page.mouse.move(bounds.x + 120, bounds.y + 80, { steps: 10 });
+  assert.deepEqual(await page.evaluate(() => window.liveOverlayPaths.map((path) => path.segments)), [4, 10], 'The next brush gesture starts with a fresh path');
   await page.waitForFunction(() => {
     const pixels = document.getElementById('overlay').getContext('2d').getImageData(0, 0, 320, 240).data;
     for (let offset = 3; offset < pixels.length; offset += 4) if (pixels[offset]) return true;
@@ -251,6 +276,24 @@ try {
   assert.equal((await state()).undo, 1);
   const alpha = await page.evaluate(() => document.getElementById('canvas').getContext('2d').getImageData(70, 58, 1, 1).data[3]);
   assert.ok(alpha > 0, 'brush gesture paints pixels');
+  assert.equal(await overlayHasInk(60, 45, 30, 30), false, 'Committing clears the live brush path');
+  await page.locator('[data-tool="select_lasso"]').click();
+  await page.mouse.move(bounds.x + 45, bounds.y + 145);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 115, bounds.y + 145);
+  await page.mouse.move(bounds.x + 115, bounds.y + 205);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.ok(await overlayHasInk(72, 167, 16, 16), 'The active lasso closes back to its starting point');
+  await page.mouse.move(bounds.x + 45, bounds.y + 205);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await overlayHasInk(72, 167, 16, 16), false, 'Extending the lasso replaces its previous closing edge');
+  assert.ok(await overlayHasInk(41, 167, 8, 16), 'The new lasso edge closes back to the start');
+  assert.deepEqual(await page.evaluate(() => window.liveOverlayPaths.map((path) => path.segments)), [4, 10, 3], 'The open lasso path also appends each segment once');
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.equal(await overlayHasInk(41, 167, 8, 16), false, 'Cancelling clears the lasso path');
+  assert.equal((await state()).undo, 1, 'Cancelling a lasso does not commit a selection');
+  await page.evaluate(() => window.restoreLivePathCounter());
   await page.evaluate(() => {
     window.extensionSelectionCount = 0;
     window.unregisterTestTool = window.paintZ.registerTool({ id: 'browser-test-tool', label: '测试扩展', select: () => window.extensionSelectionCount++ });
