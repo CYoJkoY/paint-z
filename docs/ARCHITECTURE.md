@@ -817,3 +817,15 @@ fully connected uniform canvas measured 2048x2048 fill at 71.3ms baseline and
 5.6ms with the fast path, and 4096x4096 at 515.7ms and 40.5ms. A cross-tile
 reference test compares normal, erasing and zero-opacity brushes pixel by
 pixel; timings are directional and not CI thresholds.
+
+Span traversal compares every candidate pixel against the seed color through
+one tolerance predicate shared by the wand (`src/selection.zig`) and bucket fill
+(`src/tools.zig`). At tolerance zero that predicate is plain RGBA equality, so
+it now returns `Color.eql` directly instead of evaluating four signed channel
+differences; nonzero tolerance keeps the inclusive per-channel rule. Unit tests
+in both modules compare the predicate with an independent maximum channel
+difference for every tolerance from 0 to 255. Alternating local Wasm runs on
+4096x4096 gave a wand with one interior color difference medians of 115.8 and
+174.2ms for the baseline versus 75.4 and 91.8ms for the candidate; minimums were
+96.1 and 105.1ms versus 68.5 and 70.0ms. Uniform wand and bucket fill stayed
+within noise. These are directional, not CI thresholds.
