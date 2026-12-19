@@ -167,6 +167,15 @@ history panel can render a small thumbnail per entry through the
 `pz_history_thumbnail` Wasm export. Dropping an uncommitted `Edit` deinitializes the working copy,
 which is the rollback path.
 
+`history_limit` bounds leaf branches, not the active path: `prune` never
+removes the current node or its ancestors, so a long linear session can hold
+far more nodes than the limit. The browser history panel therefore derives
+node depths in `web/history-layout.js` with one memoized pass over the tree
+(each node's depth is computed once and reused by its descendants) instead of
+walking every node's parent chain, which was quadratic in the active path
+length. Depth is rendered as caption indentation rather than repeated `· `
+prefixes, so labels stay plain text.
+
 ## Plugins
 
 `pdn-host/` contains two separate-process hosts:
