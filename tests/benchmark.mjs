@@ -174,6 +174,15 @@ measure('sharpen effect 512x512', () => { command({ op: 'effect', effect: 'sharp
 measure('edge effect 512x512', () => { command({ op: 'effect', effect: 'edge', amount: 1 }); command({ op: 'undo' }); }, 10);
 measure('emboss effect 512x512', () => { command({ op: 'effect', effect: 'emboss', amount: 1 }); command({ op: 'undo' }); }, 10);
 command({ op: 'new', width: 1024, height: 1024 });
+const lasso = {
+  op: 'select_lasso',
+  points: Array.from({ length: 128 }, (_, index) => {
+    const angle = index * Math.PI / 64;
+    const radius = 320 + Math.sin(angle * 7) * 52;
+    return { horizontal: 512 + Math.cos(angle) * radius, vertical: 512 + Math.sin(angle) * radius };
+  }),
+};
+measure('128-point lasso 1024x1024', () => { command(lasso); command({ op: 'undo' }); }, 5);
 for (const radius of [4, 16]) {
   measure(`selection feather radius ${radius} 1024x1024`, () => {
     command({ op: 'select_none' });

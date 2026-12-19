@@ -573,6 +573,8 @@ child layers are no longer separately editable in Paint.NET.
   Brush and lasso gestures append new samples to a gesture-local `Path2D`
   rather than replaying previous samples in JavaScript on each redraw. The
   lasso draws a closed copy so that subsequent samples extend its open path.
+  On release, the selection core sorts edge crossings per intersecting row and
+  fills even-odd spans in tile-sized segments, using the same pixel-center rule.
   Canvas rulers are redrawn only when document dimensions or zoom changes;
   ordinary edits skip their unchanged layout and tick rendering.
   `pz_render_refresh` composites once and
