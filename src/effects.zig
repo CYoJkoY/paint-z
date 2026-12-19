@@ -507,6 +507,95 @@ fn applyVignette(source: Surface, options: Options, selection: ?*const Selection
     return result;
 }
 
+fn loadRow(source: Surface, row: usize, destination: []Color) void {
+    @memset(destination, .transparent);
+    const tile_row = row / tile_side;
+    const local_row = row % tile_side;
+    for (0..source.columns) |tile_column| {
+        const left = tile_column * tile_side;
+        const width = @min(tile_side, @as(usize, source.width) - left);
+        const tile = source.tiles[tile_row * source.columns + tile_column] orelse continue;
+        @memcpy(destination[left..][0..width], tile.pixels[local_row * tile_side ..][0..width]);
+    }
+}
+
+fn convolveRows(rows: [3][]const Color, horizontal: usize, kind: Kind, amount: f64) Color {
+    var alpha: f64 = 0;
+    var channels: [3]f64 = @splat(0);
+    var offset_vertical: i32 = -1;
+    while (offset_vertical <= 1) : (offset_vertical += 1) {
+        var offset_horizontal: i32 = -1;
+        while (offset_horizontal <= 1) : (offset_horizontal += 1) {
+            const column = if (offset_horizontal < 0 and horizontal == 0)
+                0
+            else if (offset_horizontal > 0 and horizontal + 1 >= rows[1].len)
+                rows[1].len - 1
+            else
+                @as(usize, @intCast(@as(i32, @intCast(horizontal)) + offset_horizontal));
+            const sample = rows[@intCast(offset_vertical + 1)][column];
+            const center = offset_horizontal == 0 and offset_vertical == 0;
+            const weight: f64 = switch (kind) {
+                .sharpen => if (center) 1 + 8 * amount else -amount,
+                .edge => if (center) 8 else -1,
+                .emboss => @floatFromInt(offset_horizontal + offset_vertical),
+                else => unreachable,
+            };
+            alpha += @as(f64, @floatFromInt(sample.alpha)) * weight;
+            inline for (.{ "red", "green", "blue" }, 0..) |field, index| channels[index] += @as(f64, @floatFromInt(@as(u32, @field(sample, field)) * sample.alpha)) * weight;
+        }
+    }
+    const original = rows[1][horizontal];
+    if (kind == .edge or kind == .emboss) {
+        var result = original;
+        inline for (.{ "red", "green", "blue" }, 0..) |field, index| @field(result, field) = byte(channels[index] / 255 + (if (kind == .emboss) @as(f64, 128) else 0));
+        return result;
+    }
+    if (alpha <= 0) return .transparent;
+    var result: Color = .{ .alpha = original.alpha };
+    inline for (.{ "red", "green", "blue" }, 0..) |field, index| @field(result, field) = byte(channels[index] / alpha);
+    return result;
+}
+
+fn applyConvolution(source: Surface, kind: Kind, options: Options, selection: ?*const Selection) !Surface {
+    var result = try source.clone();
+    errdefer result.deinit();
+    const width: usize = source.width;
+    var rows = try source.allocator.alloc(Color, width * 3);
+    defer source.allocator.free(rows);
+    var output = try source.allocator.alloc(Color, width);
+    defer source.allocator.free(output);
+    const mask_row = if (selection != null) try source.allocator.alloc(Color, width) else null;
+    defer if (mask_row) |row| source.allocator.free(row);
+    for (0..source.height) |row| {
+        loadRow(source, if (row == 0) 0 else row - 1, rows[0..width]);
+        loadRow(source, row, rows[width .. width * 2]);
+        loadRow(source, if (row + 1 == source.height) row else row + 1, rows[width * 2 ..]);
+        if (mask_row) |mask| loadRow(selection.?.mask, row, mask);
+        const row_views: [3][]const Color = .{ rows[0..width], rows[width .. width * 2], rows[width * 2 ..] };
+        for (0..width) |column| {
+            const original = row_views[1][column];
+            const coverage = if (mask_row) |mask| mask[column].alpha else 255;
+            output[column] = if (coverage == 0) original else mix(original, convolveRows(row_views, column, kind, options.amount), coverage);
+        }
+        const tile_row = row / tile_side;
+        const local_row = row % tile_side;
+        for (0..source.columns) |tile_column| {
+            const left = tile_column * tile_side;
+            const segment_width = @min(tile_side, width - left);
+            var changed = false;
+            for (output[left..][0..segment_width], row_views[1][left..][0..segment_width]) |next, previous| if (!next.eql(previous)) {
+                changed = true;
+                break;
+            };
+            if (!changed) continue;
+            const tile_index = tile_row * source.columns + tile_column;
+            const destination = try result.rowSlice(tile_index, local_row, 0, segment_width);
+            @memcpy(destination, output[left..][0..segment_width]);
+        }
+    }
+    return result;
+}
+
 pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const Selection) !Surface {
     const table: [256]u8 = switch (kind) {
         .curves => try curveTable(options.curve),
@@ -520,6 +609,7 @@ pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const S
     if (kind == .posterize and (options.amount < 2 or options.amount > 256)) return error.InvalidEffectOptions;
     if (kind == .box_blur) return boxBlur(source, options.radius, selection);
     if (kind == .gaussian_blur) return gaussianBlur(source, options.radius, selection);
+    if (kind == .sharpen or kind == .edge or kind == .emboss) return applyConvolution(source, kind, options, selection);
     if (switch (kind) {
         .curves, .levels, .invert, .grayscale, .sepia, .brightness, .contrast, .saturation, .hue, .gamma, .threshold, .posterize => true,
         else => false,
@@ -568,7 +658,7 @@ pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const S
                 value.green = byte((0.213 - cosine * 0.213 + sine * 0.143) * red + (0.715 + cosine * 0.285 + sine * 0.140) * green + (0.072 - cosine * 0.072 - sine * 0.283) * blue);
                 value.blue = byte((0.213 - cosine * 0.213 - sine * 0.787) * red + (0.715 - cosine * 0.715 + sine * 0.715) * green + (0.072 + cosine * 0.928 + sine * 0.072) * blue);
             },
-            .box_blur, .gaussian_blur, .sharpen, .edge, .emboss => value = convolve(source, horizontal, vertical, kind, options.radius, options.amount),
+            .box_blur, .gaussian_blur, .sharpen, .edge, .emboss => unreachable,
             .pixelate => value = source.get(@intCast(column / options.radius * options.radius), @intCast(row / options.radius * options.radius)),
             .vignette => unreachable,
             else => inline for (.{ "red", "green", "blue" }) |field| {
@@ -639,6 +729,35 @@ test "separable blurs preserve the neighborhood reference" {
             const expected = mix(original, convolve(source, horizontal, vertical, kind, 3, 0), selection.coverage(horizontal, vertical));
             try std.testing.expectEqual(expected, adjusted.get(horizontal, vertical));
         };
+    }
+}
+
+test "convolution effects preserve the reference across tile edges and selection masks" {
+    const width = 65;
+    const height = 34;
+    var source = try Surface.init(std.testing.allocator, width, height);
+    defer source.deinit();
+    var selection = try Selection.init(std.testing.allocator, width, height);
+    defer selection.deinit();
+    for (0..height) |row| for (0..width) |column| {
+        if ((column + row) % 7 == 0) continue;
+        try source.set(@intCast(column), @intCast(row), Color.rgba(@truncate(20 + column * 3), @truncate(40 + row * 5), @truncate(80 + column + row * 2), @truncate(32 + (column * 7 + row * 11) % 224)));
+    };
+    for ([_][3]usize{ .{ 0, 0, 255 }, .{ 31, 1, 128 }, .{ 32, 32, 64 }, .{ 64, 33, 192 } }) |point| {
+        try selection.mask.set(@intCast(point[0]), @intCast(point[1]), .{ .alpha = @intCast(point[2]) });
+    }
+    for ([_]Kind{ .sharpen, .edge, .emboss }) |kind| {
+        for ([_]?*const Selection{ null, &selection }) |mask| {
+            var adjusted = try apply(source, kind, .{ .amount = 0.75 }, mask);
+            defer adjusted.deinit();
+            for (0..height) |row| for (0..width) |column| {
+                const horizontal: i32 = @intCast(column);
+                const vertical: i32 = @intCast(row);
+                const original = source.get(horizontal, vertical);
+                const expected = mix(original, convolve(source, horizontal, vertical, kind, 2, 0.75), if (mask) |active| active.coverage(horizontal, vertical) else 255);
+                try std.testing.expectEqual(expected, adjusted.get(horizontal, vertical));
+            };
+        }
     }
 }
 
