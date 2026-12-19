@@ -778,6 +778,42 @@ test "effect pipeline preserves source, selection and alpha; seeded noise repeat
     try std.testing.expect(first.get(0, 0).eql(second.get(0, 0)));
 }
 
+test "box blur matches the square neighbourhood reference across tiles" {
+    const width = 65;
+    const height = 34;
+    var source = try Surface.init(std.testing.allocator, width, height);
+    defer source.deinit();
+    var generator: std.Random.DefaultPrng = .init(23);
+    const random = generator.random();
+    for (0..height) |row| for (0..width) |column| {
+        try source.set(@intCast(column), @intCast(row), Color.rgba(random.int(u8), random.int(u8), random.int(u8), random.int(u8)));
+    };
+    for ([_]u8{ 1, 4, 17 }) |radius| {
+        var blurred = try apply(source, .box_blur, .{ .radius = radius }, null);
+        defer blurred.deinit();
+        const reach: i32 = radius;
+        const total: f64 = @floatFromInt((reach * 2 + 1) * (reach * 2 + 1));
+        for (0..height) |row| for (0..width) |column| {
+            var alpha: u32 = 0;
+            var channels: [3]u32 = @splat(0);
+            var offset_vertical: i32 = -reach;
+            while (offset_vertical <= reach) : (offset_vertical += 1) {
+                var offset_horizontal: i32 = -reach;
+                while (offset_horizontal <= reach) : (offset_horizontal += 1) {
+                    const sample = source.get(std.math.clamp(@as(i32, @intCast(column)) + offset_horizontal, 0, width - 1), std.math.clamp(@as(i32, @intCast(row)) + offset_vertical, 0, height - 1));
+                    alpha += sample.alpha;
+                    channels[0] += @as(u32, sample.red) * sample.alpha;
+                    channels[1] += @as(u32, sample.green) * sample.alpha;
+                    channels[2] += @as(u32, sample.blue) * sample.alpha;
+                }
+            }
+            var expected: Color = .transparent;
+            if (alpha != 0) expected = .{ .alpha = byte(@as(f64, @floatFromInt(alpha)) / total), .red = byte(@as(f64, @floatFromInt(channels[0])) / alpha), .green = byte(@as(f64, @floatFromInt(channels[1])) / alpha), .blue = byte(@as(f64, @floatFromInt(channels[2])) / alpha) };
+            try std.testing.expect(blurred.get(@intCast(column), @intCast(row)).eql(expected));
+        };
+    }
+}
+
 test "separable blurs preserve the neighborhood reference" {
     const width = 65;
     const height = 34;
