@@ -718,3 +718,19 @@ test are unchanged. Alternating baseline/candidate WebAssembly builds for the
 512x512 ellipse-outline benchmark gave 7.43-8.43ms versus 2.19-2.33ms across
 four rounds on a local Windows run. This directional comparison is environment
 specific and is not a CI threshold.
+
+A filled rectangle with integer bounds now skips the geometric loop entirely:
+every pixel is at least half a pixel inside the edges, so coverage is exactly
+full and the float distance, clamp and rounding only produced 255. `shape`
+dispatches to `solidRect`, which walks tile row segments and composites (or
+erases) with the brush's constant opacity. Masks and selections still take the
+general path, and the geometric loop moved into its own function so the fast
+path did not perturb ellipse code generation. The per-pixel reference model
+test covers filled, erased, masked and out-of-canvas rectangles. Alternating
+baseline/candidate WebAssembly builds on a local Windows run measured the
+448x448 filled rectangle at a 3.6-3.8ms median versus 1.4-1.6ms across nine
+rounds, and the 768x768 selection rectangle (which reuses the same path) at
+9.8-10.1ms versus 4.0-4.2ms; ellipse fill and outline medians stayed equal
+within noise (2.98 vs 2.97ms and 2.22 vs 2.23ms over thirty rounds). The
+`tests/benchmark.mjs` filled-rectangle case reports 1.46ms locally. These are
+directional numbers, not CI thresholds.
