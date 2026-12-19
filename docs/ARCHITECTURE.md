@@ -795,3 +795,13 @@ rounds, and the 768x768 selection rectangle (which reuses the same path) at
 within noise (2.98 vs 2.97ms and 2.22 vs 2.23ms over thirty rounds). The
 `tests/benchmark.mjs` filled-rectangle case reports 1.46ms locally. These are
 directional numbers, not CI thresholds.
+
+Contiguous bucket fill first checks whether the entire Surface has the seed
+color when tolerance is zero and no selection or mask limits the operation. A
+uniform match can then apply one brush result to the tiled surface directly,
+avoiding the visited bitmap and span traversal. Other canvases retain the
+general connected-component path. An alternating local Wasm comparison on a
+fully connected uniform canvas measured 2048x2048 fill at 71.3ms baseline and
+5.6ms with the fast path, and 4096x4096 at 515.7ms and 40.5ms. A cross-tile
+reference test compares normal, erasing and zero-opacity brushes pixel by
+pixel; timings are directional and not CI thresholds.

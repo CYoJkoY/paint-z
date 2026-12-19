@@ -115,6 +115,15 @@ if (process.argv.includes('--selection-invert')) {
   process.exit(0);
 }
 
+if (process.argv.includes('--contiguous-fill')) {
+  for (const side of [2048, 4096]) {
+    await measureFreshFill(`contiguous wand ${side}x${side}`, side, 'select_wand', 7);
+    await measureFreshFill(`contiguous bucket fill ${side}x${side}`, side, 'flood', 7);
+  }
+  wasm.pz_dispose();
+  process.exit(0);
+}
+
 function referenceHistogram(pixels) {
   const bins = { red: Array(256).fill(0), green: Array(256).fill(0), blue: Array(256).fill(0), luminance: Array(256).fill(0), total_weight: 0 };
   for (let offset = 0; offset < pixels.length; offset += 4) {
