@@ -1001,6 +1001,7 @@ function openSize(operation) {
   element('new-width').value = state.width;
   element('new-height').value = state.height;
   element('filter-label').hidden = operation === 'new';
+  element('size-error').textContent = '';
   element('new-dialog').showModal();
 }
 
@@ -1471,11 +1472,20 @@ for (const button of document.querySelectorAll('[data-action]')) button.onclick 
 for (const button of document.querySelectorAll('[data-select]')) button.onclick = () => command({ op: `select_${button.dataset.select}`, radius: 2 });
 element('new').onclick = () => openSize('new');
 element('resize').onclick = () => openSize('resize');
+element('size-form').addEventListener('submit', (event) => {
+  const width = +element('new-width').value;
+  const height = +element('new-height').value;
+  if (width * height <= wasm.pz_max_pixels()) return;
+  event.preventDefault();
+  element('size-error').textContent = `画布最多 ${wasm.pz_max_pixels() / 1000000} 百万像素，请减小宽度或高度。`;
+  element('new-width').focus();
+});
 element('new-dialog').addEventListener('close', () => {
   if (element('new-dialog').returnValue !== 'ok') return;
   const width = +element('new-width').value;
   const height = +element('new-height').value;
   if (sizeOperation === 'new') { newDocument(width, height); return; }
+  if (width === state.width && height === state.height) return;
   command({ op: 'resize', width, height, filter: element('filter').value });
 });
 element('open').onclick = () => { importAsLayer = false; element('file-input').click(); };

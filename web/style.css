@@ -120,6 +120,7 @@ dialog input[type="number"] { width: 100px; }
 #levels-settings[hidden] { display: none; }
 #curve-help { color: #acb3ba; line-height: 1.5; }
 #curve-error { color: #ffada6; }
+#size-error { color: #ffada6; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
 button.primary { background: var(--accent); color: #fff; border-color: #e2695f; }
 dl { display: grid; grid-template-columns: 1fr 1.4fr; gap: 10px; font-size: 11px; }
