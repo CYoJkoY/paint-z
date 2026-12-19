@@ -140,6 +140,15 @@ measure('gaussian blur effect radius 8 512x512', () => { command({ op: 'effect',
 measure('sharpen effect 512x512', () => { command({ op: 'effect', effect: 'sharpen', amount: 1 }); command({ op: 'undo' }); }, 10);
 measure('edge effect 512x512', () => { command({ op: 'effect', effect: 'edge', amount: 1 }); command({ op: 'undo' }); }, 10);
 measure('emboss effect 512x512', () => { command({ op: 'effect', effect: 'emboss', amount: 1 }); command({ op: 'undo' }); }, 10);
+command({ op: 'new', width: 1024, height: 1024 });
+for (const radius of [4, 16]) {
+  measure(`selection feather radius ${radius} 1024x1024`, () => {
+    command({ op: 'select_none' });
+    command({ op: 'select_rectangle', horizontal: 128, vertical: 128, right: 896, bottom: 896 });
+    command({ op: 'select_feather', radius });
+  }, 10);
+}
+command({ op: 'select_none' });
 measureEditing();
 command({ op: 'new', width: 4096, height: 4096 });
 command({ op: 'select_rectangle', horizontal: 32, vertical: 32, right: 96, bottom: 96 });
