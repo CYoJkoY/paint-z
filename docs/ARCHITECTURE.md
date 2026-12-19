@@ -644,6 +644,12 @@ property-based `GaussianBlurPlus.dll`, and compares exact and blended pixels.
 p95) on a 512x512 document, a four-layer 2048x2048 sparse render and combined
 render/histogram refresh, full and region stroke previews, an 8px stroke plus undo, and 1000 document-tab round trips. It also asserts that the
 full 2048x2048 composite is byte-identical after undo and tab switching. The
+contiguous wand and bucket fill benchmarks use one isolated Wasm instance per
+operation, warm the operation at the measured canvas size, and replace the
+document between samples to clear fill history without measuring cold-start
+compilation or allocating a new Wasm instance for every sample. They report
+median and minimum for three samples at 2048x2048 and 4096x4096; large-canvas
+timings remain directional and are not CI thresholds. The
 stroke preview benchmark also replays a 400-point path as 30 cumulative
 animation-frame updates, once by re-rendering each full prefix and once through
 the incremental append path; a local Windows run measured 163.07ms for the
