@@ -132,6 +132,19 @@ pub const Command = struct {
     grid_points: ?[]const core.tools.Point = null,
     grid_columns: usize = 2,
     grid_rows: usize = 2,
+
+    pub fn brush(self: Command, mask: ?*const core.Selection) !core.tools.Brush {
+        if (!std.math.isFinite(self.pressure) or self.pressure < 0 or self.pressure > 1) return error.InvalidPressure;
+        return .{
+            .color = try core.Color.parse(self.color),
+            .diameter = self.diameter * @max(0.001, self.pressure),
+            .hardness = self.hardness,
+            .opacity = self.opacity orelse 255,
+            .erase = self.op == .erase or self.op == .clear or self.op == .cut,
+            .pixelated = self.op == .pencil,
+            .mask = mask,
+        };
+    }
 };
 
 fn importOrigin(source_size: u32, target_size: u32, offset: i32) i32 {
@@ -294,16 +307,7 @@ pub const Session = struct {
             }
         }
         const mask: ?*const core.Selection = if (local_selection) |*selection| selection else if (document.selection) |*selection| selection else null;
-        if (!std.math.isFinite(command.pressure) or command.pressure < 0 or command.pressure > 1) return error.InvalidPressure;
-        const brush: core.tools.Brush = .{
-            .color = try core.Color.parse(command.color),
-            .diameter = command.diameter * @max(0.001, command.pressure),
-            .hardness = command.hardness,
-            .opacity = command.opacity orelse 255,
-            .erase = command.op == .erase or command.op == .clear or command.op == .cut,
-            .pixelated = command.op == .pencil,
-            .mask = mask,
-        };
+        const brush = try command.brush(mask);
         const bounds: core.tools.Rect = .{ .left = command.horizontal, .top = command.vertical, .right = command.right, .bottom = command.bottom };
         switch (command.op) {
             .new, .undo, .redo, .copy => unreachable,

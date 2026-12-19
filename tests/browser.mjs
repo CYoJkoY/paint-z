@@ -29,7 +29,7 @@ try {
         window.previewWorkerCreations++;
         this.addEventListener('message', ({ data }) => {
           window.previewResults++;
-          window.previewMessages.push({ region: data.region, width: data.width, height: data.height });
+          window.previewMessages.push({ region: data.region, width: data.width, height: data.height, append: data.append });
         });
       }
       postMessage(message, transfer) {
@@ -263,6 +263,8 @@ try {
     const message = window.previewMessages.at(-1);
     return window.previewCommands.at(-1).command.op === 'stroke' && message.region?.width > 0 && message.region?.height > 0;
   }), 'brush previews use a non-empty RGBA region patch');
+  assert.deepEqual(await page.evaluate(() => window.previewCommands.map(({ strokeFrame, command }) => [strokeFrame, command.points.length])),
+    [['start', 1], ['append', 4]], 'coalesced brush frames send only unsent samples');
   const canvasAlpha = (horizontal, vertical) => page.evaluate(([horizontal, vertical]) =>
     document.getElementById('canvas').getContext('2d').getImageData(horizontal, vertical, 1, 1).data[3], [horizontal, vertical]);
   assert.ok(await canvasAlpha(30, 40) > 0, 'A completed brush frame is painted while a newer frame is still waiting');
@@ -274,6 +276,7 @@ try {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   });
   await page.waitForFunction(() => window.previewResults === 2);
+  assert.equal(await page.evaluate(() => window.previewMessages.at(-1).append), true, 'worker returns a delta patch for appended samples');
   await page.mouse.up();
   assert.equal(await canvasAlpha(30, 40), 0, 'Cancelling restores the committed canvas');
   assert.equal(await canvasAlpha(120, 80), 0, 'The late worker frame cannot repaint a cancelled stroke');
@@ -281,7 +284,7 @@ try {
   assert.equal((await state()).undo, 0, 'Cancelling does not create a history entry');
   await page.mouse.move(bounds.x + 30, bounds.y + 40);
   await page.mouse.down();
-  await page.mouse.move(bounds.x + 120, bounds.y + 80, { steps: 10 });
+  await page.mouse.move(bounds.x + 220, bounds.y + 80, { steps: 10 });
   assert.deepEqual(await page.evaluate(() => window.liveOverlayPaths.map((path) => path.segments)), [4, 10], 'The next brush gesture starts with a fresh path');
   await page.waitForFunction(() => {
     const pixels = document.getElementById('overlay').getContext('2d').getImageData(0, 0, 320, 240).data;
@@ -289,9 +292,13 @@ try {
     return false;
   });
   assert.ok(await page.locator('#overlay').evaluate((canvas) => canvas.getContext('2d').getImageData(30, 30, 80, 60).data.some((value, index) => index % 4 === 3 && value > 0)), 'brush path appears on overlay before pointer release');
+  await page.waitForFunction(() => {
+    const brush = document.getElementById('canvas').getContext('2d');
+    return brush.getImageData(30, 40, 1, 1).data[3] > 0 && brush.getImageData(220, 80, 1, 1).data[3] > 0;
+  });
   await page.mouse.up();
   assert.equal((await state()).undo, 1);
-  const alpha = await page.evaluate(() => document.getElementById('canvas').getContext('2d').getImageData(70, 58, 1, 1).data[3]);
+  const alpha = await canvasAlpha(125, 60);
   assert.ok(alpha > 0, 'brush gesture paints pixels');
   assert.equal(await overlayHasInk(60, 45, 30, 30), false, 'Committing clears the live brush path');
   await page.locator('[data-tool="select_lasso"]').click();

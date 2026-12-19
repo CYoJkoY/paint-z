@@ -4,6 +4,7 @@ const tile_side = @import("surface.zig").tile_side;
 const Color = @import("color.zig").Color;
 const scale = @import("color.zig").scale;
 const blend = @import("blend.zig");
+const max_stroke_points = 1_000_000;
 
 pub const Point = struct { horizontal: f64, vertical: f64, pressure: f64 = 1 };
 pub const Rect = struct {
@@ -14,6 +15,15 @@ pub const Rect = struct {
 
     pub fn contains(self: Rect, horizontal: i32, vertical: i32) bool {
         return horizontal >= self.left and horizontal < self.right and vertical >= self.top and vertical < self.bottom;
+    }
+
+    pub fn joined(self: Rect, other: Rect) Rect {
+        return .{
+            .left = @min(self.left, other.left),
+            .top = @min(self.top, other.top),
+            .right = @max(self.right, other.right),
+            .bottom = @max(self.bottom, other.bottom),
+        };
     }
 };
 
@@ -72,20 +82,44 @@ fn apply(surface: *Surface, horizontal: i32, vertical: i32, brush: Brush, covera
     const selected = if (brush.mask) |mask| mask.coverage(horizontal, vertical) else 255;
     const opacity = scale(scale(coverage, brush.opacity), selected);
     const original = surface.get(horizontal, vertical);
+    try surface.set(horizontal, vertical, brushResult(original, brush, opacity));
+}
+
+fn brushResult(original: Color, brush: Brush, opacity: u8) Color {
     if (brush.erase) {
         var result = original;
         result.alpha = scale(result.alpha, 255 - @as(u32, scale(opacity, brush.color.alpha)));
-        if (result.alpha == 0) result = .transparent;
-        try surface.set(horizontal, vertical, result);
-    } else {
-        try surface.set(horizontal, vertical, blend.composite(original, brush.color, .normal, opacity));
+        return if (result.alpha == 0) .transparent else result;
     }
+    return blend.composite(original, brush.color, .normal, opacity);
+}
+
+const StrokeBounds = struct { left: usize, top: usize, right: usize, bottom: usize };
+
+fn strokeBounds(surface: Surface, left: f64, top: f64, right: f64, bottom: f64, radius: f64) StrokeBounds {
+    const width: f64 = @floatFromInt(surface.width);
+    const height: f64 = @floatFromInt(surface.height);
+    return .{
+        .left = @intFromFloat(std.math.clamp(@floor(left - radius - 1), 0, width)),
+        .right = @intFromFloat(std.math.clamp(@ceil(right + radius + 1), 0, width)),
+        .top = @intFromFloat(std.math.clamp(@floor(top - radius - 1), 0, height)),
+        .bottom = @intFromFloat(std.math.clamp(@ceil(bottom + radius + 1), 0, height)),
+    };
+}
+
+fn segmentBounds(surface: Surface, start: Point, end: Point, radius: f64) StrokeBounds {
+    return strokeBounds(surface, @min(start.horizontal, end.horizontal), @min(start.vertical, end.vertical), @max(start.horizontal, end.horizontal), @max(start.vertical, end.vertical), radius);
+}
+
+inline fn coverageAt(column: usize, row: usize, start: Point, end: Point, brush: Brush) u8 {
+    const sample: Point = .{ .horizontal = @as(f64, @floatFromInt(column)) + 0.5, .vertical = @as(f64, @floatFromInt(row)) + 0.5 };
+    return @intFromFloat(@round(255 * segmentCoverage(sample, start, end, brush)));
 }
 
 pub fn stroke(surface: *Surface, points: []const Point, brush: Brush) !void {
     try brush.validate();
     if (points.len == 0) return;
-    if (points.len > 1_000_000) return error.TooManyPoints;
+    if (points.len > max_stroke_points) return error.TooManyPoints;
     var left = points[0].horizontal;
     var right = left;
     var top = points[0].vertical;
@@ -98,12 +132,9 @@ pub fn stroke(surface: *Surface, points: []const Point, brush: Brush) !void {
         bottom = @max(bottom, point.vertical);
     }
     const radius = brush.diameter / 2;
-    const minimum_horizontal: usize = @intFromFloat(std.math.clamp(@floor(left - radius - 1), 0, @as(f64, @floatFromInt(surface.width))));
-    const maximum_horizontal: usize = @intFromFloat(std.math.clamp(@ceil(right + radius + 1), 0, @as(f64, @floatFromInt(surface.width))));
-    const minimum_vertical: usize = @intFromFloat(std.math.clamp(@floor(top - radius - 1), 0, @as(f64, @floatFromInt(surface.height))));
-    const maximum_vertical: usize = @intFromFloat(std.math.clamp(@ceil(bottom + radius + 1), 0, @as(f64, @floatFromInt(surface.height))));
-    const width = maximum_horizontal - minimum_horizontal;
-    const height = maximum_vertical - minimum_vertical;
+    const bounds = strokeBounds(surface.*, left, top, right, bottom, radius);
+    const width = bounds.right - bounds.left;
+    const height = bounds.bottom - bounds.top;
     const coverage = try surface.allocator.alloc(u8, width * height);
     defer surface.allocator.free(coverage);
     @memset(coverage, 0);
@@ -112,22 +143,128 @@ pub fn stroke(surface: *Surface, points: []const Point, brush: Brush) !void {
     for (0..segments) |index| {
         const start = points[if (points.len == 1) 0 else index];
         const end = points[if (points.len == 1) 0 else index + 1];
-        const segment_left: usize = @intFromFloat(std.math.clamp(@floor(@min(start.horizontal, end.horizontal) - radius - 1), @as(f64, @floatFromInt(minimum_horizontal)), @as(f64, @floatFromInt(maximum_horizontal))));
-        const segment_right: usize = @intFromFloat(std.math.clamp(@ceil(@max(start.horizontal, end.horizontal) + radius + 1), @as(f64, @floatFromInt(minimum_horizontal)), @as(f64, @floatFromInt(maximum_horizontal))));
-        const segment_top: usize = @intFromFloat(std.math.clamp(@floor(@min(start.vertical, end.vertical) - radius - 1), @as(f64, @floatFromInt(minimum_vertical)), @as(f64, @floatFromInt(maximum_vertical))));
-        const segment_bottom: usize = @intFromFloat(std.math.clamp(@ceil(@max(start.vertical, end.vertical) + radius + 1), @as(f64, @floatFromInt(minimum_vertical)), @as(f64, @floatFromInt(maximum_vertical))));
-        for (segment_top..segment_bottom) |row| for (segment_left..segment_right) |column| {
-            const sample: Point = .{ .horizontal = @as(f64, @floatFromInt(column)) + 0.5, .vertical = @as(f64, @floatFromInt(row)) + 0.5 };
-            const value: u8 = @intFromFloat(@round(255 * segmentCoverage(sample, start, end, brush)));
-            const slot = (row - minimum_vertical) * width + column - minimum_horizontal;
+        const segment = segmentBounds(surface.*, start, end, radius);
+        for (segment.top..segment.bottom) |row| for (segment.left..segment.right) |column| {
+            const value = coverageAt(column, row, start, end, brush);
+            const slot = (row - bounds.top) * width + column - bounds.left;
             coverage[slot] = @max(coverage[slot], value);
         };
     }
-    for (minimum_vertical..maximum_vertical) |row| for (minimum_horizontal..maximum_horizontal) |column| {
-        const value = coverage[(row - minimum_vertical) * width + column - minimum_horizontal];
+    for (bounds.top..bounds.bottom) |row| for (bounds.left..bounds.right) |column| {
+        const value = coverage[(row - bounds.top) * width + column - bounds.left];
         if (value != 0) try apply(surface, @intCast(column), @intCast(row), brush, value);
     };
 }
+
+pub const StrokeCoverage = struct {
+    const Tile = [tile_side * tile_side]u8;
+
+    tiles: []?*Tile,
+    count: usize = 0,
+    last: Point = undefined,
+    dab: ?Rect = null,
+
+    pub fn init(surface: Surface) !StrokeCoverage {
+        const tiles = try surface.allocator.alloc(?*Tile, surface.tiles.len);
+        @memset(tiles, null);
+        return .{ .tiles = tiles };
+    }
+
+    fn clear(self: *StrokeCoverage, allocator: std.mem.Allocator) void {
+        for (self.tiles) |*slot| {
+            if (slot.*) |tile| allocator.destroy(tile);
+            slot.* = null;
+        }
+    }
+
+    pub fn deinit(self: *StrokeCoverage, allocator: std.mem.Allocator) void {
+        self.clear(allocator);
+        allocator.free(self.tiles);
+    }
+
+    pub fn append(self: *StrokeCoverage, target: *Surface, base: Surface, brush: Brush, points: []const Point) !?Rect {
+        try brush.validate();
+        if (points.len > max_stroke_points - self.count) return error.TooManyPoints;
+        for (points) |point| try validatePoint(point);
+        if (points.len == 0) return null;
+        const initial = self.count == 0;
+        var dirty: ?Rect = null;
+        if (self.count == 1) {
+            const reset = try base.clone();
+            target.deinit();
+            target.* = reset;
+            self.clear(target.allocator);
+            dirty = self.dab;
+            self.dab = null;
+        }
+        if (initial and points.len == 1) {
+            try self.addSegment(target, base, brush, points[0], points[0], &dirty);
+            self.dab = dirty;
+        } else {
+            var start = if (initial) points[0] else self.last;
+            for (points[if (initial) 1 else 0..]) |end| {
+                try self.addSegment(target, base, brush, start, end, &dirty);
+                start = end;
+            }
+        }
+        self.count += points.len;
+        self.last = points[points.len - 1];
+        return dirty;
+    }
+
+    fn addSegment(self: *StrokeCoverage, target: *Surface, base: Surface, brush: Brush, start: Point, end: Point, dirty: *?Rect) !void {
+        const bounds = segmentBounds(base, start, end, brush.diameter / 2);
+        if (bounds.left == bounds.right or bounds.top == bounds.bottom) return;
+        for (bounds.top / tile_side..(bounds.bottom - 1) / tile_side + 1) |tile_row| {
+            for (bounds.left / tile_side..(bounds.right - 1) / tile_side + 1) |tile_column| {
+                const origin_x = tile_column * tile_side;
+                const origin_y = tile_row * tile_side;
+                const index = tile_row * base.columns + tile_column;
+                const source = base.tiles[index];
+                var coverage = self.tiles[index];
+                var changed = false;
+                var writable: ?[]Color = null;
+                for (@max(bounds.top, origin_y)..@min(bounds.bottom, origin_y + tile_side)) |row| {
+                    for (@max(bounds.left, origin_x)..@min(bounds.right, origin_x + tile_side)) |column| {
+                        const value = coverageAt(column, row, start, end, brush);
+                        if (value == 0) continue;
+                        const slot = (row - origin_y) * tile_side + column - origin_x;
+                        if (coverage) |tile| {
+                            if (value <= tile[slot]) continue;
+                        }
+                        const horizontal: i32 = @intCast(column);
+                        const vertical: i32 = @intCast(row);
+                        if (brush.selection) |selection| if (!selection.contains(horizontal, vertical)) continue;
+                        const selected = if (brush.mask) |mask| mask.coverage(horizontal, vertical) else 255;
+                        if (coverage == null) {
+                            const tile = try target.allocator.create(Tile);
+                            tile.* = @splat(0);
+                            self.tiles[index] = tile;
+                            coverage = tile;
+                        }
+                        coverage.?[slot] = value;
+                        const opacity = scale(scale(value, brush.opacity), selected);
+                        const original: Color = if (source) |tile| tile.pixels[slot] else .transparent;
+                        const result = brushResult(original, brush, opacity);
+                        const current: Color = if (target.tiles[index]) |tile| tile.pixels[slot] else .transparent;
+                        if (current.eql(result)) continue;
+                        if (writable == null) writable = try target.writableTile(index);
+                        writable.?[slot] = result;
+                        changed = true;
+                    }
+                }
+                if (!changed) continue;
+                const rect: Rect = .{
+                    .left = @intCast(origin_x),
+                    .top = @intCast(origin_y),
+                    .right = @intCast(@min(base.width, origin_x + tile_side)),
+                    .bottom = @intCast(@min(base.height, origin_y + tile_side)),
+                };
+                dirty.* = if (dirty.*) |previous| previous.joined(rect) else rect;
+            }
+        }
+    }
+};
 
 test "hard brush squared-distance fast path preserves antialiased coverage" {
     const start: Point = .{ .horizontal = 4.25, .vertical = 3.5, .pressure = 0.35 };

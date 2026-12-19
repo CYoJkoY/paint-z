@@ -4,6 +4,7 @@ const core = @import("paintz");
 const allocator = std.heap.wasm_allocator;
 var output: ?[]u8 = null;
 var histogram_cache: ?[]u8 = null;
+var live_stroke: ?LiveStroke = null;
 const max_documents = 32;
 var sessions: [max_documents]?frontend.Session = @splat(null);
 var active_index: usize = 0;
@@ -16,6 +17,11 @@ fn replaceOutput(bytes: []u8) void {
 fn invalidateHistogram() void {
     if (histogram_cache) |bytes| allocator.free(bytes);
     histogram_cache = null;
+}
+
+fn resetLiveStroke() void {
+    if (live_stroke) |*stroke| stroke.deinit();
+    live_stroke = null;
 }
 
 fn failure(err: anyerror) u32 {
@@ -45,6 +51,7 @@ fn input(pointer: usize, length: usize) []const u8 {
 
 export fn pz_apply(pointer: usize, length: usize, rgba_pointer: usize, rgba_length: usize) u32 {
     const active = current() catch |err| return failure(err);
+    resetLiveStroke();
     invalidateHistogram();
     active.applyJson(input(pointer, length), input(rgba_pointer, rgba_length)) catch |err| return failure(err);
     return 1;
@@ -72,6 +79,7 @@ fn selectDocument(index: usize, bytes: []const u8) !void {
         previous.clipboard = null;
     }
     active_index = index;
+    resetLiveStroke();
     invalidateHistogram();
 }
 
@@ -95,6 +103,7 @@ export fn pz_snapshot(index: usize) u32 {
 
 export fn pz_open(pointer: usize, length: usize) u32 {
     const active = current() catch |err| return failure(err);
+    resetLiveStroke();
     invalidateHistogram();
     active.open(input(pointer, length)) catch |err| return failure(err);
     return 1;
@@ -102,16 +111,14 @@ export fn pz_open(pointer: usize, length: usize) u32 {
 
 export fn pz_import_layers(pointer: usize, length: usize) u32 {
     const active = current() catch |err| return failure(err);
+    resetLiveStroke();
     invalidateHistogram();
     active.importLayers(input(pointer, length)) catch |err| return failure(err);
     return 1;
 }
 
 export fn pz_open_preview_snapshot(pointer: usize, length: usize) u32 {
-    const active = current() catch |err| return failure(err);
-    invalidateHistogram();
-    active.open(input(pointer, length)) catch |err| return failure(err);
-    return 1;
+    return pz_open(pointer, length);
 }
 
 fn previewSession(document: core.Document) !frontend.Session {
@@ -171,18 +178,22 @@ fn strokePatch(document: core.Document, json: []const u8) ![]u8 {
         left = 0;
         top = 0;
     }
-    const width: usize = @intCast(right - left);
-    const height: usize = @intCast(bottom - top);
+    return renderStrokePatch(preview.editor.document, .{ .left = left, .top = top, .right = right, .bottom = bottom });
+}
+
+fn renderStrokePatch(document: core.Document, region: core.tools.Rect) ![]u8 {
+    const width: usize = @intCast(region.right - region.left);
+    const height: usize = @intCast(region.bottom - region.top);
     const bytes = try allocator.alloc(u8, 16 + width * height * 4);
     errdefer allocator.free(bytes);
-    std.mem.writeInt(u32, bytes[0..4], @intCast(left), .little);
-    std.mem.writeInt(u32, bytes[4..8], @intCast(top), .little);
+    std.mem.writeInt(u32, bytes[0..4], @intCast(region.left), .little);
+    std.mem.writeInt(u32, bytes[4..8], @intCast(region.top), .little);
     std.mem.writeInt(u32, bytes[8..12], @intCast(width), .little);
     std.mem.writeInt(u32, bytes[12..16], @intCast(height), .little);
     if (width != 0) {
-        var composite = try preview.editor.document.compositeRegion(.{ .left = left, .top = top, .right = right, .bottom = bottom });
+        var composite = try document.compositeRegion(region);
         defer composite.deinit();
-        frontend.writeRgbaRegion(composite, @intCast(left), @intCast(top), @intCast(right), @intCast(bottom), bytes[16..]);
+        frontend.writeRgbaRegion(composite, @intCast(region.left), @intCast(region.top), @intCast(region.right), @intCast(region.bottom), bytes[16..]);
     }
     return bytes;
 }
@@ -190,6 +201,87 @@ fn strokePatch(document: core.Document, json: []const u8) ![]u8 {
 export fn pz_preview_stroke_patch(pointer: usize, length: usize) u32 {
     const active = current() catch |err| return failure(err);
     replaceOutput(strokePatch(active.editor.document, input(pointer, length)) catch |err| return failure(err));
+    return 1;
+}
+
+const LiveStroke = struct {
+    const empty_region: core.tools.Rect = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
+
+    draft: core.Document,
+    coverage: core.tools.StrokeCoverage,
+    brush: core.tools.Brush,
+    offset: core.Offset,
+    local_selection: ?core.Selection = null,
+
+    fn init(document: core.Document, command: frontend.Command) !LiveStroke {
+        switch (command.op) {
+            .stroke, .pencil, .erase => {},
+            else => return error.UnsupportedPreviewPatch,
+        }
+        const brush = try command.brush(null);
+        var draft = try document.clone();
+        errdefer draft.deinit();
+        const target = try draft.editablePixels();
+        var coverage = try core.tools.StrokeCoverage.init(target.*);
+        errdefer coverage.deinit(allocator);
+        const offset = draft.offset(draft.active);
+        const local_selection = if (draft.selection != null and (offset.horizontal != 0 or offset.vertical != 0))
+            try draft.selection.?.inLayer(allocator, offset.horizontal, offset.vertical)
+        else
+            null;
+        return .{ .draft = draft, .coverage = coverage, .brush = brush, .offset = offset, .local_selection = local_selection };
+    }
+
+    fn deinit(self: *LiveStroke) void {
+        if (self.local_selection) |*selection| selection.deinit();
+        self.coverage.deinit(allocator);
+        self.draft.deinit();
+    }
+
+    fn append(self: *LiveStroke, document: core.Document, points: []const core.tools.Point) ![]u8 {
+        var local_points: ?[]core.tools.Point = null;
+        defer if (local_points) |owned| allocator.free(owned);
+        if (self.offset.horizontal != 0 or self.offset.vertical != 0) {
+            local_points = try allocator.dupe(core.tools.Point, points);
+            for (local_points.?) |*point| {
+                point.horizontal -= @floatFromInt(self.offset.horizontal);
+                point.vertical -= @floatFromInt(self.offset.vertical);
+            }
+        }
+        var brush = self.brush;
+        brush.mask = if (self.local_selection) |*selection| selection else if (self.draft.selection) |*selection| selection else null;
+        const base = document.layers.items[document.active].pixels;
+        const dirty = try self.coverage.append(self.draft.activePixels(), base, brush, local_points orelse points);
+        var region = empty_region;
+        if (dirty) |rect| {
+            const left = @max(0, rect.left +| self.offset.horizontal);
+            const top = @max(0, rect.top +| self.offset.vertical);
+            const right = @min(@as(i32, @intCast(document.width)), rect.right +| self.offset.horizontal);
+            const bottom = @min(@as(i32, @intCast(document.height)), rect.bottom +| self.offset.vertical);
+            if (left < right and top < bottom) region = .{ .left = left, .top = top, .right = right, .bottom = bottom };
+        }
+        return renderStrokePatch(self.draft, region);
+    }
+};
+
+fn appendStrokePatch(document: core.Document, json: []const u8, start: bool) ![]u8 {
+    errdefer resetLiveStroke();
+    if (start) {
+        resetLiveStroke();
+        const parsed = try std.json.parseFromSlice(frontend.Command, allocator, json, .{});
+        defer parsed.deinit();
+        live_stroke = try LiveStroke.init(document, parsed.value);
+        return live_stroke.?.append(document, parsed.value.points);
+    }
+    const stroke = if (live_stroke) |*active| active else return error.NoLiveStroke;
+    const parsed = try std.json.parseFromSlice([]const core.tools.Point, allocator, json, .{});
+    defer parsed.deinit();
+    return stroke.append(document, parsed.value);
+}
+
+export fn pz_preview_stroke_append(pointer: usize, length: usize, start: u32) u32 {
+    const active = current() catch |err| return failure(err);
+    replaceOutput(appendStrokePatch(active.editor.document, input(pointer, length), start != 0) catch |err| return failure(err));
     return 1;
 }
 
@@ -326,6 +418,7 @@ export fn pz_length() usize {
 }
 
 export fn pz_dispose() void {
+    resetLiveStroke();
     for (&sessions) |*slot| {
         if (slot.*) |*item| item.deinit();
         slot.* = null;
