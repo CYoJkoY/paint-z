@@ -153,6 +153,232 @@ fn convolve(source: Surface, horizontal: i32, vertical: i32, kind: Kind, radius:
     return result;
 }
 
+const BlurSum = struct { alpha: u32 = 0, red: u32 = 0, green: u32 = 0, blue: u32 = 0 };
+const GaussianSum = struct { alpha: f64 = 0, red: f64 = 0, green: f64 = 0, blue: f64 = 0 };
+
+fn addBlurSample(sum: *BlurSum, pixel: Color) void {
+    sum.alpha += pixel.alpha;
+    sum.red += @as(u32, pixel.red) * pixel.alpha;
+    sum.green += @as(u32, pixel.green) * pixel.alpha;
+    sum.blue += @as(u32, pixel.blue) * pixel.alpha;
+}
+
+fn subtractBlurSample(sum: *BlurSum, pixel: Color) void {
+    sum.alpha -= pixel.alpha;
+    sum.red -= @as(u32, pixel.red) * pixel.alpha;
+    sum.green -= @as(u32, pixel.green) * pixel.alpha;
+    sum.blue -= @as(u32, pixel.blue) * pixel.alpha;
+}
+
+fn addGaussianSample(sum: *GaussianSum, pixel: Color, weight: f64) void {
+    sum.alpha += @as(f64, @floatFromInt(pixel.alpha)) * weight;
+    sum.red += @as(f64, @floatFromInt(@as(u32, pixel.red) * pixel.alpha)) * weight;
+    sum.green += @as(f64, @floatFromInt(@as(u32, pixel.green) * pixel.alpha)) * weight;
+    sum.blue += @as(f64, @floatFromInt(@as(u32, pixel.blue) * pixel.alpha)) * weight;
+}
+
+fn addGaussianSum(sum: *GaussianSum, sample: GaussianSum, weight: f64) void {
+    sum.alpha += sample.alpha * weight;
+    sum.red += sample.red * weight;
+    sum.green += sample.green * weight;
+    sum.blue += sample.blue * weight;
+}
+
+fn gaussianWeight(offset: i32, radius: u8) f64 {
+    const squared_radius = @as(f64, @floatFromInt(radius)) * @as(f64, @floatFromInt(radius));
+    return @exp(-@as(f64, @floatFromInt(offset * offset)) / @max(0.5, squared_radius / 2));
+}
+
+fn horizontalGaussianSums(source: Surface, row: usize, radius: i32, weights: []const f64, sums: []GaussianSum) void {
+    const width: i32 = @intCast(source.width);
+    const vertical: i32 = @intCast(row);
+    for (0..@intCast(width)) |column| {
+        var sum: GaussianSum = .{};
+        const horizontal: i32 = @intCast(column);
+        var offset: i32 = -radius;
+        while (offset <= radius) : (offset += 1) {
+            addGaussianSample(&sum, source.get(std.math.clamp(horizontal + offset, 0, width - 1), vertical), weights[@intCast(offset + radius)]);
+        }
+        sums[column] = sum;
+    }
+}
+
+fn gaussianBlur(source: Surface, radius: u8, selection: ?*const Selection) !Surface {
+    const width: usize = @intCast(source.width);
+    const height: usize = @intCast(source.height);
+    const reach: usize = radius;
+    const window = reach * 2 + 1;
+    const allocator = source.allocator;
+    const rows = try allocator.alloc(GaussianSum, width * window);
+    defer allocator.free(rows);
+    const vertical_weights = try allocator.alloc(f64, window);
+    defer allocator.free(vertical_weights);
+    for (vertical_weights, 0..) |*weight, index| weight.* = gaussianWeight(@as(i32, @intCast(index)) - @as(i32, @intCast(reach)), radius);
+    var weight_total: f64 = 0;
+    for (vertical_weights) |weight| weight_total += weight;
+    var result = try source.clone();
+    errdefer result.deinit();
+
+    var oldest_slot: usize = 0;
+    for (0..window) |offset| {
+        const row = if (offset < reach) 0 else @min(offset - reach, height - 1);
+        const slot = offset * width;
+        horizontalGaussianSums(source, row, @intCast(reach), vertical_weights, rows[slot .. slot + width]);
+    }
+
+    for (0..height) |row| {
+        const tile_row = row / tile_side;
+        const local_row = row % tile_side;
+        const vertical_total = weight_total;
+        for (0..source.columns) |tile_column| {
+            const tile_index = tile_row * source.columns + tile_column;
+            const left = tile_column * tile_side;
+            if (left >= width) break;
+            const length = @min(tile_side, width - left);
+            const source_tile = source.tiles[tile_index];
+            const mask_tile = if (selection) |mask| mask.mask.tiles[tile_index] else null;
+            if (selection != null and mask_tile == null) continue;
+            var values: [tile_side]Color = @splat(.{});
+            var changed = false;
+            for (values[0..length], 0..) |*pixel, column| {
+                const coverage = if (mask_tile) |mask| mask.pixels[local_row * tile_side + column].alpha else 255;
+                const original: Color = if (source_tile) |tile| tile.pixels[local_row * tile_side + column] else .{};
+                if (coverage == 0) {
+                    pixel.* = original;
+                    continue;
+                }
+                var sum: GaussianSum = .{};
+                var offset: i32 = -@as(i32, @intCast(reach));
+                while (offset <= @as(i32, @intCast(reach))) : (offset += 1) {
+                    const slot = (oldest_slot + @as(usize, @intCast(offset + @as(i32, @intCast(reach))))) % window;
+                    addGaussianSum(&sum, rows[slot * width + left + column], vertical_weights[@intCast(offset + @as(i32, @intCast(reach)))]);
+                }
+                var blurred: Color = .transparent;
+                const alpha = sum.alpha / (weight_total * vertical_total);
+                if (sum.alpha > 0) {
+                    blurred = .{ .alpha = byte(alpha), .red = byte(sum.red / sum.alpha), .green = byte(sum.green / sum.alpha), .blue = byte(sum.blue / sum.alpha) };
+                }
+                pixel.* = mix(original, blurred, coverage);
+                changed = changed or !pixel.eql(original);
+            }
+            if (changed) {
+                const output = try result.rowSlice(tile_index, local_row, 0, length);
+                @memcpy(output, values[0..length]);
+            }
+        }
+        if (row + 1 >= height) break;
+        const incoming_row = @min(row + reach + 1, height - 1);
+        const slot = oldest_slot * width;
+        horizontalGaussianSums(source, incoming_row, @intCast(reach), vertical_weights, rows[slot .. slot + width]);
+        oldest_slot = (oldest_slot + 1) % window;
+    }
+    return result;
+}
+
+fn horizontalBlurSums(source: Surface, row: usize, radius: i32, sums: []BlurSum) void {
+    const width: i32 = @intCast(source.width);
+    const center: i32 = @intCast(row);
+    var sum: BlurSum = .{};
+    var offset: i32 = -radius;
+    while (offset <= radius) : (offset += 1) addBlurSample(&sum, source.get(std.math.clamp(offset, 0, width - 1), center));
+    for (0..@intCast(width)) |column| {
+        sums[column] = sum;
+        const position: i32 = @intCast(column);
+        const outgoing = std.math.clamp(position - radius, 0, width - 1);
+        const incoming = std.math.clamp(position + radius + 1, 0, width - 1);
+        subtractBlurSample(&sum, source.get(outgoing, center));
+        addBlurSample(&sum, source.get(incoming, center));
+    }
+}
+
+fn boxBlur(source: Surface, radius: u8, selection: ?*const Selection) !Surface {
+    const width: usize = @intCast(source.width);
+    const height: usize = @intCast(source.height);
+    const reach: usize = radius;
+    const window = reach * 2 + 1;
+    const allocator = source.allocator;
+    const rows = try allocator.alloc(BlurSum, width * window);
+    defer allocator.free(rows);
+    var result = try source.clone();
+    errdefer result.deinit();
+    const vertical: []BlurSum = try allocator.alloc(BlurSum, width);
+    defer allocator.free(vertical);
+    @memset(vertical, .{});
+
+    var oldest_slot: usize = 0;
+    for (0..window) |offset| {
+        const row = if (offset < reach) 0 else @min(offset - reach, height - 1);
+        const slot = offset * width;
+        horizontalBlurSums(source, row, @intCast(reach), rows[slot .. slot + width]);
+        for (rows[slot .. slot + width], vertical) |sum, *total| {
+            total.alpha += sum.alpha;
+            total.red += sum.red;
+            total.green += sum.green;
+            total.blue += sum.blue;
+        }
+    }
+
+    const total_samples: f64 = @floatFromInt(window * window);
+    for (0..height) |row| {
+        const tile_row = row / tile_side;
+        const local_row = row % tile_side;
+        for (0..source.columns) |tile_column| {
+            const tile_index = tile_row * source.columns + tile_column;
+            const left = tile_column * tile_side;
+            if (left >= width) break;
+            const length = @min(tile_side, width - left);
+            const source_tile = source.tiles[tile_index];
+            const mask_tile = if (selection) |mask| mask.mask.tiles[tile_index] else null;
+            if (selection != null and mask_tile == null) continue;
+            var values: [tile_side]Color = @splat(.{});
+            var changed = false;
+            for (values[0..length], 0..) |*pixel, column| {
+                const coverage = if (mask_tile) |mask| mask.pixels[local_row * tile_side + column].alpha else 255;
+                const original: Color = if (source_tile) |tile| tile.pixels[local_row * tile_side + column] else .{};
+                if (coverage == 0) {
+                    pixel.* = original;
+                    continue;
+                }
+                const sum = vertical[left + column];
+                var blurred: Color = .transparent;
+                if (sum.alpha != 0) {
+                    blurred = .{ .alpha = byte(@as(f64, @floatFromInt(sum.alpha)) / total_samples) };
+                    blurred.red = byte(@as(f64, @floatFromInt(sum.red)) / sum.alpha);
+                    blurred.green = byte(@as(f64, @floatFromInt(sum.green)) / sum.alpha);
+                    blurred.blue = byte(@as(f64, @floatFromInt(sum.blue)) / sum.alpha);
+                }
+                pixel.* = mix(original, blurred, coverage);
+                changed = changed or !pixel.eql(original);
+            }
+            if (changed) {
+                const output = try result.rowSlice(tile_index, local_row, 0, length);
+                @memcpy(output, values[0..length]);
+            }
+        }
+        if (row + 1 >= height) break;
+        const outgoing_row = if (row + 1 > reach) row - reach else 0;
+        const incoming_row = @min(row + reach + 1, height - 1);
+        const slot = oldest_slot * width;
+        if (incoming_row != outgoing_row) {
+            for (rows[slot .. slot + width], vertical) |sum, *total| {
+                total.alpha -= sum.alpha;
+                total.red -= sum.red;
+                total.green -= sum.green;
+                total.blue -= sum.blue;
+            }
+            horizontalBlurSums(source, incoming_row, @intCast(reach), rows[slot .. slot + width]);
+            for (rows[slot .. slot + width], vertical) |sum, *total| {
+                total.alpha += sum.alpha;
+                total.red += sum.red;
+                total.green += sum.green;
+                total.blue += sum.blue;
+            }
+        }
+        oldest_slot = (oldest_slot + 1) % window;
+    }
+    return result;
+}
+
 pub fn levelsTable(black: u8, white: u8, gamma: f64) ![256]u8 {
     if (black >= white or !std.math.isFinite(gamma) or gamma <= 0 or gamma > 10) return error.InvalidEffectOptions;
     var table: [256]u8 = undefined;
@@ -282,6 +508,8 @@ pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const S
     if (kind == .vignette) return applyVignette(source, options, selection);
     if (kind == .gamma and (options.amount <= 0 or options.amount > 10)) return error.InvalidEffectOptions;
     if (kind == .posterize and (options.amount < 2 or options.amount > 256)) return error.InvalidEffectOptions;
+    if (kind == .box_blur) return boxBlur(source, options.radius, selection);
+    if (kind == .gaussian_blur) return gaussianBlur(source, options.radius, selection);
     if (switch (kind) {
         .curves, .levels, .invert, .grayscale, .sepia, .brightness, .contrast, .saturation, .hue, .gamma, .threshold, .posterize => true,
         else => false,
@@ -376,6 +604,32 @@ test "effect pipeline preserves source, selection and alpha; seeded noise repeat
     var second = try apply(source, .noise, .{ .amount = 20 }, null);
     defer second.deinit();
     try std.testing.expect(first.get(0, 0).eql(second.get(0, 0)));
+}
+
+test "separable blurs preserve the neighborhood reference" {
+    const width = 65;
+    const height = 34;
+    var source = try Surface.init(std.testing.allocator, width, height);
+    defer source.deinit();
+    var selection = try Selection.init(std.testing.allocator, width, height);
+    defer selection.deinit();
+    for (0..height) |row| for (0..width) |column| {
+        try source.set(@intCast(column), @intCast(row), Color.rgba(@truncate(20 + column * 3), @truncate(40 + row * 5), @truncate(80 + column + row * 2), @truncate(32 + (column * 7 + row * 11) % 224)));
+    };
+    for ([_][3]usize{ .{ 0, 0, 255 }, .{ 31, 1, 128 }, .{ 32, 32, 64 }, .{ 64, 33, 192 } }) |point| {
+        try selection.mask.set(@intCast(point[0]), @intCast(point[1]), .{ .alpha = @intCast(point[2]) });
+    }
+    for ([_]Kind{ .box_blur, .gaussian_blur }) |kind| {
+        var adjusted = try apply(source, kind, .{ .radius = 3 }, &selection);
+        defer adjusted.deinit();
+        for (0..height) |row| for (0..width) |column| {
+            const horizontal: i32 = @intCast(column);
+            const vertical: i32 = @intCast(row);
+            const original = source.get(horizontal, vertical);
+            const expected = mix(original, convolve(source, horizontal, vertical, kind, 3, 0), selection.coverage(horizontal, vertical));
+            try std.testing.expectEqual(expected, adjusted.get(horizontal, vertical));
+        };
+    }
 }
 
 test "pointwise effects preserve tile boundaries and selection coverage" {
