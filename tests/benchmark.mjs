@@ -191,6 +191,15 @@ function measureEditing() {
   assert.deepEqual(histogram(opaquePixels), referenceHistogram(opaquePixels));
   measure('preview histogram reference 2048x2048 opaque', () => referenceHistogram(opaquePixels), 10);
   measure('preview histogram 2048x2048 opaque', () => histogram(opaquePixels), 10);
+  const randomPixels = new Uint8Array(side * side * 4);
+  let randomSeed = 0x243f6a88;
+  for (let index = 0; index < randomPixels.length; index += 1) {
+    randomSeed = (Math.imul(randomSeed, 1664525) + 1013904223) >>> 0;
+    randomPixels[index] = randomSeed >>> 24;
+  }
+  assert.deepEqual(histogram(randomPixels), referenceHistogram(randomPixels));
+  measure('preview histogram reference 2048x2048 random RGBA', () => referenceHistogram(randomPixels), 10);
+  measure('preview histogram 2048x2048 random RGBA', () => histogram(randomPixels), 10);
   measure('sparse render 2048x2048 4 layers', () => check(wasm.pz_render()), 20);
   measure('refresh composite only 2048x2048 4 layers', () => check(wasm.pz_render_refresh_mode(0)), 20);
   measure('refresh composite + histogram 2048x2048 4 layers', () => check(wasm.pz_render_refresh_mode(1)), 20);
