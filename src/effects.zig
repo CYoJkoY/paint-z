@@ -400,6 +400,29 @@ pub fn levelsTable(black: u8, white: u8, gamma: f64) ![256]u8 {
     return table;
 }
 
+fn pointwiseTable(kind: Kind, options: Options) ![256]u8 {
+    var table: [256]u8 = undefined;
+    switch (kind) {
+        .curves => return curveTable(options.curve),
+        .levels => return levelsTable(options.black, options.white, options.gamma),
+        .brightness => {
+            for (&table, 0..) |*value, index| value.* = byte(@as(f64, @floatFromInt(index)) + options.amount);
+        },
+        .contrast => {
+            const factor = @max(0, 1 + options.amount / 100);
+            for (&table, 0..) |*value, index| value.* = byte((@as(f64, @floatFromInt(index)) - 127.5) * factor + 127.5);
+        },
+        .gamma => {
+            for (&table, 0..) |*value, index| value.* = byte(255 * std.math.pow(f64, @as(f64, @floatFromInt(index)) / 255, 1 / options.amount));
+        },
+        .posterize => {
+            for (&table, 0..) |*value, index| value.* = byte(@round(@as(f64, @floatFromInt(index)) / 255 * (options.amount - 1)) * 255 / (options.amount - 1));
+        },
+        else => @memset(&table, 0),
+    }
+    return table;
+}
+
 fn applyPointwise(source: Surface, kind: Kind, options: Options, selection: ?*const Selection, table: *const [256]u8) !Surface {
     var result = try source.clone();
     errdefer result.deinit();
@@ -428,7 +451,7 @@ fn applyPointwise(source: Surface, kind: Kind, options: Options, selection: ?*co
                 const blue: f64 = @floatFromInt(original.blue);
                 const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
                 switch (kind) {
-                    .curves, .levels => inline for (.{ "red", "green", "blue" }) |field| {
+                    .curves, .levels, .brightness, .contrast, .gamma, .posterize => inline for (.{ "red", "green", "blue" }) |field| {
                         if (kind == .levels or options.channel == .rgb or std.mem.eql(u8, @tagName(options.channel), field)) @field(value, field) = table.*[@field(original, field)];
                     },
                     .invert => {
@@ -454,12 +477,8 @@ fn applyPointwise(source: Surface, kind: Kind, options: Options, selection: ?*co
                     else => inline for (.{ "red", "green", "blue" }) |field| {
                         const channel: f64 = @floatFromInt(@field(original, field));
                         @field(value, field) = byte(switch (kind) {
-                            .brightness => channel + options.amount,
-                            .contrast => (channel - 127.5) * @max(0, 1 + options.amount / 100) + 127.5,
                             .saturation => luminance + (channel - luminance) * @max(0, options.amount),
-                            .gamma => 255 * std.math.pow(f64, channel / 255, 1 / options.amount),
                             .threshold => if (luminance >= options.amount) @as(f64, 255) else 0,
-                            .posterize => @round(channel / 255 * (options.amount - 1)) * 255 / (options.amount - 1),
                             else => unreachable,
                         });
                     },
@@ -597,16 +616,12 @@ fn applyConvolution(source: Surface, kind: Kind, options: Options, selection: ?*
 }
 
 pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const Selection) !Surface {
-    const table: [256]u8 = switch (kind) {
-        .curves => try curveTable(options.curve),
-        .levels => try levelsTable(options.black, options.white, options.gamma),
-        else => undefined,
-    };
     if (!std.math.isFinite(options.amount) or @abs(options.amount) > 1000 or options.radius == 0 or options.radius > 32) return error.InvalidEffectOptions;
     if (selection) |mask| if (mask.mask.width != source.width or mask.mask.height != source.height) return error.DimensionMismatch;
     if (kind == .vignette) return applyVignette(source, options, selection);
     if (kind == .gamma and (options.amount <= 0 or options.amount > 10)) return error.InvalidEffectOptions;
     if (kind == .posterize and (options.amount < 2 or options.amount > 256)) return error.InvalidEffectOptions;
+    const table = try pointwiseTable(kind, options);
     if (kind == .box_blur) return boxBlur(source, options.radius, selection);
     if (kind == .gaussian_blur) return gaussianBlur(source, options.radius, selection);
     if (kind == .sharpen or kind == .edge or kind == .emboss) return applyConvolution(source, kind, options, selection);
@@ -786,6 +801,20 @@ test "pointwise effects preserve tile boundaries and selection coverage" {
     for ([_][2]i32{ .{ 0, 0 }, .{ 31, 1 }, .{ 32, 0 }, .{ 64, 33 } }) |point| {
         const original = source.get(point[0], point[1]);
         try std.testing.expectEqual(Color.rgba(255 - original.red, 255 - original.green, 255 - original.blue, original.alpha), inverted.get(point[0], point[1]));
+    }
+}
+
+test "pointwise lookup tables match scalar formulas" {
+    const brightness = try pointwiseTable(.brightness, .{ .amount = 20 });
+    const contrast = try pointwiseTable(.contrast, .{ .amount = 25 });
+    const gamma = try pointwiseTable(.gamma, .{ .amount = 2 });
+    const posterize = try pointwiseTable(.posterize, .{ .amount = 6 });
+    for (0..256) |index| {
+        const channel: f64 = @floatFromInt(index);
+        try std.testing.expectEqual(byte(channel + 20), brightness[index]);
+        try std.testing.expectEqual(byte((channel - 127.5) * 1.25 + 127.5), contrast[index]);
+        try std.testing.expectEqual(byte(255 * std.math.pow(f64, channel / 255, 0.5)), gamma[index]);
+        try std.testing.expectEqual(byte(@round(channel / 255 * 5) * 255 / 5), posterize[index]);
     }
 }
 
