@@ -194,9 +194,14 @@ fn horizontalGaussianSums(pixels: []const Color, radius: i32, weights: []const f
     for (pixels, 0..) |_, column| {
         var sum: GaussianSum = .{};
         const horizontal: i32 = @intCast(column);
-        var offset: i32 = -radius;
-        while (offset <= radius) : (offset += 1) {
-            addGaussianSample(&sum, pixels[@intCast(std.math.clamp(horizontal + offset, 0, width - 1))], weights[@intCast(offset + radius)]);
+        if (horizontal >= radius and horizontal + radius < width) {
+            const left: usize = column - @as(usize, @intCast(radius));
+            for (pixels[left..][0..weights.len], weights) |pixel, weight| addGaussianSample(&sum, pixel, weight);
+        } else {
+            var offset: i32 = -radius;
+            while (offset <= radius) : (offset += 1) {
+                addGaussianSample(&sum, pixels[@intCast(std.math.clamp(horizontal + offset, 0, width - 1))], weights[@intCast(offset + radius)]);
+            }
         }
         sums[column] = sum;
     }
