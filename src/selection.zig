@@ -107,22 +107,75 @@ pub const Selection = struct {
         if (radius == 0) return;
         var source = try self.mask.clone();
         defer source.deinit();
-        const limit: i32 = radius;
-        for (0..self.mask.height) |row| for (0..self.mask.width) |column| {
-            const horizontal: i32 = @intCast(column);
-            const vertical: i32 = @intCast(row);
-            if (source.get(horizontal, vertical).alpha == 255) continue;
-            var best: u8 = 0;
-            var offset_vertical: i32 = -limit;
-            while (offset_vertical <= limit) : (offset_vertical += 1) {
-                var offset_horizontal: i32 = -limit;
-                while (offset_horizontal <= limit) : (offset_horizontal += 1) {
-                    if (offset_horizontal * offset_horizontal + offset_vertical * offset_vertical > limit * limit) continue;
-                    best = @max(best, source.get(horizontal + offset_horizontal, vertical + offset_vertical).alpha);
+        const allocator = self.mask.allocator;
+        const width: usize = self.mask.width;
+        const height: usize = self.mask.height;
+        const limit: usize = radius;
+        const source_row = try allocator.alloc(u8, width);
+        defer allocator.free(source_row);
+        const horizontal_max = try allocator.alloc(u8, width);
+        defer allocator.free(horizontal_max);
+        const output_row = try allocator.alloc(u8, width);
+        defer allocator.free(output_row);
+        const deque = try allocator.alloc(usize, width);
+        defer allocator.free(deque);
+        for (0..height) |row| {
+            try alphaRow(source, row, output_row);
+            var offset_vertical: i32 = -@as(i32, @intCast(limit));
+            while (offset_vertical <= @as(i32, @intCast(limit))) : (offset_vertical += 1) {
+                const source_row_index = @as(i32, @intCast(row)) + offset_vertical;
+                if (source_row_index < 0 or source_row_index >= @as(i32, @intCast(height))) continue;
+                const vertical_distance: usize = @intCast(@abs(offset_vertical));
+                var horizontal_radius: usize = 0;
+                const remaining = limit * limit - vertical_distance * vertical_distance;
+                while ((horizontal_radius + 1) * (horizontal_radius + 1) <= remaining) horizontal_radius += 1;
+                try alphaRow(source, @intCast(source_row_index), source_row);
+                horizontalMax(source_row, horizontal_max, horizontal_radius, deque);
+                for (output_row, horizontal_max) |*best, candidate| best.* = @max(best.*, candidate);
+            }
+            const tile_row = row / tile_side;
+            const local_row = row % tile_side;
+            for (0..self.mask.columns) |tile_column| {
+                const left = tile_column * tile_side;
+                const segment_width = @min(tile_side, width - left);
+                const tile_index = tile_row * self.mask.columns + tile_column;
+                const slice = output_row[left..][0..segment_width];
+                var nonzero = false;
+                for (slice) |alpha| if (alpha != 0) {
+                    nonzero = true;
+                    break;
+                };
+                if (!nonzero and !self.mask.hasAllocatedTile(tile_index)) continue;
+                const destination = try self.mask.rowSlice(tile_index, local_row, 0, segment_width);
+                for (destination, slice) |*pixel, alpha| pixel.* = .{ .alpha = alpha };
+            }
+        }
+    }
+
+    fn horizontalMax(source: []const u8, destination: []u8, radius: usize, deque: []usize) void {
+        if (source.len == 0) return;
+        var head: usize = 0;
+        var tail: usize = 0;
+        const first_right = @min(source.len - 1, radius);
+        for (0..first_right + 1) |index| {
+            while (tail > head and source[deque[tail - 1]] <= source[index]) tail -= 1;
+            deque[tail] = index;
+            tail += 1;
+        }
+        for (0..source.len) |column| {
+            const left = if (column > radius) column - radius else 0;
+            const right = @min(source.len - 1, column +| radius);
+            if (column != 0) {
+                const previous_right = @min(source.len - 1, (column - 1) +| radius);
+                if (right > previous_right) {
+                    while (tail > head and source[deque[tail - 1]] <= source[right]) tail -= 1;
+                    deque[tail] = right;
+                    tail += 1;
                 }
             }
-            if (best != 0) try self.mask.set(horizontal, vertical, .{ .alpha = best });
-        };
+            while (head < tail and deque[head] < left) head += 1;
+            destination[column] = source[deque[head]];
+        }
     }
 
     pub fn feather(self: *Selection, radius: u8) !void {
@@ -341,6 +394,40 @@ test "feather matches the quadratic neighborhood reference across tile edges" {
         var selection = Selection{ .mask = try source.clone() };
         defer selection.deinit();
         try selection.feather(radius);
+        for (0..height) |row| for (0..width) |column| {
+            try std.testing.expectEqual(expected.get(@intCast(column), @intCast(row)), selection.mask.get(@intCast(column), @intCast(row)));
+        };
+    }
+}
+
+test "grow matches the circular neighborhood reference across tile edges" {
+    const width = 35;
+    const height = 34;
+    for ([_]u8{ 1, 4, 8 }) |radius| {
+        var source = try Surface.init(std.testing.allocator, width, height);
+        defer source.deinit();
+        for (0..height) |row| for (0..width) |column| {
+            const alpha: u8 = if ((column * 13 + row * 7) % 11 == 0) @truncate(32 + (column * 17 + row * 19) % 224) else 0;
+            if (alpha != 0) try source.set(@intCast(column), @intCast(row), .{ .alpha = alpha });
+        };
+        var expected = try source.clone();
+        defer expected.deinit();
+        const limit: i32 = radius;
+        for (0..height) |row| for (0..width) |column| {
+            var best: u8 = 0;
+            var offset_vertical: i32 = -limit;
+            while (offset_vertical <= limit) : (offset_vertical += 1) {
+                var offset_horizontal: i32 = -limit;
+                while (offset_horizontal <= limit) : (offset_horizontal += 1) {
+                    if (offset_horizontal * offset_horizontal + offset_vertical * offset_vertical > limit * limit) continue;
+                    best = @max(best, source.get(@as(i32, @intCast(column)) + offset_horizontal, @as(i32, @intCast(row)) + offset_vertical).alpha);
+                }
+            }
+            try expected.set(@intCast(column), @intCast(row), .{ .alpha = best });
+        };
+        var selection = Selection{ .mask = try source.clone() };
+        defer selection.deinit();
+        try selection.grow(radius);
         for (0..height) |row| for (0..width) |column| {
             try std.testing.expectEqual(expected.get(@intCast(column), @intCast(row)), selection.mask.get(@intCast(column), @intCast(row)));
         };
