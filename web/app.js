@@ -538,6 +538,13 @@ function drawOverlay() {
       overlayContext.globalAlpha = Math.max(0.12, gesture.settings.opacity / 255 * 0.55);
       overlayContext.strokeStyle = gesture.tool === 'erase' ? '#ffffff' : gesture.settings.color;
       overlayContext.stroke(gesture.overlayPath);
+      if (gesture.points.length === 1) {
+        const [{ horizontal, vertical }] = gesture.points;
+        overlayContext.beginPath();
+        overlayContext.arc(horizontal, vertical, overlayContext.lineWidth / 2, 0, Math.PI * 2);
+        overlayContext.fillStyle = overlayContext.strokeStyle;
+        overlayContext.fill();
+      }
       overlayContext.globalAlpha = 1;
     } else if (gesture.tool.startsWith('select_')) {
       overlayContext.strokeStyle = '#d23e36';
