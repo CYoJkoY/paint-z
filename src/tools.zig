@@ -448,6 +448,67 @@ fn similar(left: Color, right: Color, tolerance: u8) bool {
     return true;
 }
 
+const FillSpan = struct { row: usize, left: usize, right: usize };
+
+fn findFillSpan(surface: *Surface, visited: []bool, target: Color, tolerance: u8, brush: Brush, row: usize, column: usize) ?FillSpan {
+    const width: usize = surface.width;
+    const index = row * width + column;
+    if (visited[index]) return null;
+    const horizontal: i32 = @intCast(column);
+    const vertical: i32 = @intCast(row);
+    if ((if (brush.selection) |selection| !selection.contains(horizontal, vertical) else false) or
+        (if (brush.mask) |mask| !mask.contains(horizontal, vertical) else false) or
+        !similar(surface.get(horizontal, vertical), target, tolerance))
+    {
+        visited[index] = true;
+        return null;
+    }
+    var left = column;
+    while (left > 0 and !visited[row * width + left - 1]) : (left -= 1) {
+        const next_horizontal: i32 = @intCast(left - 1);
+        if ((if (brush.selection) |selection| !selection.contains(next_horizontal, vertical) else false) or
+            (if (brush.mask) |mask| !mask.contains(next_horizontal, vertical) else false) or
+            !similar(surface.get(next_horizontal, vertical), target, tolerance)) break;
+    }
+    var right = column;
+    while (right + 1 < width and !visited[row * width + right + 1]) : (right += 1) {
+        const next_horizontal: i32 = @intCast(right + 1);
+        if ((if (brush.selection) |selection| !selection.contains(next_horizontal, vertical) else false) or
+            (if (brush.mask) |mask| !mask.contains(next_horizontal, vertical) else false) or
+            !similar(surface.get(next_horizontal, vertical), target, tolerance)) break;
+    }
+    @memset(visited[row * width + left ..][0 .. right - left + 1], true);
+    return .{ .row = row, .left = left, .right = right };
+}
+
+fn queueFillSpans(surface: *Surface, visited: []bool, target: Color, tolerance: u8, brush: Brush, row: usize, left: usize, right: usize, spans: *std.ArrayList(FillSpan)) !void {
+    var column = left;
+    while (column <= right) {
+        if (findFillSpan(surface, visited, target, tolerance, brush, row, column)) |span| {
+            try spans.append(surface.allocator, span);
+            column = span.right + 1;
+        } else column += 1;
+    }
+}
+
+fn paintFillSpan(surface: *Surface, span: FillSpan, brush: Brush) !usize {
+    var changed: usize = 0;
+    var column = span.left;
+    while (column <= span.right) {
+        const tile_column = column / tile_side;
+        const end = @min(span.right + 1, (tile_column + 1) * tile_side);
+        const segment = try surface.rowSlice((span.row / tile_side) * surface.columns + tile_column, span.row % tile_side, column % tile_side, end - column);
+        for (segment, column..) |*pixel, horizontal| {
+            const selected = if (brush.mask) |mask| mask.coverage(@intCast(horizontal), @intCast(span.row)) else 255;
+            const opacity = scale(scale(255, brush.opacity), selected);
+            pixel.* = brushResult(pixel.*, brush, opacity);
+            changed += 1;
+        }
+        column = end;
+    }
+    return changed;
+}
+
 pub fn floodFill(surface: *Surface, horizontal: i32, vertical: i32, brush: Brush, tolerance: u8) !usize {
     try brush.validate();
     if (horizontal < 0 or vertical < 0 or horizontal >= surface.width or vertical >= surface.height) return 0;
@@ -457,30 +518,16 @@ pub fn floodFill(surface: *Surface, horizontal: i32, vertical: i32, brush: Brush
     const visited = try surface.allocator.alloc(bool, count);
     defer surface.allocator.free(visited);
     @memset(visited, false);
-    var queue: std.ArrayList(usize) = .empty;
-    defer queue.deinit(surface.allocator);
-    const seed = @as(usize, @intCast(vertical)) * surface.width + @as(usize, @intCast(horizontal));
-    try queue.append(surface.allocator, seed);
-    visited[seed] = true;
-    var cursor: usize = 0;
+    const height: usize = surface.height;
+    var spans: std.ArrayList(FillSpan) = .empty;
+    defer spans.deinit(surface.allocator);
+    const first = findFillSpan(surface, visited, target, tolerance, brush, @intCast(vertical), @intCast(horizontal)) orelse return 0;
+    try spans.append(surface.allocator, first);
     var changed: usize = 0;
-    while (cursor < queue.items.len) : (cursor += 1) {
-        const index = queue.items[cursor];
-        const column: i32 = @intCast(index % surface.width);
-        const row: i32 = @intCast(index / surface.width);
-        if (brush.selection) |selection| if (!selection.contains(column, row)) continue;
-        if (brush.mask) |mask| if (!mask.contains(column, row)) continue;
-        if (!similar(surface.get(column, row), target, tolerance)) continue;
-        try apply(surface, column, row, brush, 255);
-        changed += 1;
-        const neighbors = [_][2]i32{ .{ column - 1, row }, .{ column + 1, row }, .{ column, row - 1 }, .{ column, row + 1 } };
-        for (neighbors) |neighbor| {
-            if (neighbor[0] < 0 or neighbor[1] < 0 or neighbor[0] >= surface.width or neighbor[1] >= surface.height) continue;
-            const next = @as(usize, @intCast(neighbor[1])) * surface.width + @as(usize, @intCast(neighbor[0]));
-            if (visited[next]) continue;
-            try queue.append(surface.allocator, next);
-            visited[next] = true;
-        }
+    while (spans.pop()) |span| {
+        changed += try paintFillSpan(surface, span, brush);
+        if (span.row > 0) try queueFillSpans(surface, visited, target, tolerance, brush, span.row - 1, span.left, span.right, &spans);
+        if (span.row + 1 < height) try queueFillSpans(surface, visited, target, tolerance, brush, span.row + 1, span.left, span.right, &spans);
     }
     return changed;
 }
@@ -824,6 +871,69 @@ test "fill remains inside connected component and selection" {
     try std.testing.expect(surface.get(5, 0).eql(.transparent));
     try std.testing.expect(surface.get(3, 0).eql(.white));
     try std.testing.expectEqual(4, try floodFill(&surface, 6, 1, .{ .color = .white, .selection = .{ .left = 6, .top = 1, .right = 8, .bottom = 3 } }, 0));
+}
+
+test "span flood fill matches the per-pixel reference across tiles and clips" {
+    const Selection = @import("selection.zig").Selection;
+    const width = 71;
+    const height = 39;
+    var source = try Surface.init(std.testing.allocator, width, height);
+    defer source.deinit();
+    for (0..height) |row| for (0..width) |column| {
+        const block = (column / 8 + row / 6) % 4;
+        const base: u8 = @intCast(block * 48);
+        try source.set(@intCast(column), @intCast(row), .{ .red = base + @as(u8, @intCast((column + row) % 4)), .green = base, .blue = base, .alpha = 255 });
+    };
+    var mask = try Selection.init(std.testing.allocator, width, height);
+    defer mask.deinit();
+    for (0..height) |row| for (0..width) |column| {
+        const alpha: u8 = if ((column * 5 + row * 3) % 9 == 0) 0 else if ((column + row) % 7 == 0) 96 else 255;
+        if (alpha != 0) try mask.mask.set(@intCast(column), @intCast(row), .{ .alpha = alpha });
+    };
+    const brush: Brush = .{
+        .color = Color.rgba(230, 40, 120, 190),
+        .opacity = 173,
+        .selection = .{ .left = 3, .top = 2, .right = 68, .bottom = 37 },
+        .mask = &mask,
+    };
+    var expected = try source.clone();
+    defer expected.deinit();
+    const count = @as(usize, width) * height;
+    const visited = try std.testing.allocator.alloc(bool, count);
+    defer std.testing.allocator.free(visited);
+    @memset(visited, false);
+    var queue: std.ArrayList(usize) = .empty;
+    defer queue.deinit(std.testing.allocator);
+    const seed_column: i32 = 7;
+    const seed_row: i32 = 5;
+    const target = expected.get(seed_column, seed_row);
+    const seed = @as(usize, @intCast(seed_row)) * width + @as(usize, @intCast(seed_column));
+    try queue.append(std.testing.allocator, seed);
+    visited[seed] = true;
+    var reference_changed: usize = 0;
+    var cursor: usize = 0;
+    while (cursor < queue.items.len) : (cursor += 1) {
+        const index = queue.items[cursor];
+        const column: i32 = @intCast(index % width);
+        const row: i32 = @intCast(index / width);
+        if (!brush.selection.?.contains(column, row) or !mask.contains(column, row) or !similar(expected.get(column, row), target, 3)) continue;
+        try apply(&expected, column, row, brush, 255);
+        reference_changed += 1;
+        for ([_][2]i32{ .{ column - 1, row }, .{ column + 1, row }, .{ column, row - 1 }, .{ column, row + 1 } }) |neighbor| {
+            if (neighbor[0] < 0 or neighbor[1] < 0 or neighbor[0] >= width or neighbor[1] >= height) continue;
+            const next = @as(usize, @intCast(neighbor[1])) * width + @as(usize, @intCast(neighbor[0]));
+            if (visited[next]) continue;
+            try queue.append(std.testing.allocator, next);
+            visited[next] = true;
+        }
+    }
+    var actual = try source.clone();
+    defer actual.deinit();
+    try std.testing.expectEqual(reference_changed, try floodFill(&actual, seed_column, seed_row, brush, 3));
+    for (0..height) |row| for (0..width) |column| {
+        try std.testing.expect(expected.get(@intCast(column), @intCast(row)).eql(actual.get(@intCast(column), @intCast(row))));
+    };
+    try std.testing.expectEqual(@as(usize, 0), try floodFill(&actual, 2, 2, brush, 3));
 }
 
 test "ellipse outline and premultiplied gradient" {

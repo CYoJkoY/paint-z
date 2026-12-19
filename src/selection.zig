@@ -35,6 +35,8 @@ fn combineTile(destination: *Surface, source: Surface, index: usize, mode: Combi
 pub const Selection = struct {
     mask: Surface,
 
+    const FillSpan = struct { row: usize, left: usize, right: usize };
+
     pub fn init(allocator: std.mem.Allocator, width: u32, height: u32) !Selection {
         return .{ .mask = try Surface.init(allocator, width, height) };
     }
@@ -132,26 +134,53 @@ pub const Selection = struct {
         const visited = try source.allocator.alloc(bool, @as(usize, source.width) * source.height);
         defer source.allocator.free(visited);
         @memset(visited, false);
-        var queue: std.ArrayList(usize) = .empty;
-        defer queue.deinit(source.allocator);
-        const seed = @as(usize, @intCast(vertical)) * source.width + @as(usize, @intCast(horizontal));
-        try queue.append(source.allocator, seed);
-        visited[seed] = true;
-        var cursor: usize = 0;
-        while (cursor < queue.items.len) : (cursor += 1) {
-            const index = queue.items[cursor];
-            const column: i32 = @intCast(index % source.width);
-            const row: i32 = @intCast(index / source.width);
-            if (!similar(source.get(column, row), target, tolerance)) continue;
-            try self.mask.set(column, row, .white);
-            const neighbors = [_][2]i32{ .{ column - 1, row }, .{ column + 1, row }, .{ column, row - 1 }, .{ column, row + 1 } };
-            for (neighbors) |neighbor| {
-                if (neighbor[0] < 0 or neighbor[1] < 0 or neighbor[0] >= source.width or neighbor[1] >= source.height) continue;
-                const next = @as(usize, @intCast(neighbor[1])) * source.width + @as(usize, @intCast(neighbor[0]));
-                if (visited[next]) continue;
-                try queue.append(source.allocator, next);
-                visited[next] = true;
-            }
+        const height: usize = source.height;
+        var spans: std.ArrayList(FillSpan) = .empty;
+        defer spans.deinit(source.allocator);
+        const first = findWandSpan(source, target, tolerance, visited, @intCast(vertical), @intCast(horizontal)).?;
+        try spans.append(source.allocator, first);
+        while (spans.pop()) |span| {
+            try self.writeSpan(span);
+            if (span.row > 0) try queueWandSpans(source, target, tolerance, visited, span.row - 1, span.left, span.right, &spans);
+            if (span.row + 1 < height) try queueWandSpans(source, target, tolerance, visited, span.row + 1, span.left, span.right, &spans);
+        }
+    }
+
+    fn findWandSpan(source: Surface, target: Color, tolerance: u8, visited: []bool, row: usize, column: usize) ?FillSpan {
+        const width: usize = source.width;
+        const index = row * width + column;
+        if (visited[index]) return null;
+        if (!similar(source.get(@intCast(column), @intCast(row)), target, tolerance)) {
+            visited[index] = true;
+            return null;
+        }
+        var left = column;
+        while (left > 0 and !visited[row * width + left - 1] and similar(source.get(@intCast(left - 1), @intCast(row)), target, tolerance)) : (left -= 1) {}
+        var right = column;
+        while (right + 1 < width and !visited[row * width + right + 1] and similar(source.get(@intCast(right + 1), @intCast(row)), target, tolerance)) : (right += 1) {}
+        @memset(visited[row * width + left ..][0 .. right - left + 1], true);
+        return .{ .row = row, .left = left, .right = right };
+    }
+
+    fn queueWandSpans(source: Surface, target: Color, tolerance: u8, visited: []bool, row: usize, left: usize, right: usize, spans: *std.ArrayList(FillSpan)) !void {
+        var column = left;
+        while (column <= right) {
+            if (findWandSpan(source, target, tolerance, visited, row, column)) |span| {
+                try spans.append(source.allocator, span);
+                column = span.right + 1;
+            } else column += 1;
+        }
+    }
+
+    fn writeSpan(self: *Selection, span: FillSpan) !void {
+        var column = span.left;
+        while (column <= span.right) {
+            const tile_column = column / tile_side;
+            const end = @min(span.right + 1, (tile_column + 1) * tile_side);
+            const pixels = try self.mask.writableTile((span.row / tile_side) * self.mask.columns + tile_column);
+            const start = (span.row % tile_side) * tile_side + column % tile_side;
+            @memset(pixels[start..][0 .. end - column], .white);
+            column = end;
         }
     }
 
@@ -603,6 +632,54 @@ test "wand connectivity, polygon, combination and snapshot isolation" {
     try triangle.polygon(&.{ .{ .horizontal = 0, .vertical = 0 }, .{ .horizontal = 4, .vertical = 0 }, .{ .horizontal = 0, .vertical = 3 } });
     try std.testing.expect(triangle.contains(0, 0));
     try std.testing.expect(!triangle.contains(4, 2));
+}
+
+test "span wand matches per-pixel reference across tiles and tolerance" {
+    const width = 71;
+    const height = 39;
+    var source = try Surface.init(std.testing.allocator, width, height);
+    defer source.deinit();
+    for (0..height) |row| for (0..width) |column| {
+        const block = (column / 7 + row / 5) % 4;
+        const base: u8 = @intCast(block * 40);
+        try source.set(@intCast(column), @intCast(row), .{ .red = base + @as(u8, @intCast((column + row) % 5)), .green = base, .blue = base, .alpha = if ((column * 3 + row) % 13 == 0) 128 else 255 });
+    };
+    const seeds = [_][3]i32{ .{ 0, 0, 0 }, .{ 31, 18, 8 }, .{ 70, 38, 16 }, .{ 12, 20, 40 } };
+    for (seeds) |seed| {
+        var expected = try Selection.init(std.testing.allocator, width, height);
+        defer expected.deinit();
+        const target = source.get(seed[0], seed[1]);
+        const count = @as(usize, width) * height;
+        const visited = try std.testing.allocator.alloc(bool, count);
+        defer std.testing.allocator.free(visited);
+        @memset(visited, false);
+        var queue: std.ArrayList(usize) = .empty;
+        defer queue.deinit(std.testing.allocator);
+        const start = @as(usize, @intCast(seed[1])) * width + @as(usize, @intCast(seed[0]));
+        try queue.append(std.testing.allocator, start);
+        visited[start] = true;
+        var cursor: usize = 0;
+        while (cursor < queue.items.len) : (cursor += 1) {
+            const index = queue.items[cursor];
+            const column: i32 = @intCast(index % width);
+            const row: i32 = @intCast(index / width);
+            if (!similar(source.get(column, row), target, @intCast(seed[2]))) continue;
+            try expected.mask.set(column, row, .white);
+            for ([_][2]i32{ .{ column - 1, row }, .{ column + 1, row }, .{ column, row - 1 }, .{ column, row + 1 } }) |neighbor| {
+                if (neighbor[0] < 0 or neighbor[1] < 0 or neighbor[0] >= width or neighbor[1] >= height) continue;
+                const next = @as(usize, @intCast(neighbor[1])) * width + @as(usize, @intCast(neighbor[0]));
+                if (visited[next]) continue;
+                try queue.append(std.testing.allocator, next);
+                visited[next] = true;
+            }
+        }
+        var actual = try Selection.init(std.testing.allocator, width, height);
+        defer actual.deinit();
+        try actual.wand(source, seed[0], seed[1], @intCast(seed[2]), true);
+        for (0..height) |row| for (0..width) |column| {
+            try std.testing.expectEqual(expected.coverage(@intCast(column), @intCast(row)), actual.coverage(@intCast(column), @intCast(row)));
+        };
+    }
 }
 
 test "scanline polygons match the pixel-center rule across tiles and canvas edges" {
