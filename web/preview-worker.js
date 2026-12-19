@@ -31,13 +31,16 @@ self.onmessage = ({ data }) => {
       opened = true;
     }
     if (!opened) throw new Error('预览文档尚未初始化');
-    const bytes = encoder.encode(JSON.stringify(data.command));
+    const append = data.strokeFrame === 'append';
+    const bytes = encoder.encode(JSON.stringify(append ? data.command.points : data.command));
     inputPointer = wasm.pz_alloc(bytes.length);
     inputLength = bytes.length;
     if (!inputPointer) throw new Error('预览内存不足');
     new Uint8Array(wasm.memory.buffer, inputPointer, inputLength).set(bytes);
     const patch = strokePatchOperations.has(data.command.op);
-    const status = patch ? wasm.pz_preview_stroke_patch(inputPointer, inputLength) : wasm.pz_preview(inputPointer, inputLength, 0, 0);
+    const status = data.strokeFrame
+      ? wasm.pz_preview_stroke_append(inputPointer, inputLength, append ? 0 : 1)
+      : patch ? wasm.pz_preview_stroke_patch(inputPointer, inputLength) : wasm.pz_preview(inputPointer, inputLength, 0, 0);
     if (!status) throw new Error(decoder.decode(resultBytes()));
     let region;
     let pixels;
@@ -55,7 +58,7 @@ self.onmessage = ({ data }) => {
       pixels = new Uint8ClampedArray(wasm.memory.buffer, wasm.pz_result(), wasm.pz_length()).slice();
     }
     const bins = !patch && data.command.stages ? histogram(pixels) : undefined;
-    self.postMessage({ width: data.width, height: data.height, pixels, region, histogram: bins, session: data.session, sequence: data.sequence }, [pixels.buffer]);
+    self.postMessage({ width: data.width, height: data.height, pixels, region, append, histogram: bins, session: data.session, sequence: data.sequence }, [pixels.buffer]);
   } catch (error) {
     self.postMessage({ error: error.message, session: data.session, sequence: data.sequence });
   } finally {

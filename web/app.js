@@ -59,6 +59,7 @@ const tools = [
   ['select_wand', '魔棒', 'W', '\u2727'], ['text', '文字', 'T', 'T'], ['clone_stamp', '仿制图章', 'C', '\u265F'], ['heal', '修复画笔', '', '\u271A'], ['smudge', '涂抹', '', '≈'], ['dodge', '明暗', 'O', '◐'], ['liquify', '液化', 'Q', '◈'], ['move_pixels', '移动像素', 'M', '↔'], ['move_selection', '移动选区', 'V', '⬚'], ['perspective', '透视变形', '', '◇'], ['grid_warp', '网格变形', '', '▦'], ['hand', '抓手', 'H', '\u270B'],
 ];
 const brushPathTools = new Set(['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify']);
+const liveStrokeTools = new Set(['stroke', 'pencil', 'erase']);
 const blendNames = {
   normal: '正常', multiply: '正片叠底', additive: '相加', color_burn: '颜色加深', color_dodge: '颜色减淡', reflect: '反射', glow: '发光', overlay: '叠加',
   difference: '差值', negation: '反色', lighten: '变亮', darken: '变暗', screen: '滤色', xor: '异或', hard_light: '强光', soft_light: '柔光', exclusion: '排除', subtract: '减去', divide: '划分', linear_burn: '线性加深',
@@ -317,7 +318,7 @@ function restoreImage() {
   if (committedImage?.width === state.width && committedImage.height === state.height) context.putImageData(committedImage, 0, 0);
 }
 
-function paintPreview({ pixels, region, width, height }) {
+function paintPreview({ pixels, region, width, height, append }) {
   if (width !== state.width || height !== state.height) return;
   if (!region) {
     context.putImageData(new ImageData(pixels, width, height), 0, 0);
@@ -325,6 +326,20 @@ function paintPreview({ pixels, region, width, height }) {
     return;
   }
   const previous = displayedPreviewRegion;
+  if (append) {
+    if (!region.width || !region.height) return;
+    context.putImageData(new ImageData(pixels, region.width, region.height), region.left, region.top);
+    if (previous) {
+      const left = Math.min(previous.left, region.left);
+      const top = Math.min(previous.top, region.top);
+      displayedPreviewRegion = {
+        left, top,
+        width: Math.max(previous.left + previous.width, region.left + region.width) - left,
+        height: Math.max(previous.top + previous.height, region.top + region.height) - top,
+      };
+    } else displayedPreviewRegion = region;
+    return;
+  }
   const restoresPrevious = previous && (region.left > previous.left || region.top > previous.top ||
     region.left + region.width < previous.left + previous.width || region.top + region.height < previous.top + previous.height);
   if (restoresPrevious) {
@@ -350,6 +365,7 @@ function preview(command) {
         const liveGesture = gesture?.previewSession === data.session;
         if (inFlight && data.session === previewSession && (latest || liveGesture)) {
           if (data.error) {
+            if (liveGesture) gesture.previewPointCount = 0;
             if (latest) status(data.error, true);
           } else {
             if (data.histogram) paintHistogram(element('adjustment-histogram'), data.histogram);
@@ -378,12 +394,16 @@ function preview(command) {
     const message = {
       command,
       project: project?.buffer,
+      pointCount: gesture?.previewSession === previewSession && liveStrokeTools.has(command.op) ? command.points.length : null,
       width: state.width,
       height: state.height,
       session: previewSession,
       sequence,
     };
-    if (previewInFlight) pendingPreview = message;
+    if (previewInFlight) {
+      if (!message.project && pendingPreview?.session === message.session) message.project = pendingPreview.project;
+      pendingPreview = message;
+    }
     else dispatchPreview(message);
   } catch (error) {
     status(error.message, true);
@@ -391,6 +411,12 @@ function preview(command) {
 }
 
 function dispatchPreview(message) {
+  if (message.pointCount !== null && gesture?.previewSession === message.session) {
+    const start = gesture.previewPointCount;
+    message.strokeFrame = start ? 'append' : 'start';
+    message.command = { ...message.command, points: message.command.points.slice(start, message.pointCount) };
+    gesture.previewPointCount = message.pointCount;
+  }
   previewInFlight = { session: message.session, sequence: message.sequence };
   previewWorker.postMessage(message, message.project ? [message.project] : []);
 }
@@ -932,7 +958,7 @@ overlay.addEventListener('pointerdown', (event) => {
   if (gradientOptions) Object.assign(settings, { color: gradientOptions.color, secondary: gradientOptions.secondary, gradient_kind: gradientOptions.gradient_kind });
   const overlayPath = brushPathTools.has(currentTool) || currentTool === 'select_lasso' ? new Path2D() : null;
   overlayPath?.moveTo(start.horizontal, start.vertical);
-  gesture = { pointer: event.pointerId, tool: currentTool, operation: tonalBurn ? 'burn' : currentTool, points, overlayPath, settings, gradientHandle, gradientOptions, bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, gridColumns: gridSubdivision, gridRows: gridSubdivision, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey && !tonalDirection ? 'subtract' : event.shiftKey ? 'add' : element('combine').value, previewSession: ++previewSession };
+  gesture = { pointer: event.pointerId, tool: currentTool, operation: tonalBurn ? 'burn' : currentTool, points, overlayPath, settings, gradientHandle, gradientOptions, bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, gridColumns: gridSubdivision, gridRows: gridSubdivision, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey && !tonalDirection ? 'subtract' : event.shiftKey ? 'add' : element('combine').value, previewSession: ++previewSession, previewPointCount: 0 };
   queuePreview();
 });
 

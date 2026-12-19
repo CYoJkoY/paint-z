@@ -45,6 +45,17 @@ function previewStrokePatchCommand(value) {
     wasm.pz_free(pointer, bytes.length);
   }
 }
+function appendStrokePreview(value, start) {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  const pointer = wasm.pz_alloc(bytes.length);
+  if (!pointer) throw new Error('Wasm allocation failed');
+  try {
+    new Uint8Array(wasm.memory.buffer, pointer, bytes.length).set(bytes);
+    check(wasm.pz_preview_stroke_append(pointer, bytes.length, start));
+  } finally {
+    wasm.pz_free(pointer, bytes.length);
+  }
+}
 function measure(name, run, iterations = 15) {
   for (let index = 0; index < 3; index += 1) run();
   const values = [];
@@ -101,9 +112,15 @@ function measureEditing() {
     measure(`preview stroke patch ${count} points 2048x2048 4 layers`, () => previewStrokePatchCommand(stroke), 10);
     if (count === 400) {
       const prefixes = Array.from({ length: 30 }, (_, index) => Math.ceil((index + 1) * points.length / 30));
-      measure('cumulative stroke preview 400 points over 30 frames 2048x2048 4 layers', () => {
+      measure('stroke preview replay 400 points over 30 frames 2048x2048 4 layers', () => {
         for (const prefix of prefixes) previewStrokePatchCommand({ ...stroke, points: points.slice(0, prefix) });
-      }, 5);
+      }, 10);
+      measure('incremental stroke preview 400 points over 30 frames 2048x2048 4 layers', () => {
+        appendStrokePreview({ ...stroke, points: points.slice(0, prefixes[0]) }, 1);
+        for (let frame = 1; frame < prefixes.length; frame++) {
+          appendStrokePreview(points.slice(prefixes[frame - 1], prefixes[frame]), 0);
+        }
+      }, 10);
     }
   }
   const opaquePixels = new Uint8Array(side * side * 4);

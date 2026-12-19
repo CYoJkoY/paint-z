@@ -553,7 +553,8 @@ child layers are no longer separately editable in Paint.NET.
   authoritative.
 - `src/web.zig` exports a small C ABI (`pz_alloc`, `pz_apply`, `pz_open`,
   `pz_import_layers`,
-  `pz_open_preview_snapshot`, `pz_preview`, `pz_preview_stroke_patch`, `pz_state`, `pz_render`, `pz_mask`,
+  `pz_open_preview_snapshot`, `pz_preview`, `pz_preview_stroke_patch`,
+  `pz_preview_stroke_append`, `pz_state`, `pz_render`, `pz_mask`,
   `pz_histogram`, `pz_encode`, ...) built for `wasm32-freestanding`;
   `web/app.js` drives it from a Canvas UI. Live previews (strokes, effect
   dialogs) run in `web/preview-worker.js`, a Web Worker with its own Wasm
@@ -564,13 +565,18 @@ child layers are no longer separately editable in Paint.NET.
   each completed frame before dispatching the pending frame, so continuous
   input does not starve the preview. Effects show only the latest requested
   result; ending a gesture or changing documents invalidates old responses.
-  Stroke, pencil, erase and line previews use `pz_preview_stroke_patch` and
+  Line previews and one-shot stroke previews use `pz_preview_stroke_patch` and
   return a little-endian canvas rectangle followed by tightly packed RGBA
-  pixels, compositing only that rectangle instead of the full document. The
-  worker paints that rectangle and restores the previous preview
+  pixels, compositing only that rectangle instead of the full document. Brush,
+  pencil and erase gestures instead use `pz_preview_stroke_append`, which keeps
+  a cloned draft document and per-tile maximum coverage inside the worker and
+  rasterizes only the newly sampled segments, returning a delta patch for that
+  frame. The worker paints each rectangle and restores the previous preview
   rectangle from the committed `ImageData` when the brush moves or produces an
-  empty patch. Other preview operations retain the full-canvas `pz_preview`
-  response because their changed area is not cheaply known in advance.
+  empty patch. Any applied edit, selection change, document switch or import
+  discards the draft. Other preview operations retain the full-canvas
+  `pz_preview` response because their changed area is not cheaply known in
+  advance.
   The selection marching-ants
   boundary is built as a cached `Path2D` when document state refreshes, scanning
   only the selection bounds and checking neighboring pixels, so pointer-driven
@@ -614,10 +620,13 @@ p95) on a 512x512 document, a four-layer 2048x2048 sparse render and combined
 render/histogram refresh, full and region stroke previews, an 8px stroke plus undo, and 1000 document-tab round trips. It also asserts that the
 full 2048x2048 composite is byte-identical after undo and tab switching. The
 stroke preview benchmark also replays a 400-point path as 30 cumulative
-animation-frame updates; the local Windows baseline is 81.7ms total (2.7ms per
-frame on average), compared with 4.8ms for one full 400-point patch. Preview
-work runs in a Worker while the pointer path is drawn immediately on the
-overlay, so the cumulative number is tracked without a CI timing threshold.
+animation-frame updates, once by re-rendering each full prefix and once through
+the incremental append path; a local Windows run measured 163.07ms for the
+replay and 10.84ms incremental (about 15x), and a second run measured 205.42ms
+versus 11.27ms, while a single full 400-point patch stayed around 12ms. Preview
+work runs in a Worker while the pointer
+path is drawn immediately on the overlay, so these numbers are tracked without
+a CI timing threshold.
 CI verify job runs it on the Windows runner; latest medians there were 4.1ms
 (512x512 composite), 3.0ms (project encode), 10.2ms (2048x2048 four-layer
 render, down from 139ms before sparse compositing), 1.4ms (stroke + undo) and

@@ -16,6 +16,9 @@ function command(command, preview = false) {
 }
 function previewStrokePatch(command) {
   input(new TextEncoder().encode(JSON.stringify(command)), (pointer, length) => check(wasm.pz_preview_stroke_patch(pointer, length)));
+  return readStrokePatch();
+}
+function readStrokePatch() {
   const bytes = result();
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const region = { left: view.getUint32(0, true), top: view.getUint32(4, true), width: view.getUint32(8, true), height: view.getUint32(12, true) };
@@ -60,6 +63,59 @@ for (const [label, edgeStroke] of Object.entries({
 input(new TextEncoder().encode(JSON.stringify({ op: 'gradient', horizontal: 0, vertical: 0, right: 8, bottom: 8 })), (pointer, length) => {
   assert.equal(wasm.pz_preview_stroke_patch(pointer, length), 0, 'non-stroke operations are rejected by the region preview');
 });
+
+function testIncrementalStrokes() {
+  const width = 139;
+  const height = 74;
+  command({ op: 'new', width, height });
+  command({ op: 'rectangle', horizontal: 0, vertical: 0, right: width, bottom: height, filled: true, color: '#406080' });
+  command({ op: 'add_layer', name: 'Offset preview target' });
+  command({ op: 'rectangle', horizontal: 0, vertical: 0, right: width, bottom: height, filled: true, color: '#a032507a' });
+  command({ op: 'layer', index: 1, offset_x: 7, offset_y: -4, mode: 'multiply', opacity: 169 });
+  command({ op: 'select_rectangle', horizontal: 9, vertical: 4, right: 130, bottom: 66 });
+  command({ op: 'select_feather', radius: 4 });
+  const source = render();
+  const history = state().undo;
+  const points = [
+    { horizontal: 124.25, vertical: 44, pressure: 1 },
+    { horizontal: 124.625, vertical: 44, pressure: 0.05 },
+    { horizontal: 108, vertical: 35, pressure: 0.6 },
+    { horizontal: 28, vertical: 32, pressure: 0.45 },
+    { horizontal: 123, vertical: 43, pressure: 0.8 },
+    { horizontal: -20, vertical: 62, pressure: 0.9 },
+    { horizontal: -60, vertical: 84, pressure: 0.6 },
+  ];
+  function incremental(value, start) {
+    input(new TextEncoder().encode(JSON.stringify(value)), (pointer, length) => check(wasm.pz_preview_stroke_append(pointer, length, start)));
+    return readStrokePatch();
+  }
+  for (const op of ['stroke', 'pencil', 'erase']) {
+    const settings = { op, color: '#bbd020a0', diameter: 25, hardness: 0.31, opacity: 151 };
+    const image = source.slice();
+    let previous = 0;
+    for (const end of [1, 2, 4, 4, 6, 7]) {
+      const added = points.slice(previous, end);
+      const { region, pixels } = incremental(previous ? added : { ...settings, points: added }, previous ? 0 : 1);
+      if (end === previous) assert.equal(pixels.length, 0, 'an empty append leaves the previous preview intact');
+      for (let row = 0; row < region.height; row++) {
+        image.set(pixels.subarray(row * region.width * 4, (row + 1) * region.width * 4), ((region.top + row) * width + region.left) * 4);
+      }
+      command({ ...settings, points: points.slice(0, end) }, true);
+      assert.deepEqual(image, result(), `${op} preview at ${end} points matches a fresh full-prefix render`);
+      previous = end;
+    }
+  }
+  assert.deepEqual(render(), source, 'incremental previews do not mutate the source document');
+  assert.equal(state().undo, history, 'incremental previews do not append history nodes');
+  assert.throws(() => incremental([{ ...points[0], pressure: 2 }], 0), /InvalidPressure/);
+  assert.throws(() => incremental([points[0]], 0), /NoLiveStroke/, 'a failed append discards the invalid draft');
+  incremental({ op: 'stroke', points: points.slice(0, 2) }, 1);
+  command({ op: 'layer', index: 1, locked: true });
+  assert.throws(() => incremental([points[2]], 0), /NoLiveStroke/, 'document edits invalidate the live draft');
+  assert.throws(() => incremental({ op: 'stroke', points: [points[0]] }, 1), /LayerLocked/);
+}
+testIncrementalStrokes();
+command({ op: 'new', width: 32, height: 24 });
 command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 32, bottom: 24, filled: true, color: '#ff0000' });
 command({ op: 'add_layer', name: 'Stamp target' });
 command({ op: 'clone_stamp', points: [{ horizontal: 20, vertical: 20 }], horizontal: -20, vertical: -20, diameter: 1, sample_merged: true });
