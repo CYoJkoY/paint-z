@@ -572,60 +572,95 @@ pub fn gradientWithOptions(surface: *Surface, start: Point, end: Point, stops: [
     if (length_squared == 0) return error.InvalidGradient;
     const length = @sqrt(length_squared);
     const angle = std.math.atan2(delta_vertical, delta_horizontal);
-    for (0..surface.height) |row| for (0..surface.width) |column| {
-        const center_horizontal = @as(f64, @floatFromInt(column)) + 0.5 - start.horizontal;
-        const center_vertical = @as(f64, @floatFromInt(row)) + 0.5 - start.vertical;
-        const projected = (center_horizontal * delta_horizontal + center_vertical * delta_vertical) / length_squared;
-        const position = switch (options.kind) {
-            .linear => projected,
-            .reflected => @abs(projected),
-            .diamond => @abs(projected) + @abs(center_vertical * delta_horizontal - center_horizontal * delta_vertical) / length_squared,
-            .radial => @sqrt(center_horizontal * center_horizontal + center_vertical * center_vertical) / length,
-            .conic, .spiral_cw, .spiral_ccw => angular: {
-                if (center_horizontal == 0 and center_vertical == 0) break :angular @as(f64, 0);
-                const turn = (std.math.atan2(center_vertical, center_horizontal) - angle) / (2 * std.math.pi);
-                const radius = @sqrt(center_horizontal * center_horizontal + center_vertical * center_vertical) / length;
-                const phase = switch (options.kind) {
-                    .spiral_cw => radius - turn,
-                    .spiral_ccw => radius + turn,
-                    else => turn,
-                };
-                break :angular @mod(phase, 1) * (if (options.repeat == .mirror) @as(f64, 2) else 1);
-            },
-        };
-        const fraction = switch (options.repeat) {
-            .none => std.math.clamp(position, 0, 1),
-            .wrap => @mod(position, 1),
-            .mirror => 1 - @abs(@mod(position, 2) - 1),
-        };
-        var stop_index: usize = 1;
-        while (stop_index + 1 < stops.len and fraction > stops[stop_index].position) : (stop_index += 1) {}
-        const left = stops[stop_index - 1];
-        const right = stops[stop_index];
-        const local_fraction = std.math.clamp((fraction - left.position) / (right.position - left.position), 0, 1);
-        const alpha = (1 - local_fraction) * @as(f64, @floatFromInt(left.color.alpha)) + local_fraction * @as(f64, @floatFromInt(right.color.alpha));
-        if (options.transparency) {
+    const width: usize = @intCast(surface.width);
+    const allocator = surface.allocator;
+    const row_original = try allocator.alloc(Color, width);
+    defer allocator.free(row_original);
+    const row_output = try allocator.alloc(Color, width);
+    defer allocator.free(row_output);
+    for (0..surface.height) |row| {
+        loadRow(surface.*, row, row_original);
+        @memcpy(row_output, row_original);
+        for (0..width) |column| {
+            const original = row_original[column];
+            const center_horizontal = @as(f64, @floatFromInt(column)) + 0.5 - start.horizontal;
+            const center_vertical = @as(f64, @floatFromInt(row)) + 0.5 - start.vertical;
+            const projected = (center_horizontal * delta_horizontal + center_vertical * delta_vertical) / length_squared;
+            const position = switch (options.kind) {
+                .linear => projected,
+                .reflected => @abs(projected),
+                .diamond => @abs(projected) + @abs(center_vertical * delta_horizontal - center_horizontal * delta_vertical) / length_squared,
+                .radial => @sqrt(center_horizontal * center_horizontal + center_vertical * center_vertical) / length,
+                .conic, .spiral_cw, .spiral_ccw => angular: {
+                    if (center_horizontal == 0 and center_vertical == 0) break :angular @as(f64, 0);
+                    const turn = (std.math.atan2(center_vertical, center_horizontal) - angle) / (2 * std.math.pi);
+                    const radius = @sqrt(center_horizontal * center_horizontal + center_vertical * center_vertical) / length;
+                    const phase = switch (options.kind) {
+                        .spiral_cw => radius - turn,
+                        .spiral_ccw => radius + turn,
+                        else => turn,
+                    };
+                    break :angular @mod(phase, 1) * (if (options.repeat == .mirror) @as(f64, 2) else 1);
+                },
+            };
+            const fraction = switch (options.repeat) {
+                .none => std.math.clamp(position, 0, 1),
+                .wrap => @mod(position, 1),
+                .mirror => 1 - @abs(@mod(position, 2) - 1),
+            };
+            var stop_index: usize = 1;
+            while (stop_index + 1 < stops.len and fraction > stops[stop_index].position) : (stop_index += 1) {}
+            const left = stops[stop_index - 1];
+            const right = stops[stop_index];
+            const local_fraction = std.math.clamp((fraction - left.position) / (right.position - left.position), 0, 1);
+            const alpha = (1 - local_fraction) * @as(f64, @floatFromInt(left.color.alpha)) + local_fraction * @as(f64, @floatFromInt(right.color.alpha));
             const coverage: u8 = if (mask) |active| active.coverage(@intCast(column), @intCast(row)) else 255;
-            const original = surface.get(@intCast(column), @intCast(row));
-            const start_alpha = @as(f64, @floatFromInt(stops[0].color.alpha));
-            const end_alpha = @as(f64, @floatFromInt(stops[stops.len - 1].color.alpha));
-            const start_fade = if (options.reverse) 255 - start_alpha else start_alpha;
-            const end_fade = if (options.reverse) end_alpha else 255 - end_alpha;
-            const fade = (1 - fraction) * start_fade + fraction * end_fade;
-            const selected: u8 = if (selection) |rect| if (rect.contains(@intCast(column), @intCast(row))) 255 else 0 else 255;
-            const weight = @as(f64, @floatFromInt(scale(coverage, selected))) / 255;
-            const result_alpha: u8 = @intFromFloat(@round(@as(f64, @floatFromInt(original.alpha)) * (1 - weight + weight * fade / 255)));
-            try surface.set(@intCast(column), @intCast(row), .{ .red = original.red, .green = original.green, .blue = original.blue, .alpha = result_alpha });
-            continue;
+            if (options.transparency) {
+                const start_alpha = @as(f64, @floatFromInt(stops[0].color.alpha));
+                const end_alpha = @as(f64, @floatFromInt(stops[stops.len - 1].color.alpha));
+                const start_fade = if (options.reverse) 255 - start_alpha else start_alpha;
+                const end_fade = if (options.reverse) end_alpha else 255 - end_alpha;
+                const fade = (1 - fraction) * start_fade + fraction * end_fade;
+                const selected: u8 = if (selection) |rect| if (rect.contains(@intCast(column), @intCast(row))) 255 else 0 else 255;
+                const weight = @as(f64, @floatFromInt(scale(coverage, selected))) / 255;
+                const result_alpha: u8 = @intFromFloat(@round(@as(f64, @floatFromInt(original.alpha)) * (1 - weight + weight * fade / 255)));
+                row_output[column] = .{ .red = original.red, .green = original.green, .blue = original.blue, .alpha = result_alpha };
+                continue;
+            }
+            if (selection) |rect| if (!rect.contains(@intCast(column), @intCast(row))) continue;
+            var value: Color = .{ .alpha = @intFromFloat(@round(alpha)) };
+            if (alpha > 0) inline for (.{ "red", "green", "blue" }) |field| {
+                const channel = ((1 - local_fraction) * @as(f64, @floatFromInt(@as(u32, @field(left.color, field)) * left.color.alpha)) + local_fraction * @as(f64, @floatFromInt(@as(u32, @field(right.color, field)) * right.color.alpha))) / alpha;
+                @field(value, field) = @intFromFloat(@round(channel + if (options.dither) bayerOffset(column, row) else 0));
+            };
+            row_output[column] = brushResult(original, .{ .color = value }, coverage);
         }
-        var value: Color = .{ .alpha = @intFromFloat(@round(alpha)) };
-        if (alpha > 0) inline for (.{ "red", "green", "blue" }) |field| {
-            const channel = ((1 - local_fraction) * @as(f64, @floatFromInt(@as(u32, @field(left.color, field)) * left.color.alpha)) + local_fraction * @as(f64, @floatFromInt(@as(u32, @field(right.color, field)) * right.color.alpha))) / alpha;
-            @field(value, field) = @intFromFloat(@round(channel + if (options.dither) bayerOffset(column, row) else 0));
-        };
-        const coverage: u8 = if (mask) |active| active.coverage(@intCast(column), @intCast(row)) else 255;
-        try apply(surface, @intCast(column), @intCast(row), .{ .color = value, .selection = selection }, coverage);
-    };
+        const tile_row = row / tile_side;
+        const local_row = row % tile_side;
+        for (0..surface.columns) |tile_column| {
+            const left = tile_column * tile_side;
+            const segment_width = @min(tile_side, width - left);
+            var changed = false;
+            for (row_output[left..][0..segment_width], row_original[left..][0..segment_width]) |next, previous| if (!next.eql(previous)) {
+                changed = true;
+                break;
+            };
+            if (!changed) continue;
+            const destination = try surface.rowSlice(tile_row * surface.columns + tile_column, local_row, 0, segment_width);
+            @memcpy(destination, row_output[left..][0..segment_width]);
+        }
+    }
+}
+
+fn loadRow(source: Surface, row: usize, destination: []Color) void {
+    @memset(destination, .transparent);
+    const tile_row = row / tile_side;
+    for (0..source.columns) |tile_column| {
+        const left = tile_column * tile_side;
+        const length = @min(tile_side, @as(usize, source.width) - left);
+        const tile = source.tiles[tile_row * source.columns + tile_column] orelse continue;
+        @memcpy(destination[left..][0..length], tile.pixels[(row % tile_side) * tile_side ..][0..length]);
+    }
 }
 
 fn bayerOffset(column: usize, row: usize) f64 {
@@ -1086,6 +1121,112 @@ test "gradient colour stops interpolate and ordered dithering changes quantizati
     };
     try std.testing.expect(differs);
     try std.testing.expectError(error.InvalidGradientStops, gradientMaskedStops(&smooth, start, end, stops[0..1], null, null, .linear, false));
+}
+
+test "batched gradient writes match the per-pixel reference across tiles and options" {
+    const Selection = @import("selection.zig").Selection;
+    const width = 71;
+    const height = 39;
+    const cases = [_]GradientOptions{
+        .{},
+        .{ .kind = .radial },
+        .{ .kind = .reflected, .repeat = .mirror },
+        .{ .kind = .conic, .repeat = .wrap },
+        .{ .kind = .diamond, .dither = true },
+        .{ .kind = .spiral_cw, .repeat = .mirror, .dither = true },
+        .{ .kind = .spiral_ccw, .repeat = .wrap },
+        .{ .kind = .linear, .transparency = true, .reverse = true },
+    };
+    const stops = [_]GradientStop{
+        .{ .position = 0, .color = Color.rgba(240, 24, 60, 220) },
+        .{ .position = 0.37, .color = Color.rgba(20, 200, 90, 96) },
+        .{ .position = 1, .color = Color.rgba(30, 60, 245, 255) },
+    };
+    const start: Point = .{ .horizontal = 17.5, .vertical = 13.5 };
+    const end: Point = .{ .horizontal = 49.5, .vertical = 24.5 };
+    var mask = try Selection.init(std.testing.allocator, width, height);
+    defer mask.deinit();
+    for (0..height) |row| for (0..width) |column| {
+        const alpha: u8 = if ((column * 7 + row * 3) % 11 == 0) 0 else if ((column + row * 2) % 5 == 0) 112 else 255;
+        if (alpha != 0) try mask.mask.set(@intCast(column), @intCast(row), .{ .alpha = alpha });
+    };
+
+    for (cases) |options| {
+        var actual = try Surface.init(std.testing.allocator, width, height);
+        defer actual.deinit();
+        for (0..height) |row| for (0..width) |column| try actual.set(@intCast(column), @intCast(row), Color.rgba(@truncate(column * 3), @truncate(row * 5), 77, @truncate(90 + (column * 11 + row * 7) % 166)));
+        var expected = try actual.clone();
+        defer expected.deinit();
+
+        try gradientWithOptions(&actual, start, end, &stops, .{ .left = 4, .top = 3, .right = 67, .bottom = 36 }, &mask, options);
+
+        const delta_horizontal = end.horizontal - start.horizontal;
+        const delta_vertical = end.vertical - start.vertical;
+        const length_squared = delta_horizontal * delta_horizontal + delta_vertical * delta_vertical;
+        const length = @sqrt(length_squared);
+        const angle = std.math.atan2(delta_vertical, delta_horizontal);
+        for (0..height) |row| for (0..width) |column| {
+            const horizontal = @as(f64, @floatFromInt(column)) + 0.5 - start.horizontal;
+            const vertical = @as(f64, @floatFromInt(row)) + 0.5 - start.vertical;
+            const projected = (horizontal * delta_horizontal + vertical * delta_vertical) / length_squared;
+            const position = switch (options.kind) {
+                .linear => projected,
+                .reflected => @abs(projected),
+                .diamond => @abs(projected) + @abs(vertical * delta_horizontal - horizontal * delta_vertical) / length_squared,
+                .radial => @sqrt(horizontal * horizontal + vertical * vertical) / length,
+                .conic, .spiral_cw, .spiral_ccw => angular: {
+                    if (horizontal == 0 and vertical == 0) break :angular @as(f64, 0);
+                    const turn = (std.math.atan2(vertical, horizontal) - angle) / (2 * std.math.pi);
+                    const radius = @sqrt(horizontal * horizontal + vertical * vertical) / length;
+                    const phase = switch (options.kind) {
+                        .spiral_cw => radius - turn,
+                        .spiral_ccw => radius + turn,
+                        else => turn,
+                    };
+                    break :angular @mod(phase, 1) * (if (options.repeat == .mirror) @as(f64, 2) else 1);
+                },
+            };
+            const fraction = switch (options.repeat) {
+                .none => std.math.clamp(position, 0, 1),
+                .wrap => @mod(position, 1),
+                .mirror => 1 - @abs(@mod(position, 2) - 1),
+            };
+            var stop_index: usize = 1;
+            while (stop_index + 1 < stops.len and fraction > stops[stop_index].position) : (stop_index += 1) {}
+            const left = stops[stop_index - 1];
+            const right = stops[stop_index];
+            const local_fraction = std.math.clamp((fraction - left.position) / (right.position - left.position), 0, 1);
+            const alpha = (1 - local_fraction) * @as(f64, @floatFromInt(left.color.alpha)) + local_fraction * @as(f64, @floatFromInt(right.color.alpha));
+            const horizontal_pixel: i32 = @intCast(column);
+            const vertical_pixel: i32 = @intCast(row);
+            const original = expected.get(horizontal_pixel, vertical_pixel);
+            const coverage = mask.coverage(horizontal_pixel, vertical_pixel);
+            if (options.transparency) {
+                const start_alpha = @as(f64, @floatFromInt(stops[0].color.alpha));
+                const end_alpha = @as(f64, @floatFromInt(stops[stops.len - 1].color.alpha));
+                const start_fade = if (options.reverse) 255 - start_alpha else start_alpha;
+                const end_fade = if (options.reverse) end_alpha else 255 - end_alpha;
+                const fade = (1 - fraction) * start_fade + fraction * end_fade;
+                const selected: u8 = if ((Rect{ .left = 4, .top = 3, .right = 67, .bottom = 36 }).contains(horizontal_pixel, vertical_pixel)) 255 else 0;
+                const weight = @as(f64, @floatFromInt(scale(coverage, selected))) / 255;
+                const result_alpha: u8 = @intFromFloat(@round(@as(f64, @floatFromInt(original.alpha)) * (1 - weight + weight * fade / 255)));
+                try expected.set(horizontal_pixel, vertical_pixel, .{ .red = original.red, .green = original.green, .blue = original.blue, .alpha = result_alpha });
+            } else {
+                if (!(Rect{ .left = 4, .top = 3, .right = 67, .bottom = 36 }).contains(horizontal_pixel, vertical_pixel)) continue;
+                var value: Color = .{ .alpha = @intFromFloat(@round(alpha)) };
+                if (alpha > 0) inline for (.{ "red", "green", "blue" }) |field| {
+                    const channel = ((1 - local_fraction) * @as(f64, @floatFromInt(@as(u32, @field(left.color, field)) * left.color.alpha)) + local_fraction * @as(f64, @floatFromInt(@as(u32, @field(right.color, field)) * right.color.alpha))) / alpha;
+                    @field(value, field) = @intFromFloat(@round(channel + if (options.dither) bayerOffset(column, row) else 0));
+                };
+                try expected.set(horizontal_pixel, vertical_pixel, brushResult(original, .{ .color = value }, coverage));
+            }
+        };
+
+        for (0..height) |row| for (0..width) |column| {
+            try std.testing.expect(expected.get(@intCast(column), @intCast(row)).eql(actual.get(@intCast(column), @intCast(row))));
+        };
+        try std.testing.expectEqual(expected.allocatedTiles(), actual.allocatedTiles());
+    }
 }
 
 test "transparency gradient fades alpha and keeps color" {
