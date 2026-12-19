@@ -114,7 +114,10 @@ white coverage through tile-row slices; bucket spans mutate each tile-row slice
 in place while preserving color tolerance, selection and mask clipping, brush
 opacity, and erase behavior. The visited bitmap uses one byte per canvas pixel;
 the span stack grows with the connected region's row runs rather than its pixel
-count.
+count. A second per-row count records how many pixels have already been marked;
+once a row is complete, later neighboring spans skip that row without scanning
+its interval again. This keeps the visited bitmap as the correctness source
+while avoiding repeated full-row probes on large solid regions.
 
 ## Text
 

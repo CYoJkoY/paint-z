@@ -135,23 +135,27 @@ pub const Selection = struct {
         defer source.allocator.free(visited);
         @memset(visited, false);
         const height: usize = source.height;
+        const visited_counts = try source.allocator.alloc(usize, height);
+        defer source.allocator.free(visited_counts);
+        @memset(visited_counts, 0);
         var spans: std.ArrayList(FillSpan) = .empty;
         defer spans.deinit(source.allocator);
-        const first = findWandSpan(source, target, tolerance, visited, @intCast(vertical), @intCast(horizontal)).?;
+        const first = findWandSpan(source, target, tolerance, visited, visited_counts, @intCast(vertical), @intCast(horizontal)).?;
         try spans.append(source.allocator, first);
         while (spans.pop()) |span| {
             try self.writeSpan(span);
-            if (span.row > 0) try queueWandSpans(source, target, tolerance, visited, span.row - 1, span.left, span.right, &spans);
-            if (span.row + 1 < height) try queueWandSpans(source, target, tolerance, visited, span.row + 1, span.left, span.right, &spans);
+            if (span.row > 0) try queueWandSpans(source, target, tolerance, visited, visited_counts, span.row - 1, span.left, span.right, &spans);
+            if (span.row + 1 < height) try queueWandSpans(source, target, tolerance, visited, visited_counts, span.row + 1, span.left, span.right, &spans);
         }
     }
 
-    fn findWandSpan(source: Surface, target: Color, tolerance: u8, visited: []bool, row: usize, column: usize) ?FillSpan {
+    fn findWandSpan(source: Surface, target: Color, tolerance: u8, visited: []bool, visited_counts: []usize, row: usize, column: usize) ?FillSpan {
         const width: usize = source.width;
         const index = row * width + column;
         if (visited[index]) return null;
         if (!similar(source.get(@intCast(column), @intCast(row)), target, tolerance)) {
             visited[index] = true;
+            visited_counts[row] += 1;
             return null;
         }
         var left = column;
@@ -159,13 +163,15 @@ pub const Selection = struct {
         var right = column;
         while (right + 1 < width and !visited[row * width + right + 1] and similar(source.get(@intCast(right + 1), @intCast(row)), target, tolerance)) : (right += 1) {}
         @memset(visited[row * width + left ..][0 .. right - left + 1], true);
+        visited_counts[row] += right - left + 1;
         return .{ .row = row, .left = left, .right = right };
     }
 
-    fn queueWandSpans(source: Surface, target: Color, tolerance: u8, visited: []bool, row: usize, left: usize, right: usize, spans: *std.ArrayList(FillSpan)) !void {
+    fn queueWandSpans(source: Surface, target: Color, tolerance: u8, visited: []bool, visited_counts: []usize, row: usize, left: usize, right: usize, spans: *std.ArrayList(FillSpan)) !void {
+        if (visited_counts[row] == source.width) return;
         var column = left;
         while (column <= right) {
-            if (findWandSpan(source, target, tolerance, visited, row, column)) |span| {
+            if (findWandSpan(source, target, tolerance, visited, visited_counts, row, column)) |span| {
                 try spans.append(source.allocator, span);
                 column = span.right + 1;
             } else column += 1;
@@ -680,6 +686,18 @@ test "span wand matches per-pixel reference across tiles and tolerance" {
             try std.testing.expectEqual(expected.coverage(@intCast(column), @intCast(row)), actual.coverage(@intCast(column), @intCast(row)));
         };
     }
+}
+
+test "full-width wand spans preserve every row across tile boundaries" {
+    const width = 71;
+    const height = 39;
+    var source = try Surface.init(std.testing.allocator, width, height);
+    defer source.deinit();
+    for (0..height) |row| for (0..width) |column| try source.set(@intCast(column), @intCast(row), .{ .red = 34, .green = 119, .blue = 200, .alpha = 255 });
+    var selection = try Selection.init(std.testing.allocator, width, height);
+    defer selection.deinit();
+    try selection.wand(source, 0, 0, 0, true);
+    for (0..height) |row| for (0..width) |column| try std.testing.expectEqual(@as(u8, 255), selection.coverage(@intCast(column), @intCast(row)));
 }
 
 test "scanline polygons match the pixel-center rule across tiles and canvas edges" {
