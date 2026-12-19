@@ -643,10 +643,31 @@ pub const Selection = struct {
 };
 
 fn similar(first: Color, second: Color, tolerance: u8) bool {
+    if (tolerance == 0) return first.eql(second);
     inline for (.{ "red", "green", "blue", "alpha" }) |field| {
         if (@abs(@as(i16, @field(first, field)) - @as(i16, @field(second, field))) > tolerance) return false;
     }
     return true;
+}
+
+test "wand color similarity keeps the inclusive per-channel tolerance boundary" {
+    const colors = [_]Color{
+        .transparent,
+        .white,
+        .{ .red = 1 },
+        .{ .alpha = 1 },
+        .{ .red = 128, .green = 64, .blue = 200, .alpha = 255 },
+        .{ .red = 129, .green = 65, .blue = 199, .alpha = 254 },
+    };
+    for (colors) |first| for (colors) |second| {
+        const difference = @max(
+            @max(@abs(@as(i16, first.red) - second.red), @abs(@as(i16, first.green) - second.green)),
+            @max(@abs(@as(i16, first.blue) - second.blue), @abs(@as(i16, first.alpha) - second.alpha)),
+        );
+        for (0..256) |tolerance| {
+            try std.testing.expectEqual(@as(i16, @intCast(tolerance)) >= difference, similar(first, second, @intCast(tolerance)));
+        }
+    };
 }
 
 test "selection bounds ignore transparent tiles and clip partial-edge tiles" {
