@@ -320,6 +320,9 @@ result before committing it.
   feathered selections stay soft.
   `diamond` and the two `spiral` kinds, wrap/mirror repetition, ordered
   dithering and multi-stop ramps share the same `gradientWithOptions` path.
+  Gradient rows are loaded into a contiguous buffer, resolved pixel by pixel,
+  then only changed tile-row segments are copied back in bulk. This avoids a
+  per-pixel tile lookup and copy-on-write check while preserving sparse tiles.
   Setting `transparency` fades the existing alpha from the primary colour's
   alpha to the inverse of the secondary colour's alpha (Paint.NET transparency
   mode) without touching RGB; `reverse` swaps the two ends, mirroring Paint.NET's

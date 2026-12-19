@@ -237,6 +237,16 @@ measure('gaussian blur effect radius 8 512x512', () => { command({ op: 'effect',
 measure('sharpen effect 512x512', () => { command({ op: 'effect', effect: 'sharpen', amount: 1 }); command({ op: 'undo' }); }, 10);
 measure('edge effect 512x512', () => { command({ op: 'effect', effect: 'edge', amount: 1 }); command({ op: 'undo' }); }, 10);
 measure('emboss effect 512x512', () => { command({ op: 'effect', effect: 'emboss', amount: 1 }); command({ op: 'undo' }); }, 10);
+for (const [name, options] of [
+  ['linear', {}],
+  ['radial', { gradient_kind: 'radial' }],
+  ['conic dithered', { gradient_kind: 'conic', gradient_dither: true }],
+]) {
+  measure(`gradient ${name} 512x512`, () => {
+    command({ op: 'gradient', horizontal: 32, vertical: 32, right: 480, bottom: 480, color: '#ffffff', secondary: '#203050', ...options });
+    command({ op: 'undo' });
+  }, 10);
+}
 command({ op: 'new', width: 1024, height: 1024 });
 const lasso = {
   op: 'select_lasso',
