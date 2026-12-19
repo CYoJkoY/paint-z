@@ -677,3 +677,11 @@ the 512x512 composite benchmark gave 1.05-1.44ms for the baseline and
 ranges overlapped and are not claimed. A regression composites a long opaque
 run over a patterned backdrop at three offsets crossing tile edges and both
 canvas borders and compares every pixel with `blend.composite`.
+
+Ellipse shape rasterization now squares normalized coordinates with direct
+multiplication. The vertical square is computed once per canvas row and reused
+for every pixel in that row; the coverage formula and its reference-equivalence
+test are unchanged. Alternating baseline/candidate WebAssembly builds for the
+512x512 ellipse-outline benchmark gave 7.43-8.43ms versus 2.19-2.33ms across
+four rounds on a local Windows run. This directional comparison is environment
+specific and is not a CI threshold.
