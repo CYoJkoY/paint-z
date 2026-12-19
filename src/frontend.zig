@@ -592,21 +592,28 @@ pub fn surfaceFromRgba(allocator: Allocator, width: u32, height: u32, bytes: []c
 
 pub fn surfaceToRgba(allocator: Allocator, pixels: core.Surface) ![]u8 {
     const bytes = try allocator.alloc(u8, @as(usize, pixels.width) * pixels.height * 4);
+    writeRgbaRegion(pixels, 0, 0, pixels.width, pixels.height, bytes);
+    return bytes;
+}
+
+pub fn writeRgbaRegion(pixels: core.Surface, left: usize, top: usize, right: usize, bottom: usize, bytes: []u8) void {
     @memset(bytes, 0);
+    if (left == right or top == bottom) return;
     const tile_side = core.surface.tile_side;
-    for (pixels.tiles, 0..) |tile, index| {
-        const source = tile orelse continue;
-        const left = (index % pixels.columns) * tile_side;
-        const top = (index / pixels.columns) * tile_side;
-        const width: usize = @min(tile_side, @as(usize, pixels.width) - left);
-        const height: usize = @min(tile_side, @as(usize, pixels.height) - top);
-        for (0..height) |row| {
-            const source_row = std.mem.sliceAsBytes(source.pixels[row * tile_side ..][0..width]);
-            const destination = ((top + row) * pixels.width + left) * 4;
-            @memcpy(bytes[destination..][0 .. width * 4], source_row);
+    for (top / tile_side..(bottom - 1) / tile_side + 1) |tile_row| {
+        for (left / tile_side..(right - 1) / tile_side + 1) |tile_column| {
+            const source = pixels.tiles[tile_row * pixels.columns + tile_column] orelse continue;
+            const tile_left = tile_column * tile_side;
+            const tile_top = tile_row * tile_side;
+            const start = @max(left, tile_left);
+            const width = @min(right, tile_left + tile_side) - start;
+            for (@max(top, tile_top)..@min(bottom, tile_top + tile_side)) |row| {
+                const source_row = std.mem.sliceAsBytes(source.pixels[(row - tile_top) * tile_side + start - tile_left ..][0..width]);
+                const destination = ((row - top) * (right - left) + start - left) * 4;
+                @memcpy(bytes[destination..][0 .. width * 4], source_row);
+            }
         }
     }
-    return bytes;
 }
 
 fn blit(destination: *core.Surface, source: core.Surface, offset_horizontal: i32, offset_vertical: i32) !void {

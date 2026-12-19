@@ -547,7 +547,7 @@ child layers are no longer separately editable in Paint.NET.
   authoritative.
 - `src/web.zig` exports a small C ABI (`pz_alloc`, `pz_apply`, `pz_open`,
   `pz_import_layers`,
-  `pz_open_preview_snapshot`, `pz_preview`, `pz_state`, `pz_render`, `pz_mask`,
+  `pz_open_preview_snapshot`, `pz_preview`, `pz_preview_stroke_patch`, `pz_state`, `pz_render`, `pz_mask`,
   `pz_histogram`, `pz_encode`, ...) built for `wasm32-freestanding`;
   `web/app.js` drives it from a Canvas UI. Live previews (strokes, effect
   dialogs) run in `web/preview-worker.js`, a Web Worker with its own Wasm
@@ -558,6 +558,12 @@ child layers are no longer separately editable in Paint.NET.
   each completed frame before dispatching the pending frame, so continuous
   input does not starve the preview. Effects show only the latest requested
   result; ending a gesture or changing documents invalidates old responses.
+  Stroke, pencil, erase and line previews use `pz_preview_stroke_patch` and
+  return a little-endian canvas rectangle followed by tightly packed RGBA
+  pixels. The worker paints that rectangle and restores the previous preview
+  rectangle from the committed `ImageData` when the brush moves or produces an
+  empty patch. Other preview operations retain the full-canvas `pz_preview`
+  response because their changed area is not cheaply known in advance.
   The selection marching-ants
   boundary is built as a cached `Path2D` when document state refreshes, scanning
   only the selection bounds and checking neighboring pixels, so pointer-driven
@@ -590,7 +596,7 @@ sample plug-in ABI. `tests/pdn-real.mjs` (skipped without `PAINTNET_DIR` and a
 property-based `GaussianBlurPlus.dll`, and compares exact and blended pixels.
 `tests/benchmark.mjs` measures composite and project-encode latency (median and
 p95) on a 512x512 document, a four-layer 2048x2048 sparse render and combined
-render/histogram refresh, an 8px stroke plus undo, and 1000 document-tab round trips. It also asserts that the
+render/histogram refresh, full and region stroke previews, an 8px stroke plus undo, and 1000 document-tab round trips. It also asserts that the
 full 2048x2048 composite is byte-identical after undo and tab switching. The
 CI verify job runs it on the Windows runner; latest medians there were 4.1ms
 (512x512 composite), 3.0ms (project encode), 10.2ms (2048x2048 four-layer
