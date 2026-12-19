@@ -216,8 +216,12 @@ fn gaussianBlur(source: Surface, radius: u8, selection: ?*const Selection) !Surf
     for (vertical_weights, 0..) |*weight, index| weight.* = gaussianWeight(@as(i32, @intCast(index)) - @as(i32, @intCast(reach)), radius);
     var weight_total: f64 = 0;
     for (vertical_weights) |weight| weight_total += weight;
+    const slot_order = try allocator.alloc(usize, window);
+    defer allocator.free(slot_order);
     var result = try source.clone();
     errdefer result.deinit();
+    const vertical_sums = try allocator.alloc(GaussianSum, width);
+    defer allocator.free(vertical_sums);
 
     var oldest_slot: usize = 0;
     for (0..window) |offset| {
@@ -230,6 +234,17 @@ fn gaussianBlur(source: Surface, radius: u8, selection: ?*const Selection) !Surf
         const tile_row = row / tile_side;
         const local_row = row % tile_side;
         const vertical_total = weight_total;
+        @memset(vertical_sums, .{});
+        for (vertical_weights, 0..) |weight, offset| {
+            slot_order[offset] = (oldest_slot + offset) % window;
+            const row_sums = rows[slot_order[offset] * width ..][0..width];
+            for (row_sums, vertical_sums) |sample, *sum| {
+                sum.alpha += sample.alpha * weight;
+                sum.red += sample.red * weight;
+                sum.green += sample.green * weight;
+                sum.blue += sample.blue * weight;
+            }
+        }
         for (0..source.columns) |tile_column| {
             const tile_index = tile_row * source.columns + tile_column;
             const left = tile_column * tile_side;
@@ -247,12 +262,7 @@ fn gaussianBlur(source: Surface, radius: u8, selection: ?*const Selection) !Surf
                     pixel.* = original;
                     continue;
                 }
-                var sum: GaussianSum = .{};
-                var offset: i32 = -@as(i32, @intCast(reach));
-                while (offset <= @as(i32, @intCast(reach))) : (offset += 1) {
-                    const slot = (oldest_slot + @as(usize, @intCast(offset + @as(i32, @intCast(reach))))) % window;
-                    addGaussianSum(&sum, rows[slot * width + left + column], vertical_weights[@intCast(offset + @as(i32, @intCast(reach)))]);
-                }
+                const sum = vertical_sums[left + column];
                 var blurred: Color = .transparent;
                 const alpha = sum.alpha / (weight_total * vertical_total);
                 if (sum.alpha > 0) {
