@@ -248,6 +248,7 @@ try {
   await page.mouse.move(bounds.x + 30, bounds.y + 40);
   await page.mouse.down();
   await page.waitForFunction(() => window.heldPreviewDispatches.length === 1);
+  assert.ok(await page.locator('#overlay').evaluate((canvas) => canvas.getContext('2d').getImageData(30, 40, 1, 1).data[3] > 0), 'Brush feedback appears at the pointer-down position before movement');
   for (let sample = 1; sample <= 4; sample++) {
     await page.mouse.move(bounds.x + 30 + 22.5 * sample, bounds.y + 40 + 10 * sample);
     await page.evaluate(() => new Promise(requestAnimationFrame));
