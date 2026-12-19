@@ -293,19 +293,18 @@ fn gaussianBlur(source: Surface, radius: u8, selection: ?*const Selection) !Surf
     return result;
 }
 
-fn horizontalBlurSums(source: Surface, row: usize, radius: i32, sums: []BlurSum) void {
-    const width: i32 = @intCast(source.width);
-    const center: i32 = @intCast(row);
+fn horizontalBlurSums(pixels: []const Color, radius: i32, sums: []BlurSum) void {
+    const width: i32 = @intCast(pixels.len);
     var sum: BlurSum = .{};
     var offset: i32 = -radius;
-    while (offset <= radius) : (offset += 1) addBlurSample(&sum, source.get(std.math.clamp(offset, 0, width - 1), center));
+    while (offset <= radius) : (offset += 1) addBlurSample(&sum, pixels[@intCast(std.math.clamp(offset, 0, width - 1))]);
     for (0..@intCast(width)) |column| {
         sums[column] = sum;
         const position: i32 = @intCast(column);
         const outgoing = std.math.clamp(position - radius, 0, width - 1);
         const incoming = std.math.clamp(position + radius + 1, 0, width - 1);
-        subtractBlurSample(&sum, source.get(outgoing, center));
-        addBlurSample(&sum, source.get(incoming, center));
+        subtractBlurSample(&sum, pixels[@intCast(outgoing)]);
+        addBlurSample(&sum, pixels[@intCast(incoming)]);
     }
 }
 
@@ -322,12 +321,15 @@ fn boxBlur(source: Surface, radius: u8, selection: ?*const Selection) !Surface {
     const vertical: []BlurSum = try allocator.alloc(BlurSum, width);
     defer allocator.free(vertical);
     @memset(vertical, .{});
+    const row_pixels = try allocator.alloc(Color, width);
+    defer allocator.free(row_pixels);
 
     var oldest_slot: usize = 0;
     for (0..window) |offset| {
         const row = if (offset < reach) 0 else @min(offset - reach, height - 1);
         const slot = offset * width;
-        horizontalBlurSums(source, row, @intCast(reach), rows[slot .. slot + width]);
+        loadRow(source, row, row_pixels);
+        horizontalBlurSums(row_pixels, @intCast(reach), rows[slot .. slot + width]);
         for (rows[slot .. slot + width], vertical) |sum, *total| {
             total.alpha += sum.alpha;
             total.red += sum.red;
@@ -384,7 +386,8 @@ fn boxBlur(source: Surface, radius: u8, selection: ?*const Selection) !Surface {
                 total.green -= sum.green;
                 total.blue -= sum.blue;
             }
-            horizontalBlurSums(source, incoming_row, @intCast(reach), rows[slot .. slot + width]);
+            loadRow(source, incoming_row, row_pixels);
+            horizontalBlurSums(row_pixels, @intCast(reach), rows[slot .. slot + width]);
             for (rows[slot .. slot + width], vertical) |sum, *total| {
                 total.alpha += sum.alpha;
                 total.red += sum.red;
