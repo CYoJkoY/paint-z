@@ -125,6 +125,17 @@ pub const Selection = struct {
         if (source.width != self.mask.width or source.height != self.mask.height) return error.DimensionMismatch;
         if (horizontal < 0 or vertical < 0 or horizontal >= source.width or vertical >= source.height) return error.InvalidCoordinate;
         const target = source.get(horizontal, vertical);
+        if (tolerance == 0) {
+            const last_horizontal: i32 = @intCast(source.width - 1);
+            const last_vertical: i32 = @intCast(source.height - 1);
+            const uniform_corners = source.get(0, last_vertical).eql(target) and
+                source.get(last_horizontal, 0).eql(target) and
+                source.get(last_horizontal, last_vertical).eql(target);
+            if (uniform_corners and source.isUniform(target)) {
+                try self.mask.fill(.white);
+                return;
+            }
+        }
         if (!contiguous) {
             for (0..source.height) |row| for (0..source.width) |column| {
                 if (similar(source.get(@intCast(column), @intCast(row)), target, tolerance)) try self.mask.set(@intCast(column), @intCast(row), .white);
@@ -761,8 +772,54 @@ test "full-width wand spans preserve every row across tile boundaries" {
     for (0..height) |row| for (0..width) |column| try source.set(@intCast(column), @intCast(row), .{ .red = 34, .green = 119, .blue = 200, .alpha = 255 });
     var selection = try Selection.init(std.testing.allocator, width, height);
     defer selection.deinit();
-    try selection.wand(source, 0, 0, 0, true);
+    try selection.wand(source, 0, 0, 1, true);
     for (0..height) |row| for (0..width) |column| try std.testing.expectEqual(@as(u8, 255), selection.coverage(@intCast(column), @intCast(row)));
+}
+
+test "uniform wand preserves sparse RGBA semantics and selection snapshots" {
+    for ([_]Color{ .transparent, .{ .red = 34, .green = 119, .blue = 200, .alpha = 128 } }) |color| {
+        var source = try Surface.init(std.testing.allocator, 71, 39);
+        defer source.deinit();
+        try source.fill(color);
+        if (source.tiles[source.tiles.len - 1]) |tile| tile.pixels[tile_side * tile_side - 1] = .white;
+        for ([_]bool{ true, false }) |contiguous| {
+            var selection = try Selection.init(std.testing.allocator, 71, 39);
+            defer selection.deinit();
+            try selection.mask.set(32, 31, .{ .alpha = 128 });
+            var snapshot = try selection.clone();
+            defer snapshot.deinit();
+            try selection.wand(source, 35, 20, 0, contiguous);
+            for (0..39) |row| for (0..71) |column| {
+                try std.testing.expectEqual(@as(u8, 255), selection.coverage(@intCast(column), @intCast(row)));
+                try std.testing.expectEqual(@as(u8, if (column == 32 and row == 31) 128 else 0), snapshot.coverage(@intCast(column), @intCast(row)));
+            };
+            try std.testing.expectEqual(color, source.get(35, 20));
+        }
+    }
+}
+
+test "wand checks every valid source channel before uniform fallback" {
+    for ([_]Color{
+        .{ .red = 1 },
+        .{ .green = 1 },
+        .{ .blue = 1 },
+        .{ .alpha = 1 },
+    }) |different| {
+        var source = try Surface.init(std.testing.allocator, 71, 39);
+        defer source.deinit();
+        try source.set(70, 38, different);
+        for ([_]bool{ true, false }) |contiguous| {
+            for ([_]u8{ 0, 1 }) |tolerance| {
+                var selection = try Selection.init(std.testing.allocator, 71, 39);
+                defer selection.deinit();
+                try selection.wand(source, 0, 0, tolerance, contiguous);
+                for (0..39) |row| for (0..71) |column| {
+                    const expected: u8 = if (column == 70 and row == 38 and tolerance == 0) 0 else 255;
+                    try std.testing.expectEqual(expected, selection.coverage(@intCast(column), @intCast(row)));
+                };
+            }
+        }
+    }
 }
 
 test "scanline polygons match the pixel-center rule across tiles and canvas edges" {
