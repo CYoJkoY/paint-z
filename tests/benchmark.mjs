@@ -148,6 +148,11 @@ for (const radius of [4, 16]) {
     command({ op: 'select_feather', radius });
   }, 10);
 }
+measure('selection grow radius 8 1024x1024', () => {
+  command({ op: 'select_none' });
+  command({ op: 'select_rectangle', horizontal: 128, vertical: 128, right: 896, bottom: 896 });
+  command({ op: 'select_grow', radius: 8 });
+}, 10);
 command({ op: 'select_none' });
 measureEditing();
 command({ op: 'new', width: 4096, height: 4096 });
