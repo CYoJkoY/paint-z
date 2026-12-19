@@ -10,7 +10,6 @@ export function histogram(pixels) {
       const green = (word >>> 8) & 255;
       const blue = (word >>> 16) & 255;
       const alpha = word >>> 24;
-      if (!alpha) continue;
       const luminance = Math.round(0.2126 * red + 0.7152 * green + 0.0722 * blue);
       bins.red[red] += alpha;
       bins.green[green] += alpha;
@@ -24,7 +23,6 @@ export function histogram(pixels) {
       const green = pixels[offset + 1];
       const blue = pixels[offset + 2];
       const alpha = pixels[offset + 3];
-      if (!alpha) continue;
       const luminance = Math.round(0.2126 * red + 0.7152 * green + 0.0722 * blue);
       bins.red[red] += alpha;
       bins.green[green] += alpha;

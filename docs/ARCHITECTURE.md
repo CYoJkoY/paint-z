@@ -727,6 +727,14 @@ reference-equivalence test protects all bins and alpha weights. On a local
 2048x2048 opaque RGBA benchmark, the same-process median fell from 146.1ms to
 34.9ms; timings are directional and not a CI threshold.
 
+Histogram accumulation no longer skips zero-alpha pixels before updating bins:
+adding zero leaves the exact bins unchanged and avoids a per-pixel branch. The
+regression covers transparent-heavy input and more than 2^32 accumulated alpha
+weight, preserving precise ordinary-number counters. Two alternating local
+2048x2048 runs measured roughly 11% lower opaque time, 8% lower random RGBA
+time, and 12% lower mostly translucent RGBA time; these results are directional
+and not a CI threshold.
+
 Selection combination now follows the sparse tile representation instead of
 scanning every canvas pixel. Add, subtract, intersect and xor only visit tiles
 that can change; replace swaps in a copy-on-write mask. A regression compares
