@@ -130,6 +130,9 @@ measure('400-point stroke 512x512', () => { command(longStroke); command({ op: '
 command({ op: 'new', width: 512, height: 512 });
 measure('filled rectangle 512x512', () => { command({ op: 'rectangle', horizontal: 32, vertical: 32, right: 480, bottom: 480, filled: true, color: '#3677c8' }); command({ op: 'undo' }); }, 10);
 measure('ellipse outline 512x512', () => { command({ op: 'ellipse', horizontal: 32, vertical: 32, right: 480, bottom: 480, filled: false, diameter: 9, color: '#36c877' }); command({ op: 'undo' }); }, 10);
+command({ op: 'new', width: 512, height: 512 });
+command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 512, bottom: 512, filled: true, color: '#3677c8' });
+measure('vignette effect 512x512', () => { command({ op: 'effect', effect: 'vignette', amount: 0.75 }); command({ op: 'undo' }); }, 10);
 measureEditing();
 command({ op: 'new', width: 4096, height: 4096 });
 command({ op: 'select_rectangle', horizontal: 32, vertical: 32, right: 96, bottom: 96 });
