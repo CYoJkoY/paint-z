@@ -198,6 +198,16 @@ for (const radius of [4, 16]) {
     command({ op: 'select_feather', radius });
   }, 10);
 }
+for (const size of [64, 256]) {
+  for (const radius of [4, 16]) {
+    const start = (1024 - size) / 2;
+    measure(`selection feather sparse ${size}x${size} radius ${radius}`, () => {
+      command({ op: 'select_none' });
+      command({ op: 'select_rectangle', horizontal: start, vertical: start, right: start + size, bottom: start + size });
+      command({ op: 'select_feather', radius });
+    }, 10);
+  }
+}
 measure('selection grow radius 8 1024x1024', () => {
   command({ op: 'select_none' });
   command({ op: 'select_rectangle', horizontal: 128, vertical: 128, right: 896, bottom: 896 });
