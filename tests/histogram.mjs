@@ -24,12 +24,22 @@ for (let index = 0; index < pixels.length; index += 1) {
 }
 
 assert.deepEqual(histogram(pixels), referenceHistogram(pixels));
+const rgbHistogram = histogram(pixels, false);
+const expectedRgbHistogram = referenceHistogram(pixels);
+expectedRgbHistogram.luminance.fill(0);
+assert.deepEqual(rgbHistogram, expectedRgbHistogram);
 assert.deepEqual(histogram(new Uint8Array()), referenceHistogram(new Uint8Array()));
 const transparentHeavy = new Uint8Array([220, 80, 14, 0, 12, 240, 65, 1, 220, 80, 14, 255, 90, 170, 250, 0]);
 assert.deepEqual(histogram(transparentHeavy), referenceHistogram(transparentHeavy));
+const transparentRgbHistogram = histogram(transparentHeavy, false);
+const expectedTransparentRgbHistogram = referenceHistogram(transparentHeavy);
+expectedTransparentRgbHistogram.luminance.fill(0);
+assert.deepEqual(transparentRgbHistogram, expectedTransparentRgbHistogram);
 const unaligned = new Uint8Array(pixels.length + 1);
 unaligned.set(pixels, 1);
 assert.deepEqual(histogram(unaligned.subarray(1)), referenceHistogram(pixels));
+const unalignedRgbHistogram = histogram(unaligned.subarray(1), false);
+assert.deepEqual(unalignedRgbHistogram, expectedRgbHistogram);
 assert.deepEqual(histogram(pixels.subarray(0, pixels.length - 1)), referenceHistogram(pixels.subarray(0, pixels.length - 1)));
 const overUint32Capacity = new Uint8Array(16_843_010 * 4);
 for (let offset = 0; offset < overUint32Capacity.length; offset += 4) {
@@ -41,4 +51,8 @@ for (let offset = 0; offset < overUint32Capacity.length; offset += 4) {
 const largeHistogram = histogram(overUint32Capacity);
 assert.equal(largeHistogram.red[7], 4_294_967_550);
 assert.equal(largeHistogram.total_weight, 4_294_967_550);
+const largeRgbHistogram = histogram(overUint32Capacity, false);
+assert.equal(largeRgbHistogram.red[7], 4_294_967_550);
+assert.equal(largeRgbHistogram.total_weight, 4_294_967_550);
+assert.equal(largeRgbHistogram.luminance.reduce((sum, count) => sum + count, 0), 0);
 console.log('PASS: preview histogram matches the reference for random, transparent-heavy, and large RGBA pixels');
