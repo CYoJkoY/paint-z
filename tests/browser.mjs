@@ -443,6 +443,7 @@ try {
   });
   const outline = await hoverOutlineWidth();
   assert.ok(outline >= 22 && outline <= 26, `Tonal brush shows a diameter-sized hover outline (measured ${outline})`);
+  await page.evaluate(() => document.activeElement.blur());
   await page.keyboard.press(']');
   assert.equal(await page.locator('#diameter').inputValue(), '25');
   const resizedOutline = await hoverOutlineWidth();
