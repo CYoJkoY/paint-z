@@ -553,10 +553,12 @@ child layers are no longer separately editable in Paint.NET.
   dialogs) run in `web/preview-worker.js`, a Web Worker with its own Wasm
   instance: the main thread encodes the current project, transfers it to the
   worker, which reopens it with `pz_open_preview_snapshot` and applies the
-  preview command there. A newer preview or a cancel invalidates stale worker
-  results without blocking the UI. The main thread allows one request in
-  flight and retains only the newest pending preview, dropping superseded
-  pointer frames when rendering falls behind. The selection marching-ants
+  preview command there. The main thread allows one request in flight and
+  retains only the newest pending preview. During an active gesture it paints
+  each completed frame before dispatching the pending frame, so continuous
+  input does not starve the preview. Effects show only the latest requested
+  result; ending a gesture or changing documents invalidates old responses.
+  The selection marching-ants
   boundary is built as a cached `Path2D` when document state refreshes, scanning
   only the selection bounds and checking neighboring pixels, so pointer-driven
   overlay redraws do not rescan the selection mask. Idle

@@ -31,7 +31,8 @@ try {
       postMessage(message, transfer) {
         if (message.type !== 'dispose') window.previewCommands.push(message);
         if (message.type !== 'dispose' && window.holdPreviewDispatch) {
-          window.heldPreviewDispatches.push({ worker: this, message, transfer });
+          const snapshot = structuredClone(message, { transfer });
+          window.heldPreviewDispatches.push({ worker: this, message: snapshot, transfer: snapshot.project ? [snapshot.project] : [] });
           return;
         }
         super.postMessage(message, transfer);
@@ -201,6 +202,33 @@ try {
   assert.equal((await state()).undo, 0);
   await page.locator('[data-tool="stroke"]').click();
   await page.locator('#diameter').fill('18');
+  await page.evaluate(() => {
+    window.previewCommands = [];
+    window.previewResults = 0;
+    window.holdPreviewDispatch = true;
+  });
+  await page.mouse.move(bounds.x + 30, bounds.y + 40);
+  await page.mouse.down();
+  await page.waitForFunction(() => window.heldPreviewDispatches.length === 1);
+  await page.mouse.move(bounds.x + 120, bounds.y + 80, { steps: 4 });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await page.evaluate(() => window.releaseHeldPreviewDispatch());
+  await page.waitForFunction(() => window.previewResults === 1 && window.heldPreviewDispatches.length === 1);
+  const canvasAlpha = (horizontal, vertical) => page.evaluate(([horizontal, vertical]) =>
+    document.getElementById('canvas').getContext('2d').getImageData(horizontal, vertical, 1, 1).data[3], [horizontal, vertical]);
+  assert.ok(await canvasAlpha(30, 40) > 0, 'A completed brush frame is painted while a newer frame is still waiting');
+  assert.equal(await canvasAlpha(120, 80), 0, 'The newer frame is still held');
+  assert.equal((await state()).undo, 0, 'A visible worker frame does not commit history');
+  await page.evaluate(() => {
+    window.holdPreviewDispatch = false;
+    window.releaseHeldPreviewDispatch();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  });
+  await page.waitForFunction(() => window.previewResults === 2);
+  await page.mouse.up();
+  assert.equal(await canvasAlpha(30, 40), 0, 'Cancelling restores the committed canvas');
+  assert.equal(await canvasAlpha(120, 80), 0, 'The late worker frame cannot repaint a cancelled stroke');
+  assert.equal((await state()).undo, 0, 'Cancelling does not create a history entry');
   await page.mouse.move(bounds.x + 30, bounds.y + 40);
   await page.mouse.down();
   await page.mouse.move(bounds.x + 120, bounds.y + 80, { steps: 10 });

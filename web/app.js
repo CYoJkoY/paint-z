@@ -303,9 +303,12 @@ function preview(command) {
       previewWorker.onmessage = ({ data }) => {
         const inFlight = previewInFlight && data.session === previewInFlight.session && data.sequence === previewInFlight.sequence;
         if (inFlight) previewInFlight = null;
-        if (data.session === previewSession && data.sequence === previewSequence) {
-          if (data.error) status(data.error, true);
-          else {
+        const latest = data.sequence === previewSequence;
+        const liveGesture = gesture?.previewSession === data.session;
+        if (inFlight && data.session === previewSession && (latest || liveGesture)) {
+          if (data.error) {
+            if (latest) status(data.error, true);
+          } else {
             if (data.histogram) paintHistogram(element('adjustment-histogram'), data.histogram);
             if (data.width === state.width && data.height === state.height) context.putImageData(new ImageData(new Uint8ClampedArray(data.pixels), data.width, data.height), 0, 0);
           }
@@ -901,17 +904,22 @@ overlay.addEventListener('pointermove', (event) => {
   if (gesture.pointer !== event.pointerId) return;
   if (gesture.pan) { viewport.scrollLeft = gesture.left - (event.clientX - gesture.x); viewport.scrollTop = gesture.top - (event.clientY - gesture.y); return; }
   const events = event.getCoalescedEvents?.() || [event];
+  let changed = false;
   for (const sample of events.length ? events : [event]) {
     const next = point(sample);
     next.pressure = sample.pointerType === 'pen' ? sample.pressure : 1;
     const previous = gesture.points.at(-1);
-    if (!gesture.gradientHandle && Math.hypot(next.horizontal - previous.horizontal, next.vertical - previous.vertical) < 0.5) continue;
+    if (gesture.gradientHandle) {
+      const handle = gesture.points[gesture.gradientHandle === 'start' ? 0 : 1];
+      if (next.horizontal === handle.horizontal && next.vertical === handle.vertical) continue;
+    } else if (Math.hypot(next.horizontal - previous.horizontal, next.vertical - previous.vertical) < 0.5) continue;
+    changed = true;
     if (gesture.gradientHandle === 'start') gesture.points[0] = next;
     else if (gesture.gradientHandle === 'end') gesture.points[1] = next;
     else if (['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify', 'select_lasso'].includes(gesture.tool)) gesture.points.push(next);
     else gesture.points = [gesture.points[0], next];
   }
-  queuePreview();
+  if (changed) queuePreview();
 });
 overlay.addEventListener('pointerleave', () => { hoverPosition = null; queueOverlayDraw(); });
 
