@@ -391,11 +391,16 @@ pub const Selection = struct {
         const width: usize = self.mask.width;
         var first_tile_column = self.mask.columns;
         var end_tile_column: usize = 0;
+        var first_tile_row = self.mask.tiles.len / self.mask.columns;
+        var end_tile_row: usize = 0;
         for (self.mask.tiles, 0..) |tile, index| {
             if (tile == null) continue;
             const tile_column = index % self.mask.columns;
+            const tile_row = index / self.mask.columns;
             first_tile_column = @min(first_tile_column, tile_column);
             end_tile_column = @max(end_tile_column, tile_column + 1);
+            first_tile_row = @min(first_tile_row, tile_row);
+            end_tile_row = @max(end_tile_row, tile_row + 1);
         }
         if (end_tile_column == 0) return;
         const left = first_tile_column * tile_side -| @as(usize, radius);
@@ -407,6 +412,8 @@ pub const Selection = struct {
         const height: usize = self.mask.height;
         const diameter: usize = @as(usize, radius) * 2 + 1;
         const area: u32 = @intCast(diameter * diameter);
+        const first_row = first_tile_row * tile_side -| @as(usize, radius);
+        const end_row = @min(height, end_tile_row * tile_side + @as(usize, radius));
         const active_width = right - left;
         const source_row = try allocator.alloc(u8, active_width);
         defer allocator.free(source_row);
@@ -418,7 +425,9 @@ pub const Selection = struct {
         const verticals = try allocator.alloc(u32, active_width);
         defer allocator.free(verticals);
         @memset(verticals, 0);
-        for (0..@min(height, @as(usize, radius))) |row| {
+        const first_source_row = first_row -| @as(usize, radius);
+        const end_source_row = @min(height, first_row + @as(usize, radius));
+        for (first_source_row..end_source_row) |row| {
             try alphaRange(source, row, left, source_row);
             const slot = window_rows[(row % diameter) * active_width ..][0..active_width];
             for (slot, source_row, verticals) |*previous, alpha, *vertical| {
@@ -426,7 +435,7 @@ pub const Selection = struct {
                 previous.* = alpha;
             }
         }
-        for (0..height) |row| {
+        for (first_row..end_row) |row| {
             if (row >= @as(usize, radius) + 1) {
                 const removed = row - @as(usize, radius) - 1;
                 const slot = window_rows[(removed % diameter) * active_width ..][0..active_width];
@@ -980,6 +989,42 @@ test "feather limits work to sparse selection bounds without changing pixels" {
         var selection = Selection{ .mask = try source.clone() };
         defer selection.deinit();
         try selection.feather(radius);
+        for (0..height) |row| for (0..width) |column| {
+            try std.testing.expectEqual(expected.get(@intCast(column), @intCast(row)), selection.mask.get(@intCast(column), @intCast(row)));
+        };
+    }
+}
+
+test "feather bounds sparse rows at both canvas edges" {
+    const width = 192;
+    const height = 129;
+    for ([_]usize{ 0, 124 }) |top| {
+        var source = try Surface.init(std.testing.allocator, width, height);
+        defer source.deinit();
+        const bottom = @min(height, top + 5);
+        for (top..bottom) |row| for (65..99) |column| {
+            if ((column * 13 + row * 7) % 5 != 0) continue;
+            try source.set(@intCast(column), @intCast(row), .{ .alpha = @truncate(32 + (column * 17 + row * 19) % 224) });
+        };
+        var expected = try source.clone();
+        defer expected.deinit();
+        const radius: i32 = 16;
+        const diameter: u32 = @intCast(radius * 2 + 1);
+        const area = diameter * diameter;
+        for (0..height) |row| for (0..width) |column| {
+            var total: u32 = 0;
+            var offset_vertical: i32 = -radius;
+            while (offset_vertical <= radius) : (offset_vertical += 1) {
+                var offset_horizontal: i32 = -radius;
+                while (offset_horizontal <= radius) : (offset_horizontal += 1) {
+                    total += source.get(@as(i32, @intCast(column)) + offset_horizontal, @as(i32, @intCast(row)) + offset_vertical).alpha;
+                }
+            }
+            try expected.set(@intCast(column), @intCast(row), .{ .alpha = @intCast(total / area) });
+        };
+        var selection = Selection{ .mask = try source.clone() };
+        defer selection.deinit();
+        try selection.feather(@intCast(radius));
         for (0..height) |row| for (0..width) |column| {
             try std.testing.expectEqual(expected.get(@intCast(column), @intCast(row)), selection.mask.get(@intCast(column), @intCast(row)));
         };
