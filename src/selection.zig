@@ -6,6 +6,32 @@ const tile_side = @import("surface.zig").tile_side;
 
 pub const Combine = enum { replace, add, subtract, intersect, xor };
 
+fn combineAlpha(mode: Combine, first: u8, second: u8) u8 {
+    return switch (mode) {
+        .replace => second,
+        .add => @max(first, second),
+        .subtract => @import("color.zig").scale(first, 255 - @as(u32, second)),
+        .intersect => @min(first, second),
+        .xor => @max(first, second) - @min(first, second),
+    };
+}
+
+fn combineTile(destination: *Surface, source: Surface, index: usize, mode: Combine) !void {
+    const columns = @min(tile_side, @as(usize, destination.width) - (index % destination.columns) * tile_side);
+    const rows = @min(tile_side, @as(usize, destination.height) - (index / destination.columns) * tile_side);
+    const first_tile = destination.tiles[index].?;
+    const second_tile = source.tiles[index].?;
+    for (0..rows) |row| {
+        const start = row * tile_side;
+        const first = first_tile.pixels[start..][0..columns];
+        const second = second_tile.pixels[start..][0..columns];
+        const output = try destination.rowSlice(index, row, 0, columns);
+        for (output, first, second) |*pixel, left, right| {
+            pixel.* = .{ .alpha = combineAlpha(mode, left.alpha, right.alpha) };
+        }
+    }
+}
+
 pub const Selection = struct {
     mask: Surface,
 
@@ -363,20 +389,40 @@ pub const Selection = struct {
 
     pub fn combine(self: *Selection, other: Selection, mode: Combine) !void {
         if (self.mask.width != other.mask.width or self.mask.height != other.mask.height) return error.DimensionMismatch;
-        for (0..self.mask.height) |row| for (0..self.mask.width) |column| {
-            const horizontal: i32 = @intCast(column);
-            const vertical: i32 = @intCast(row);
-            const first = self.coverage(horizontal, vertical);
-            const second = other.coverage(horizontal, vertical);
-            const value = switch (mode) {
-                .replace => second,
-                .add => @max(first, second),
-                .subtract => @import("color.zig").scale(first, 255 - @as(u32, second)),
-                .intersect => @min(first, second),
-                .xor => @max(first, second) - @min(first, second),
-            };
-            try self.mask.set(horizontal, vertical, .{ .alpha = value });
-        };
+        if (mode == .replace) {
+            const replacement = try other.mask.clone();
+            self.mask.deinit();
+            self.mask = replacement;
+            return;
+        }
+        switch (mode) {
+            .add, .xor => {
+                for (other.mask.tiles, 0..) |tile, index| {
+                    if (tile == null) continue;
+                    if (!self.mask.hasAllocatedTile(index)) {
+                        self.mask.shareTile(other.mask, index);
+                    } else {
+                        try combineTile(&self.mask, other.mask, index, mode);
+                    }
+                }
+            },
+            .subtract => {
+                for (other.mask.tiles, 0..) |tile, index| {
+                    if (tile != null and self.mask.hasAllocatedTile(index)) try combineTile(&self.mask, other.mask, index, mode);
+                }
+            },
+            .intersect => {
+                for (self.mask.tiles, 0..) |tile, index| {
+                    if (tile == null) continue;
+                    if (other.mask.hasAllocatedTile(index)) {
+                        try combineTile(&self.mask, other.mask, index, mode);
+                    } else {
+                        self.mask.clearTile(index);
+                    }
+                }
+            },
+            .replace => unreachable,
+        }
     }
 
     pub fn bounds(self: Selection) ?tools.Rect {
@@ -488,6 +534,34 @@ test "grow expands and feather softens selection edges" {
     try selection.feather(1);
     const edge = selection.coverage(4, 6);
     try std.testing.expect(edge > 0 and edge < 255);
+}
+
+test "combine matches the per-pixel reference across tile edges and modes" {
+    const width = 67;
+    const height = 35;
+    for (std.enums.values(Combine)) |mode| {
+        var first = try Selection.init(std.testing.allocator, width, height);
+        defer first.deinit();
+        var second = try Selection.init(std.testing.allocator, width, height);
+        defer second.deinit();
+        for (0..height) |row| for (0..width) |column| {
+            const horizontal: i32 = @intCast(column);
+            const vertical: i32 = @intCast(row);
+            if ((column + row) % 3 != 0) try first.mask.set(horizontal, vertical, .{ .alpha = @truncate(column * 5 + row * 3) });
+            if ((column * 2 + row) % 5 != 0) try second.mask.set(horizontal, vertical, .{ .alpha = @truncate(255 - (column * 7 + row * 11) % 256) });
+        };
+        var expected = try first.clone();
+        defer expected.deinit();
+        for (0..height) |row| for (0..width) |column| {
+            const horizontal: i32 = @intCast(column);
+            const vertical: i32 = @intCast(row);
+            try expected.mask.set(horizontal, vertical, .{ .alpha = combineAlpha(mode, first.coverage(horizontal, vertical), second.coverage(horizontal, vertical)) });
+        };
+        try first.combine(second, mode);
+        for (0..height) |row| for (0..width) |column| {
+            try std.testing.expectEqual(expected.coverage(@intCast(column), @intCast(row)), first.coverage(@intCast(column), @intCast(row)));
+        };
+    }
 }
 
 test "feather matches the quadratic neighborhood reference across tile edges" {

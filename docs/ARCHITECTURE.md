@@ -656,6 +656,15 @@ reference-equivalence test protects all bins and alpha weights. On a local
 2048x2048 opaque RGBA benchmark, the same-process median fell from 146.1ms to
 34.9ms; timings are directional and not a CI threshold.
 
+Selection combination now follows the sparse tile representation instead of
+scanning every canvas pixel. Add, subtract, intersect and xor only visit tiles
+that can change; replace swaps in a copy-on-write mask. A regression compares
+all five combine modes against the per-pixel reference across tile boundaries.
+On a local 1024x1024 Wasm probe, adding a 1px rectangle fell from about 23ms to
+0.04ms, while adding a larger rectangle moved from about 12ms to 6ms. The
+selection benchmark remains directional because each command also commits a
+history snapshot.
+
 Project save/load moved from per-pixel accessors to tile-row copies and swapped
 the byte-at-a-time CRC32 for a slice-by-8 implementation (equivalence tested
 against `std.hash.Crc32` over many lengths). On a local 4096x4096 document with
