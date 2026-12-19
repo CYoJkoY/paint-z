@@ -442,10 +442,31 @@ noinline fn solidRect(surface: *Surface, bounds: Rect, brush: Brush) !void {
 }
 
 fn similar(left: Color, right: Color, tolerance: u8) bool {
+    if (tolerance == 0) return left.eql(right);
     inline for (.{ "red", "green", "blue", "alpha" }) |field| {
         if (@abs(@as(i16, @field(left, field)) - @as(i16, @field(right, field))) > tolerance) return false;
     }
     return true;
+}
+
+test "fill color similarity keeps the inclusive per-channel tolerance boundary" {
+    const colors = [_]Color{
+        .transparent,
+        .white,
+        .{ .green = 1 },
+        .{ .alpha = 1 },
+        .{ .red = 40, .green = 90, .blue = 210, .alpha = 255 },
+        .{ .red = 41, .green = 89, .blue = 209, .alpha = 254 },
+    };
+    for (colors) |left| for (colors) |right| {
+        const difference = @max(
+            @max(@abs(@as(i16, left.red) - right.red), @abs(@as(i16, left.green) - right.green)),
+            @max(@abs(@as(i16, left.blue) - right.blue), @abs(@as(i16, left.alpha) - right.alpha)),
+        );
+        for (0..256) |tolerance| {
+            try std.testing.expectEqual(@as(i16, @intCast(tolerance)) >= difference, similar(left, right, @intCast(tolerance)));
+        }
+    };
 }
 
 const FillSpan = struct { row: usize, left: usize, right: usize };
