@@ -932,22 +932,25 @@ test "pointwise effects honor single-channel selection and partial coverage" {
         try selection.mask.set(@intCast(column), @intCast(row), .{ .alpha = @truncate((column * 41 + row * 29) % 256) });
     };
     for (std.enums.values(Kind)) |kind| {
-        if (kind != .brightness and kind != .contrast and kind != .gamma and kind != .posterize and kind != .levels) continue;
+        if (kind != .brightness and kind != .contrast and kind != .gamma and kind != .posterize and kind != .levels and kind != .curves) continue;
         var options: Options = .{ .amount = 6 };
         if (kind == .gamma) options.amount = 2;
+        if (kind == .curves) options.curve = &.{ .{ .input = 0, .output = 20 }, .{ .input = 255, .output = 220 } };
         const table = try pointwiseTable(kind, options);
         for (std.enums.values(Channel)) |channel| {
             options.channel = channel;
-            var adjusted = try apply(source, kind, options, &selection);
-            defer adjusted.deinit();
-            for (0..height) |row| for (0..width) |column| {
-                const original = source.get(@intCast(column), @intCast(row));
-                var value = original;
-                inline for (.{ "red", "green", "blue" }, .{ Channel.red, Channel.green, Channel.blue }) |field, selected_channel| {
-                    if (kind == .levels or channel == .rgb or channel == selected_channel) @field(value, field) = table[@field(original, field)];
-                }
-                try std.testing.expectEqual(mix(original, value, selection.coverage(@intCast(column), @intCast(row))), adjusted.get(@intCast(column), @intCast(row)));
-            };
+            {
+                var adjusted = try apply(source, kind, options, &selection);
+                defer adjusted.deinit();
+                for (0..height) |row| for (0..width) |column| {
+                    const original = source.get(@intCast(column), @intCast(row));
+                    var value = original;
+                    inline for (.{ "red", "green", "blue" }, .{ Channel.red, Channel.green, Channel.blue }) |field, selected_channel| {
+                        if (kind == .levels or channel == .rgb or channel == selected_channel) @field(value, field) = table[@field(original, field)];
+                    }
+                    try std.testing.expectEqual(mix(original, value, selection.coverage(@intCast(column), @intCast(row))), adjusted.get(@intCast(column), @intCast(row)));
+                };
+            }
         }
     }
 }
