@@ -74,15 +74,15 @@ window.paintZ = {
     if (!definition?.id || typeof definition.select !== 'function') throw new TypeError('工具扩展需要 id 和 select()');
     if (tools.some(([id]) => id === definition.id) || toolExtensions.some((item) => item.id === definition.id)) throw new Error(`工具 ${definition.id} 已存在`);
     toolExtensions.push(definition);
-    if (wasm) {
-      addToolButton(toolsElement, [definition.id, definition.label, definition.shortcut ?? '', definition.icon ?? '◆']);
-      tools.push([definition.id, definition.label, definition.shortcut ?? '', definition.icon ?? '◆']);
-    }
+    const toolEntry = [definition.id, definition.label, definition.shortcut ?? '', definition.icon ?? '◆'];
+    tools.push(toolEntry);
+    addToolButton(toolsElement, toolEntry);
     return () => {
       const index = toolExtensions.indexOf(definition);
       if (index < 0) return;
       toolExtensions.splice(index, 1);
-      tools.splice(tools.findIndex(([id]) => id === definition.id), 1);
+      const toolIndex = tools.findIndex(([id]) => id === definition.id);
+      if (toolIndex >= 0) tools.splice(toolIndex, 1);
       toolsElement.querySelector(`[data-tool="${CSS.escape(definition.id)}"]`)?.remove();
       if (currentTool === definition.id) selectTool('stroke');
     };
