@@ -5,6 +5,7 @@ const Allocator = std.mem.Allocator;
 pub const tile_side = 32;
 pub const max_pixels = 64 * 1024 * 1024;
 const Tile = struct { references: usize = 1, pixels: [tile_side * tile_side]Color = @splat(.transparent) };
+const transparent_row: [tile_side]Color = @splat(.transparent);
 
 pub const Patch = struct {
     index: usize,
@@ -232,6 +233,12 @@ pub const Surface = struct {
         const pixels = try self.writableTile(index);
         return pixels[row * tile_side + left ..][0..length];
     }
+
+    pub fn readRowSlice(self: Surface, index: usize, row: usize, left: usize, length: usize) []const Color {
+        std.debug.assert(index < self.tiles.len and row < tile_side and left + length <= tile_side);
+        const tile = self.tiles[index] orelse return transparent_row[left .. left + length];
+        return tile.pixels[row * tile_side + left ..][0..length];
+    }
 };
 
 pub fn validateDimensions(width: u32, height: u32) !void {
@@ -252,6 +259,19 @@ test "sparse tiles copy only on mutation and clip outside canvas" {
     try std.testing.expect(original.get(-1, 0).eql(.transparent));
     try std.testing.expectEqual(1, original.allocatedTiles());
     try std.testing.expectError(error.InvalidDimensions, Surface.init(std.testing.allocator, 0, 8));
+}
+
+test "read-only row slices preserve sparse transparent pixels" {
+    var surface = try Surface.init(std.testing.allocator, 65, 2);
+    defer surface.deinit();
+    const tile = try surface.writableTile(1);
+    tile[3] = .{ .red = 91, .alpha = 255 };
+    const sparse = surface.readRowSlice(0, 1, 4, 3);
+    try std.testing.expectEqual(Color.transparent, sparse[0]);
+    const populated = surface.readRowSlice(1, 0, 2, 3);
+    try std.testing.expectEqual(Color.transparent, populated[0]);
+    try std.testing.expectEqual(Color{ .red = 91, .alpha = 255 }, populated[1]);
+    try std.testing.expectEqual(Color.transparent, populated[2]);
 }
 
 test "known changed pixel writes preserve copy on write" {
