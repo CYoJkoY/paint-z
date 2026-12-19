@@ -153,15 +153,40 @@ pub const Selection = struct {
         const width: usize = source.width;
         const index = row * width + column;
         if (visited[index]) return null;
-        if (!similar(source.get(@intCast(column), @intCast(row)), target, tolerance)) {
+        const initial_tile = (row / tile_side) * source.columns + column / tile_side;
+        const initial_pixel = source.readRowSlice(initial_tile, row % tile_side, column % tile_side, 1)[0];
+        if (!similar(initial_pixel, target, tolerance)) {
             visited[index] = true;
             visited_counts[row] += 1;
             return null;
         }
         var left = column;
-        while (left > 0 and !visited[row * width + left - 1] and similar(source.get(@intCast(left - 1), @intCast(row)), target, tolerance)) : (left -= 1) {}
         var right = column;
-        while (right + 1 < width and !visited[row * width + right + 1] and similar(source.get(@intCast(right + 1), @intCast(row)), target, tolerance)) : (right += 1) {}
+        left_scan: while (left > 0) {
+            const tile_left = (left - 1) / tile_side * tile_side;
+            const count = left - tile_left;
+            const tile_index = (row / tile_side) * source.columns + tile_left / tile_side;
+            const pixels = source.readRowSlice(tile_index, row % tile_side, left - count - tile_left, count);
+            const scan_left = left;
+            for (0..pixels.len) |offset| {
+                const candidate = scan_left - offset - 1;
+                const pixel = pixels[pixels.len - offset - 1];
+                if (visited[row * width + candidate] or !similar(pixel, target, tolerance)) break :left_scan;
+                left = candidate;
+            }
+        }
+        right_scan: while (right + 1 < width) {
+            const start = right + 1;
+            const tile_end = @min(width, (start / tile_side + 1) * tile_side);
+            const count = tile_end - start;
+            const tile_index = (row / tile_side) * source.columns + start / tile_side;
+            const pixels = source.readRowSlice(tile_index, row % tile_side, start % tile_side, count);
+            for (pixels, 0..) |pixel, offset| {
+                const candidate = start + offset;
+                if (visited[row * width + candidate] or !similar(pixel, target, tolerance)) break :right_scan;
+                right = candidate;
+            }
+        }
         @memset(visited[row * width + left ..][0 .. right - left + 1], true);
         visited_counts[row] += right - left + 1;
         return .{ .row = row, .left = left, .right = right };
