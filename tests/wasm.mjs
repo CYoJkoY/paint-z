@@ -123,6 +123,10 @@ input(new Uint8Array([0, 0, 128, 192, 128, 200]), (pointer, length) => {
   assert.equal(wasm.pz_curve_table(pointer, length), 0, 'curve table rejects unordered input points');
 });
 command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 32, bottom: 24, filled: true, color: '#808080' });
+check(wasm.pz_render_refresh_mode(0));
+check(wasm.pz_histogram());
+const uncachedBins = JSON.parse(new TextDecoder().decode(result()));
+assert.equal(uncachedBins.red[128], 32 * 24 * 255, 'histogram after composite-only refresh is not stale');
 check(wasm.pz_levels_table(64, 192, 2));
 const levelsLookup = result();
 assert.equal(levelsLookup.length, 256);

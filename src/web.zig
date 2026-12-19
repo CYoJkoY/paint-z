@@ -231,11 +231,16 @@ export fn pz_render() u32 {
     return 1;
 }
 
-export fn pz_render_refresh() u32 {
+fn renderRefresh(with_histogram: u32) u32 {
     const active = current() catch |err| return failure(err);
     var pixels = active.editor.document.composite() catch |err| return failure(err);
     defer pixels.deinit();
     const rgba = frontend.surfaceToRgba(allocator, pixels) catch |err| return failure(err);
+    invalidateHistogram();
+    if (with_histogram == 0) {
+        replaceOutput(rgba);
+        return 1;
+    }
     const selection: ?*const core.Selection = if (active.editor.document.selection) |*mask| mask else null;
     const bins = core.effects.histogram(pixels, selection) catch |err| {
         allocator.free(rgba);
@@ -245,10 +250,17 @@ export fn pz_render_refresh() u32 {
         allocator.free(rgba);
         return failure(err);
     };
-    invalidateHistogram();
     histogram_cache = histogram_json;
     replaceOutput(rgba);
     return 1;
+}
+
+export fn pz_render_refresh() u32 {
+    return renderRefresh(1);
+}
+
+export fn pz_render_refresh_mode(with_histogram: u32) u32 {
+    return renderRefresh(with_histogram);
 }
 
 export fn pz_mask() u32 {

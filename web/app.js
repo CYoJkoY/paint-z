@@ -50,6 +50,7 @@ let gridSubdivision = 2;
 let gradientHandles = null;
 let curveEditor = null;
 let histogramBins = null;
+let histogramDirty = true;
 
 const tools = [
   ['stroke', '画笔', 'B', '●'], ['pencil', '铅笔', 'P', '\u270E'], ['erase', '橡皮', 'E', '▰'], ['picker', '取色', 'K', '◉'],
@@ -125,9 +126,11 @@ function send(command, rgba, preview = false) {
 }
 
 function command(command, rgba, message) {
+  const updatesHistogram = commandChangesHistogram(command);
   try {
     invalidatePreview();
     send(command, rgba);
+    histogramDirty ||= updatesHistogram;
     if (command.op === 'new') clearHistoryCache();
     if (['undo', 'redo', 'history_jump'].includes(command.op)) gradientHandles = null;
     if (command.op !== 'copy') markEdited();
@@ -143,10 +146,16 @@ function command(command, rgba, message) {
   }
 }
 
+function commandChangesHistogram(value) {
+  if (value.op === 'copy') return false;
+  if (value.op !== 'layer') return true;
+  return ['visible', 'mode', 'opacity', 'offset_x', 'offset_y', 'parent', 'ungroup', 'clipping'].some((key) => Object.hasOwn(value, key));
+}
+
 function refresh() {
   check(wasm.pz_state());
   state = JSON.parse(decoder.decode(resultBytes()));
-  check(wasm.pz_render_refresh());
+  check(wasm.pz_render_refresh_mode(histogramDirty ? 1 : 0));
   if (!committedImage || committedImage.width !== state.width || committedImage.height !== state.height) {
     committedImage = new ImageData(state.width, state.height);
   }
@@ -157,7 +166,10 @@ function refresh() {
   } else selectionMask = null;
   selectionOutline = state.selection ? buildSelectionOutline() : null;
   overlayStaticKey = null;
-  drawHistogram();
+  if (histogramDirty) {
+    drawHistogram();
+    histogramDirty = false;
+  }
   if (canvas.width !== state.width || canvas.height !== state.height) {
     canvas.width = overlay.width = state.width;
     canvas.height = overlay.height = state.height;
@@ -1135,12 +1147,14 @@ async function restoreSession() {
 function selectSession(item) {
   withInput(item.live ? null : item.project, (pointer, length) => check(wasm.pz_select(item.slot, pointer, length)));
   item.live = true;
+  histogramDirty = true;
 }
 
 function showDocument(index) {
   endGesture(null, true);
   clearTimeout(previewTimer);
   invalidatePreview();
+  histogramDirty = true;
   activeDocument = index;
   documentName = documents[index].name;
   dirty = documents[index].dirty;
@@ -1288,6 +1302,7 @@ async function openFile(file) {
         if (target !== documents[activeDocument]) throw new Error(documentMessages.changed);
         const previousCount = state.layers.length;
         withInput(bytes, (pointer, length) => check(wasm.pz_import_layers(pointer, length)));
+        histogramDirty = true;
         markEdited();
         refresh();
         scheduleSessionSave();

@@ -111,7 +111,8 @@ function measureEditing() {
   measure('preview histogram reference 2048x2048 opaque', () => referenceHistogram(opaquePixels), 10);
   measure('preview histogram 2048x2048 opaque', () => histogram(opaquePixels), 10);
   measure('sparse render 2048x2048 4 layers', () => check(wasm.pz_render()), 20);
-  measure('refresh composite + histogram 2048x2048 4 layers', () => check(wasm.pz_render_refresh()), 20);
+  measure('refresh composite only 2048x2048 4 layers', () => check(wasm.pz_render_refresh_mode(0)), 20);
+  measure('refresh composite + histogram 2048x2048 4 layers', () => check(wasm.pz_render_refresh_mode(1)), 20);
   const dab = { op: 'stroke', diameter: 8, points: [{ horizontal: 80, vertical: 80 }], color: '#ffffff' };
   measure('stroke + undo 2048x2048', () => {
     command(dab);
@@ -133,7 +134,8 @@ function measureEditing() {
 command({ op: 'new', width: 512, height: 512 });
 command({ op: 'rectangle', horizontal: 32, vertical: 32, right: 480, bottom: 480, filled: true, color: '#3677c8' });
 measure('composite 512x512', () => check(wasm.pz_render()));
-measure('refresh composite + histogram 512x512', () => check(wasm.pz_render_refresh()));
+measure('refresh composite only 512x512', () => check(wasm.pz_render_refresh_mode(0)));
+measure('refresh composite + histogram 512x512', () => check(wasm.pz_render_refresh_mode(1)));
 command({ op: 'select_rectangle', horizontal: 16, vertical: 16, right: 300, bottom: 200 });
 measure('selection mask 512x512', () => check(wasm.pz_mask()));
 measure('histogram with selection 512x512', () => check(wasm.pz_histogram()));
