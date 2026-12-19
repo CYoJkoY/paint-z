@@ -54,6 +54,10 @@ export fn pz_document_limit() usize {
     return sessions.len;
 }
 
+export fn pz_max_pixels() usize {
+    return core.surface.max_pixels;
+}
+
 fn selectDocument(index: usize, bytes: []const u8) !void {
     if (index >= sessions.len) return error.InvalidDocument;
     if (sessions[index] == null) {
