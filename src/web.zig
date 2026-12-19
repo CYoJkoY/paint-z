@@ -122,12 +122,9 @@ export fn pz_open_preview_snapshot(pointer: usize, length: usize) u32 {
 }
 
 fn previewSession(document: core.Document) !frontend.Session {
-    var preview = try frontend.Session.init(allocator, 1, 1);
-    errdefer preview.deinit();
-    var snapshot = try document.clone();
-    errdefer snapshot.deinit();
-    try preview.editor.replaceDocument(snapshot);
-    return preview;
+    const snapshot = try document.clone();
+    const editor = try core.Editor.initWithDocument(snapshot);
+    return .{ .editor = editor };
 }
 
 export fn pz_preview(pointer: usize, length: usize, rgba_pointer: usize, rgba_length: usize) u32 {

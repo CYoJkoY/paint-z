@@ -28,8 +28,16 @@ pub const Editor = struct {
     next_id: usize = 1,
 
     pub fn init(allocator: Allocator, width: u32, height: u32) !Editor {
-        var document = try Document.init(allocator, width, height);
-        errdefer document.deinit();
+        const document = try Document.init(allocator, width, height);
+        return initWithDocument(document);
+    }
+
+    pub fn initWithDocument(document: Document) !Editor {
+        errdefer {
+            var owned = document;
+            owned.deinit();
+        }
+        const allocator = document.allocator;
         var snapshot = try document.clone();
         errdefer snapshot.deinit();
         var nodes: std.ArrayList(Node) = .empty;

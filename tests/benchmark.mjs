@@ -165,6 +165,7 @@ function measureEditing() {
       }, 10);
     }
   }
+  measure('brightness full-frame preview 2048x2048 4 layers', () => previewCommand({ op: 'effect', effect: 'brightness', amount: 24 }), 10);
   const opaquePixels = new Uint8Array(side * side * 4);
   for (let offset = 0; offset < opaquePixels.length; offset += 4) {
     opaquePixels[offset] = offset;

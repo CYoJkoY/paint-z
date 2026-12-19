@@ -642,7 +642,8 @@ sample plug-in ABI. `tests/pdn-real.mjs` (skipped without `PAINTNET_DIR` and a
 property-based `GaussianBlurPlus.dll`, and compares exact and blended pixels.
 `tests/benchmark.mjs` measures composite and project-encode latency (median and
 p95) on a 512x512 document, a four-layer 2048x2048 sparse render and combined
-render/histogram refresh, full and region stroke previews, an 8px stroke plus undo, and 1000 document-tab round trips. It also asserts that the
+render/histogram refresh, full and region stroke previews, full-frame brightness
+preview, an 8px stroke plus undo, and 1000 document-tab round trips. It also asserts that the
 full 2048x2048 composite is byte-identical after undo and tab switching. The
 contiguous wand and bucket fill benchmarks use one isolated Wasm instance per
 operation, warm the operation at the measured canvas size, and replace the
