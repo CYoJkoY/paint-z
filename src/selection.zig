@@ -47,18 +47,50 @@ pub const Selection = struct {
 
     pub fn polygon(self: *Selection, points: []const tools.Point) !void {
         if (points.len < 3 or points.len > 100000) return error.InvalidPolygon;
-        for (points) |point| if (!std.math.isFinite(point.horizontal) or !std.math.isFinite(point.vertical) or @abs(point.horizontal) > 1000000 or @abs(point.vertical) > 1000000) return error.InvalidCoordinate;
-        for (0..self.mask.height) |row| for (0..self.mask.width) |column| {
-            const horizontal = @as(f64, @floatFromInt(column)) + 0.5;
+        var top = points[0].vertical;
+        var bottom = top;
+        for (points) |point| {
+            if (!std.math.isFinite(point.horizontal) or !std.math.isFinite(point.vertical) or @abs(point.horizontal) > 1000000 or @abs(point.vertical) > 1000000) return error.InvalidCoordinate;
+            top = @min(top, point.vertical);
+            bottom = @max(bottom, point.vertical);
+        }
+        const first_row = polygonPixelBoundary(top, self.mask.height);
+        const end_row = polygonPixelBoundary(bottom, self.mask.height);
+        if (first_row >= end_row) return;
+
+        const crossings = try self.mask.allocator.alloc(f64, points.len);
+        defer self.mask.allocator.free(crossings);
+        for (first_row..end_row) |row| {
             const vertical = @as(f64, @floatFromInt(row)) + 0.5;
-            var inside = false;
+            var count: usize = 0;
             var previous = points[points.len - 1];
             for (points) |point| {
-                if ((point.vertical > vertical) != (previous.vertical > vertical) and horizontal < (previous.horizontal - point.horizontal) * (vertical - point.vertical) / (previous.vertical - point.vertical) + point.horizontal) inside = !inside;
+                if ((point.vertical > vertical) != (previous.vertical > vertical)) {
+                    crossings[count] = (previous.horizontal - point.horizontal) * (vertical - point.vertical) / (previous.vertical - point.vertical) + point.horizontal;
+                    count += 1;
+                }
                 previous = point;
             }
-            if (inside) try self.mask.set(@intCast(column), @intCast(row), .white);
-        };
+            std.mem.sortUnstable(f64, crossings[0..count], {}, std.sort.asc(f64));
+            var index: usize = 0;
+            while (index < count) : (index += 2) {
+                var left = polygonPixelBoundary(crossings[index], self.mask.width);
+                const right = polygonPixelBoundary(crossings[index + 1], self.mask.width);
+                while (left < right) {
+                    const tile_column = left / tile_side;
+                    const local_column = left % tile_side;
+                    const length = @min(right - left, tile_side - local_column);
+                    const tile_index = row / tile_side * self.mask.columns + tile_column;
+                    const destination = try self.mask.rowSlice(tile_index, row % tile_side, local_column, length);
+                    @memset(destination, .white);
+                    left += length;
+                }
+            }
+        }
+    }
+
+    fn polygonPixelBoundary(coordinate: f64, limit: usize) usize {
+        return @intFromFloat(std.math.clamp(@ceil(coordinate - 0.5), 0, @as(f64, @floatFromInt(limit))));
     }
 
     pub fn wand(self: *Selection, source: Surface, horizontal: i32, vertical: i32, tolerance: u8, contiguous: bool) !void {
@@ -416,6 +448,33 @@ test "wand connectivity, polygon, combination and snapshot isolation" {
     try triangle.polygon(&.{ .{ .horizontal = 0, .vertical = 0 }, .{ .horizontal = 4, .vertical = 0 }, .{ .horizontal = 0, .vertical = 3 } });
     try std.testing.expect(triangle.contains(0, 0));
     try std.testing.expect(!triangle.contains(4, 2));
+}
+
+test "scanline polygons match the pixel-center rule across tiles and canvas edges" {
+    const polygons = [_][]const tools.Point{
+        &.{ .{ .horizontal = 2.5, .vertical = 1.5 }, .{ .horizontal = 64.5, .vertical = 1.5 }, .{ .horizontal = 31.5, .vertical = 17.5 }, .{ .horizontal = 64.5, .vertical = 33.5 }, .{ .horizontal = 2.5, .vertical = 33.5 } },
+        &.{ .{ .horizontal = -10, .vertical = -3 }, .{ .horizontal = 70, .vertical = 40 }, .{ .horizontal = -10, .vertical = 40 }, .{ .horizontal = 70, .vertical = -3 }, .{ .horizontal = 70, .vertical = -3 } },
+        &.{ .{ .horizontal = -20, .vertical = -20 }, .{ .horizontal = -10, .vertical = -10 }, .{ .horizontal = -20, .vertical = -10 } },
+        &.{ .{ .horizontal = 1, .vertical = 10.5 }, .{ .horizontal = 30, .vertical = 10.5 }, .{ .horizontal = 50, .vertical = 10.5 } },
+    };
+    for (polygons) |points| {
+        var selection = try Selection.init(std.testing.allocator, 65, 34);
+        defer selection.deinit();
+        try selection.mask.set(0, 0, .{ .alpha = 128 });
+        try selection.polygon(points);
+        for (0..selection.mask.height) |row| for (0..selection.mask.width) |column| {
+            const horizontal = @as(f64, @floatFromInt(column)) + 0.5;
+            const vertical = @as(f64, @floatFromInt(row)) + 0.5;
+            var inside = false;
+            var previous = points[points.len - 1];
+            for (points) |point| {
+                if ((point.vertical > vertical) != (previous.vertical > vertical) and horizontal < (previous.horizontal - point.horizontal) * (vertical - point.vertical) / (previous.vertical - point.vertical) + point.horizontal) inside = !inside;
+                previous = point;
+            }
+            const expected: u8 = if (inside) 255 else if (column == 0 and row == 0) 128 else 0;
+            try std.testing.expectEqual(expected, selection.coverage(@intCast(column), @intCast(row)));
+        };
+    }
 }
 
 test "grow expands and feather softens selection edges" {
