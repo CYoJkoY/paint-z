@@ -6,6 +6,7 @@ const Color = @import("color.zig").Color;
 const blend = @import("blend.zig");
 const Allocator = std.mem.Allocator;
 const Selection = @import("selection.zig").Selection;
+const Rect = @import("tools.zig").Rect;
 
 pub const Layer = struct {
     name: []u8,
@@ -255,33 +256,45 @@ pub const Document = struct {
     }
 
     pub fn composite(self: Document) !Surface {
-        return self.compositeChildren(null, 0, 0, 0);
+        return self.compositeRegion(.{ .left = 0, .top = 0, .right = @intCast(self.width), .bottom = @intCast(self.height) });
+    }
+
+    pub fn compositeRegion(self: Document, region: Rect) !Surface {
+        if (region.left < 0 or region.top < 0 or region.right < region.left or region.bottom < region.top or region.right > self.width or region.bottom > self.height) return error.InvalidRegion;
+        return self.compositeChildren(null, 0, 0, 0, region);
     }
 
     pub fn compositeGroupContents(self: Document, index: usize) !Surface {
         if (index >= self.layers.items.len) return error.InvalidLayer;
         const group = self.layers.items[index];
         if (!group.group or group.parent != null) return error.InvalidLayer;
-        return self.compositeChildren(group.id, group.offset_x, group.offset_y, 1);
+        return self.compositeChildren(group.id, group.offset_x, group.offset_y, 1, .{ .left = 0, .top = 0, .right = @intCast(self.width), .bottom = @intCast(self.height) });
     }
 
     /// Alpha coverage taken from the layer a clipping layer is attached to.
     const Clip = struct { pixels: Surface, offset_x: i32, offset_y: i32, opacity: u8 };
 
-    fn compositeSurface(result: *Surface, source: Surface, offset_x: i32, offset_y: i32, mode: blend.Mode, opacity: u8, clip: ?Clip) !void {
-        if (source.width == 0 or source.height == 0) return;
+    fn compositeSurface(result: *Surface, source: Surface, offset_x: i32, offset_y: i32, mode: blend.Mode, opacity: u8, clip: ?Clip, region: Rect) !void {
+        const left = @max(0, region.left -| offset_x);
+        const top = @max(0, region.top -| offset_y);
+        const right = @min(@as(i32, @intCast(source.width)), region.right -| offset_x);
+        const bottom = @min(@as(i32, @intCast(source.height)), region.bottom -| offset_y);
+        if (right <= left or bottom <= top) return;
+        const start_x: usize = @intCast(left);
+        const start_y: usize = @intCast(top);
+        const end_x: usize = @intCast(right);
+        const end_y: usize = @intCast(bottom);
         const result_width: i32 = @intCast(result.width);
         const result_height: i32 = @intCast(result.height);
-        for (0..source.tiles.len) |tile_index| {
+        for (start_y / tile_side..(end_y - 1) / tile_side + 1) |tile_row| for (start_x / tile_side..(end_x - 1) / tile_side + 1) |tile_column| {
+            const tile_index = tile_row * source.columns + tile_column;
             if (!source.hasAllocatedTile(tile_index)) continue;
             const source_pixels = source.tiles[tile_index].?.pixels;
-            const tile_column = tile_index % source.columns;
-            const tile_row = tile_index / source.columns;
             const source_left = tile_column * tile_side;
             const source_top = tile_row * tile_side;
-            const tile_width = @min(tile_side, @as(usize, source.width) - source_left);
-            const tile_height = @min(tile_side, @as(usize, source.height) - source_top);
-            for (0..tile_height) |row| {
+            const tile_width = @min(tile_side, end_x - source_left);
+            const tile_height = @min(tile_side, end_y - source_top);
+            for (@max(start_y, source_top) - source_top..tile_height) |row| {
                 const source_y: i32 = @intCast(source_top + row);
                 const destination_y = source_y +| offset_y;
                 if (destination_y < 0 or destination_y >= result_height) continue;
@@ -289,7 +302,7 @@ pub const Document = struct {
                 var destination_pixels: []Color = undefined;
                 const source_row = source_pixels[row * tile_side ..][0..tile_width];
                 const replaces = mode == .normal and opacity == 255 and clip == null;
-                var column: usize = 0;
+                var column = @max(start_x, source_left) - source_left;
                 while (column < tile_width) : (column += 1) {
                     // An opaque normal layer replaces the backdrop wherever it
                     // is fully covered, so a run of opaque source pixels is
@@ -347,7 +360,7 @@ pub const Document = struct {
                     destination_pixels[destination_offset] = blend.composite(destination_pixels[destination_offset], foreground, mode, opacity);
                 }
             }
-        }
+        };
     }
 
     pub fn mergedSamplePixels(self: Document) !Surface {
@@ -365,7 +378,7 @@ pub const Document = struct {
         return sampled;
     }
 
-    fn compositeChildren(self: Document, parent: ?u32, offset_x: i32, offset_y: i32, depth: usize) anyerror!Surface {
+    fn compositeChildren(self: Document, parent: ?u32, offset_x: i32, offset_y: i32, depth: usize, region: Rect) anyerror!Surface {
         if (depth > 32) return error.InvalidParent;
         var result = try Surface.init(self.allocator, self.width, self.height);
         errdefer result.deinit();
@@ -376,15 +389,15 @@ pub const Document = struct {
             if (layer.parent != parent) continue;
             const horizontal_offset = offset_x +| layer.offset_x;
             const vertical_offset = offset_y +| layer.offset_y;
-            var children: ?Surface = if (layer.group) try self.compositeChildren(layer.id, horizontal_offset, vertical_offset, depth + 1) else null;
+            var children: ?Surface = if (layer.group) try self.compositeChildren(layer.id, horizontal_offset, vertical_offset, depth + 1, region) else null;
             var kept = false;
             defer if (children) |*pixels| if (!kept) pixels.deinit();
             if (layer.visible and layer.opacity != 0) {
                 const clip: ?Clip = if (layer.clipping) clip_base else null;
                 if (children) |pixels| {
-                    try compositeSurface(&result, pixels, 0, 0, layer.mode, layer.opacity, clip);
+                    try compositeSurface(&result, pixels, 0, 0, layer.mode, layer.opacity, clip, region);
                 } else {
-                    try compositeSurface(&result, layer.pixels, horizontal_offset, vertical_offset, layer.mode, layer.opacity, clip);
+                    try compositeSurface(&result, layer.pixels, horizontal_offset, vertical_offset, layer.mode, layer.opacity, clip, region);
                 }
             }
             if (layer.clipping) continue;
@@ -549,4 +562,60 @@ test "merged sampling maps the visible composite into the active layer coordinat
     defer sampled.deinit();
     try std.testing.expectEqual(@as(u8, 255), sampled.get(1, 2).red);
     try std.testing.expectEqual(@as(u8, 0), sampled.get(3, 1).alpha);
+}
+
+test "region composite matches the cropped full composite" {
+    var doc = try Document.init(std.testing.allocator, 80, 55);
+    defer doc.deinit();
+    for (0..55) |row| for (0..80) |column| {
+        try doc.activePixels().set(@intCast(column), @intCast(row), Color.rgba(@truncate(column * 3), @truncate(row * 4), 40, 255));
+    };
+    try doc.addLayer("Offset ink");
+    doc.layers.items[doc.active].offset_x = -5;
+    doc.layers.items[doc.active].offset_y = 3;
+    doc.layers.items[doc.active].opacity = 160;
+    doc.layers.items[doc.active].mode = .multiply;
+    for (0..55) |row| for (0..80) |column| {
+        if ((column * 5 + row) % 7 != 0) try doc.activePixels().set(@intCast(column), @intCast(row), Color.rgba(@truncate(column * 9), 120, @truncate(row * 6), 200));
+    };
+    try doc.addLayer("Group");
+    const group = doc.layers.items[doc.active].id;
+    doc.layers.items[doc.active].group = true;
+    doc.layers.items[doc.active].offset_x = 2;
+    doc.layers.items[doc.active].offset_y = -1;
+    doc.layers.items[doc.active].opacity = 200;
+    try doc.addLayer("Group child");
+    try doc.setParent(doc.active, group);
+    doc.layers.items[doc.active].offset_x = -3;
+    for (0..55) |row| for (0..80) |column| {
+        if ((column + row * 3) % 5 == 0) try doc.activePixels().set(@intCast(column), @intCast(row), Color.rgba(220, @truncate(row * 4), @truncate(column * 2), 170));
+    };
+    try doc.addLayer("Clipped");
+    doc.layers.items[doc.active].clipping = true;
+    doc.layers.items[doc.active].mode = .overlay;
+    try doc.activePixels().fill(Color.rgba(180, 60, 240, 230));
+
+    var full = try doc.composite();
+    defer full.deinit();
+    const regions = [_]Rect{
+        .{ .left = 0, .top = 0, .right = 80, .bottom = 55 },
+        .{ .left = 3, .top = 2, .right = 40, .bottom = 31 },
+        .{ .left = 31, .top = 30, .right = 79, .bottom = 55 },
+        .{ .left = 0, .top = 0, .right = 0, .bottom = 0 },
+        .{ .left = 79, .top = 54, .right = 80, .bottom = 55 },
+    };
+    for (regions) |region| {
+        var cropped = try doc.compositeRegion(region);
+        defer cropped.deinit();
+        const width: usize = @intCast(region.right - region.left);
+        const height: usize = @intCast(region.bottom - region.top);
+        for (0..height) |row| for (0..width) |column| {
+            const horizontal = region.left + @as(i32, @intCast(column));
+            const vertical = region.top + @as(i32, @intCast(row));
+            try std.testing.expectEqual(full.get(horizontal, vertical), cropped.get(horizontal, vertical));
+        };
+    }
+    try std.testing.expectError(error.InvalidRegion, doc.compositeRegion(.{ .left = -1, .top = 0, .right = 4, .bottom = 4 }));
+    try std.testing.expectError(error.InvalidRegion, doc.compositeRegion(.{ .left = 0, .top = 0, .right = 81, .bottom = 4 }));
+    try std.testing.expectError(error.InvalidRegion, doc.compositeRegion(.{ .left = 5, .top = 0, .right = 4, .bottom = 4 }));
 }

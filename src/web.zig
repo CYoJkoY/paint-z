@@ -180,7 +180,7 @@ fn strokePatch(document: core.Document, json: []const u8) ![]u8 {
     std.mem.writeInt(u32, bytes[8..12], @intCast(width), .little);
     std.mem.writeInt(u32, bytes[12..16], @intCast(height), .little);
     if (width != 0) {
-        var composite = try preview.editor.document.composite();
+        var composite = try preview.editor.document.compositeRegion(.{ .left = left, .top = top, .right = right, .bottom = bottom });
         defer composite.deinit();
         frontend.writeRgbaRegion(composite, @intCast(left), @intCast(top), @intCast(right), @intCast(bottom), bytes[16..]);
     }

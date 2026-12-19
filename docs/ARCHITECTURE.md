@@ -37,6 +37,12 @@ pixels. It clips translated tile pixels against the canvas before blending;
 empty layers and transparent regions therefore avoid per-pixel destination
 work while preserving blend and group-offset semantics.
 
+`compositeRegion` takes a canvas rectangle and restricts the same layer walk
+to the tiles and rows inside it, so a caller that needs only a changed area
+does not pay for the rest of the canvas. Group children, layer offsets, blend
+modes, opacity and clipping bases are unchanged; the returned surface keeps
+canvas coordinates. `composite` is the full-canvas case.
+
 Layers may also form groups: a layer with `group = true` carries no pixels of
 its own and composites its children recursively (`compositeChildren`), which
 may themselves be groups up to a depth of 32. Every layer has a stable `id` and
@@ -560,7 +566,8 @@ child layers are no longer separately editable in Paint.NET.
   result; ending a gesture or changing documents invalidates old responses.
   Stroke, pencil, erase and line previews use `pz_preview_stroke_patch` and
   return a little-endian canvas rectangle followed by tightly packed RGBA
-  pixels. The worker paints that rectangle and restores the previous preview
+  pixels, compositing only that rectangle instead of the full document. The
+  worker paints that rectangle and restores the previous preview
   rectangle from the committed `ImageData` when the brush moves or produces an
   empty patch. Other preview operations retain the full-canvas `pz_preview`
   response because their changed area is not cheaply known in advance.
