@@ -31,7 +31,8 @@ try {
       postMessage(message, transfer) {
         if (message.type !== 'dispose') window.previewCommands.push(message);
         if (message.type !== 'dispose' && window.holdPreviewDispatch) {
-          window.heldPreviewDispatches.push({ worker: this, message, transfer });
+          const snapshot = structuredClone(message, { transfer });
+          window.heldPreviewDispatches.push({ worker: this, message: snapshot, transfer: snapshot.project ? [snapshot.project] : [] });
           return;
         }
         super.postMessage(message, transfer);
