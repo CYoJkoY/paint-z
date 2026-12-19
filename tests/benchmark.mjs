@@ -71,7 +71,7 @@ function measure(name, run, iterations = 15) {
   const p95 = values[Math.min(values.length - 1, Math.ceil(values.length * 0.95) - 1)];
   console.log(`${name}: median=${median.toFixed(4)}ms p95=${p95.toFixed(4)}ms n=${iterations}`);
 }
-async function measureFreshFill(name, side, operation, iterations) {
+async function measureFreshFill(name, side, operation, iterations, lateDifference = false) {
   const isolated = await WebAssembly.instantiate(wasmModule, {});
   const isolatedWasm = isolated.exports;
   const isolatedCommand = (value) => {
@@ -93,6 +93,7 @@ async function measureFreshFill(name, side, operation, iterations) {
   const prepare = () => {
     isolatedCommand({ op: 'new', width: side, height: side });
     isolatedCommand({ op: 'rectangle', horizontal: 0, vertical: 0, right: side, bottom: side, filled: true, color: '#3677c8' });
+    if (lateDifference) isolatedCommand({ op: 'rectangle', horizontal: side - 1, vertical: side - 1, right: side, bottom: side, filled: true, color: '#3677c9' });
   };
   prepare();
   isolatedCommand(fill);
@@ -118,6 +119,7 @@ if (process.argv.includes('--selection-invert')) {
 if (process.argv.includes('--contiguous-fill')) {
   for (const side of [2048, 4096]) {
     await measureFreshFill(`contiguous wand ${side}x${side}`, side, 'select_wand', 7);
+    await measureFreshFill(`contiguous wand late difference ${side}x${side}`, side, 'select_wand', 7, true);
     await measureFreshFill(`contiguous bucket fill ${side}x${side}`, side, 'flood', 7);
   }
   wasm.pz_dispose();
@@ -253,6 +255,7 @@ measure('ellipse outline 512x512', () => { command({ op: 'ellipse', horizontal: 
 for (const side of [2048, 4096]) {
   const iterations = 3;
   await measureFreshFill(`contiguous wand ${side}x${side}`, side, 'select_wand', iterations);
+  await measureFreshFill(`contiguous wand late difference ${side}x${side}`, side, 'select_wand', iterations, true);
   await measureFreshFill(`contiguous bucket fill ${side}x${side}`, side, 'flood', iterations);
 }
 command({ op: 'new', width: 512, height: 512 });
