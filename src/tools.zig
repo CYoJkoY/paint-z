@@ -218,6 +218,7 @@ pub fn shape(surface: *Surface, bounds: Rect, kind: Shape, filled: bool, brush: 
             .rectangle => height / 2 - @abs(vertical - center_vertical),
             .ellipse => (vertical - center_vertical) / (height / 2),
         };
+        const vertical_distance_squared = if (kind == .ellipse) vertical_distance * vertical_distance else 0;
         var column = first_column;
         while (column < last_column) {
             // Pixels inside one tile row segment share a tile, so the segment is
@@ -230,7 +231,10 @@ pub fn shape(surface: *Surface, bounds: Rect, kind: Shape, filled: bool, brush: 
                 const horizontal: f64 = @as(f64, @floatFromInt(current)) + 0.5;
                 const distance = switch (kind) {
                     .rectangle => @min(width / 2 - @abs(horizontal - center_horizontal), vertical_distance),
-                    .ellipse => (1 - @sqrt(std.math.pow(f64, (horizontal - center_horizontal) / (width / 2), 2) + std.math.pow(f64, vertical_distance, 2))) * @min(width, height) / 2,
+                    .ellipse => blk: {
+                        const normalized_horizontal = (horizontal - center_horizontal) / (width / 2);
+                        break :blk (1 - @sqrt(normalized_horizontal * normalized_horizontal + vertical_distance_squared)) * @min(width, height) / 2;
+                    },
                 };
                 var coverage = std.math.clamp(distance + 0.5, 0, 1);
                 if (!filled) coverage *= std.math.clamp(brush.diameter + 0.5 - distance, 0, 1);
