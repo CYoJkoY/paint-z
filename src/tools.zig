@@ -517,6 +517,10 @@ pub fn floodFill(surface: *Surface, horizontal: i32, vertical: i32, brush: Brush
     if (horizontal < 0 or vertical < 0 or horizontal >= surface.width or vertical >= surface.height) return 0;
     if (brush.selection) |selection| if (!selection.contains(horizontal, vertical)) return 0;
     const target = surface.get(horizontal, vertical);
+    if (tolerance == 0 and brush.selection == null and brush.mask == null and surface.isUniform(target)) {
+        try surface.fill(brushResult(target, brush, brush.opacity));
+        return @as(usize, surface.width) * surface.height;
+    }
     const count = @as(usize, surface.width) * surface.height;
     const visited = try surface.allocator.alloc(bool, count);
     defer surface.allocator.free(visited);
@@ -922,6 +926,29 @@ test "full-width flood spans preserve every row across tile boundaries" {
     for (0..height) |row| for (0..width) |column| try surface.set(@intCast(column), @intCast(row), .{ .red = 34, .green = 119, .blue = 200, .alpha = 255 });
     try std.testing.expectEqual(@as(usize, width * height), try floodFill(&surface, 0, 0, .{ .color = Color.rgba(255, 153, 68, 255) }, 0));
     for (0..height) |row| for (0..width) |column| try std.testing.expect(surface.get(@intCast(column), @intCast(row)).eql(Color.rgba(255, 153, 68, 255)));
+}
+
+test "uniform zero-tolerance flood uses the same brush result across tiles" {
+    const width = 71;
+    const height = 39;
+    const original = Color.rgba(34, 119, 200, 255);
+    const cases = [_]Brush{
+        .{ .color = Color.rgba(230, 40, 120, 190), .opacity = 173 },
+        .{ .color = Color.rgba(12, 190, 70, 128), .opacity = 91, .erase = true },
+        .{ .color = .white, .opacity = 0 },
+    };
+    for (cases) |brush| {
+        var actual = try Surface.init(std.testing.allocator, width, height);
+        defer actual.deinit();
+        try actual.fill(original);
+        var expected = try actual.clone();
+        defer expected.deinit();
+        for (0..height) |row| for (0..width) |column| try apply(&expected, @intCast(column), @intCast(row), brush, 255);
+        try std.testing.expectEqual(@as(usize, width * height), try floodFill(&actual, 0, 0, brush, 0));
+        for (0..height) |row| for (0..width) |column| {
+            try std.testing.expect(expected.get(@intCast(column), @intCast(row)).eql(actual.get(@intCast(column), @intCast(row))));
+        };
+    }
 }
 
 test "span flood fill matches the per-pixel reference across tiles and clips" {

@@ -199,6 +199,22 @@ pub const Surface = struct {
         return count;
     }
 
+    pub fn isUniform(self: Surface, value: Color) bool {
+        for (self.tiles, 0..) |tile, index| {
+            const tile_row = index / self.columns;
+            const tile_column = index % self.columns;
+            const width = @min(tile_side, @as(usize, self.width) - tile_column * tile_side);
+            const height = @min(tile_side, @as(usize, self.height) - tile_row * tile_side);
+            const pixels = if (tile) |present| &present.pixels else null;
+            if (pixels) |tile_pixels| {
+                for (0..height) |row| for (tile_pixels[row * tile_side ..][0..width]) |pixel| {
+                    if (!pixel.eql(value)) return false;
+                };
+            } else if (!value.eql(.transparent)) return false;
+        }
+        return true;
+    }
+
     pub fn hasAllocatedTile(self: Surface, index: usize) bool {
         return index < self.tiles.len and self.tiles[index] != null;
     }
