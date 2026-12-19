@@ -113,20 +113,30 @@ fn filterRow(filter: u8, row: []const u8, previous: []const u8, out: []u8) void 
 }
 
 fn bestFilter(row: []const u8, previous: []const u8) u8 {
-    var scores: [5]u64 = @splat(0);
-    for (row, 0..) |current, index| {
-        const left: u8 = if (index >= 4) row[index - 4] else 0;
-        const above: u8 = previous[index];
-        const corner: u8 = if (index >= 4) previous[index - 4] else 0;
-        scores[0] += magnitude[current];
-        scores[1] += magnitude[current -% left];
-        scores[2] += magnitude[current -% above];
-        scores[3] += magnitude[current -% @as(u8, @intCast((@as(u16, left) + above) / 2))];
-        scores[4] += magnitude[current -% paeth(left, above, corner)];
-    }
     var best: u8 = 0;
-    for (scores[1..], 1..) |score, filter| {
-        if (score < scores[best]) best = @intCast(filter);
+    var best_score: u64 = 0;
+    for (row) |current| best_score += magnitude[current];
+
+    for (1..5) |filter| {
+        var score: u64 = 0;
+        for (row, 0..) |current, index| {
+            const left: u8 = if (index >= 4) row[index - 4] else 0;
+            const above: u8 = previous[index];
+            const corner: u8 = if (index >= 4) previous[index - 4] else 0;
+            const prediction: u8 = switch (filter) {
+                1 => left,
+                2 => above,
+                3 => @intCast((@as(u16, left) + above) / 2),
+                4 => paeth(left, above, corner),
+                else => unreachable,
+            };
+            score += magnitude[current -% prediction];
+            if (score >= best_score) break;
+        }
+        if (score < best_score) {
+            best = @intCast(filter);
+            best_score = score;
+        }
     }
     return best;
 }
@@ -564,6 +574,9 @@ test "PNG row filter choice matches the per-filter reference scan" {
     var generator: std.Random.DefaultPrng = .init(7);
     var row: [97 * 4]u8 = undefined;
     var previous: [97 * 4]u8 = undefined;
+    @memset(&row, 0);
+    @memset(&previous, 0);
+    try std.testing.expectEqual(@as(u8, 0), bestFilter(&row, &previous));
     for (0..20) |_| {
         generator.random().bytes(&row);
         generator.random().bytes(&previous);
