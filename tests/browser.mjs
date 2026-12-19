@@ -49,10 +49,27 @@ try {
       return true;
     };
   });
-  await page.goto(`http://127.0.0.1:${port}`);
+  let resumeWasmRequest;
+  const wasmRequestGate = new Promise((resolve) => { resumeWasmRequest = resolve; });
+  await page.route('**/paint-z.wasm', async (route) => {
+    await wasmRequestGate;
+    await route.continue();
+  });
+  await page.goto(`http://127.0.0.1:${port}`, { waitUntil: 'commit' });
+  await page.waitForFunction(() => typeof window.paintZ?.registerTool === 'function');
+  await page.evaluate(() => {
+    window.earlyExtensionSelections = 0;
+    window.unregisterEarlyExtension = window.paintZ.registerTool({ id: 'early-browser-test-tool', label: '早期扩展', select: () => window.earlyExtensionSelections++ });
+  });
+  resumeWasmRequest();
   await page.waitForFunction(() => typeof window.paintZ?.getState === 'function');
   const state = () => page.evaluate(() => window.paintZ.getState());
   const command = (operation) => page.evaluate((operation) => window.paintZ.command(operation), operation);
+  await page.locator('[data-tool="early-browser-test-tool"]').click();
+  assert.equal(await page.evaluate(() => window.earlyExtensionSelections), 1, 'a tool registered before Wasm initialization becomes selectable');
+  await page.evaluate(() => { window.unregisterEarlyExtension(); window.unregisterEarlyExtension(); });
+  assert.equal(await page.locator('[data-tool="early-browser-test-tool"]').count(), 0, 'an early extension is removed from the toolbox');
+  assert.equal(await page.locator('[data-tool="hand"]').count(), 1, 'unregistering an early extension preserves the final built-in tool');
   assert.equal((await state()).width, 800);
   const jpegBytes = await page.evaluate(async () => {
     const source = document.createElement('canvas');
