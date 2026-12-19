@@ -580,8 +580,9 @@ child layers are no longer separately editable in Paint.NET.
   `pz_render_refresh` composites once and caches the matching histogram for
   the next `pz_histogram` call; `pz_render_refresh_mode(0)` requests the
   composite-only variant. The cache is dropped on edits, document switches
-  and dispose. Browser commands that only change layer metadata use that
-  variant. `pz_mask` exports only the
+  and dispose. Copy and layer selection, rename, or lock updates reuse the
+  committed canvas and selection outline while refreshing editor state.
+  `pz_mask` exports only the
   selection surface's allocated tiles, and
   the browser skips it entirely when the document has no selection.
   `pz_render` exports the composite to RGBA by visiting only allocated
