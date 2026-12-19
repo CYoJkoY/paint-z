@@ -57,6 +57,7 @@ const tools = [
   ['ellipse', '椭圆', '', '○'], ['select_rectangle', '矩形选区', 'S', '▧'], ['select_ellipse', '椭圆选区', '', '◌'], ['select_lasso', '套索', 'L', '⌁'],
   ['select_wand', '魔棒', 'W', '\u2727'], ['text', '文字', 'T', 'T'], ['clone_stamp', '仿制图章', 'C', '\u265F'], ['heal', '修复画笔', '', '\u271A'], ['smudge', '涂抹', '', '≈'], ['dodge', '明暗', 'O', '◐'], ['liquify', '液化', 'Q', '◈'], ['move_pixels', '移动像素', 'M', '↔'], ['move_selection', '移动选区', 'V', '⬚'], ['perspective', '透视变形', '', '◇'], ['grid_warp', '网格变形', '', '▦'], ['hand', '抓手', 'H', '\u270B'],
 ];
+const brushPathTools = new Set(['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify']);
 const blendNames = {
   normal: '正常', multiply: '正片叠底', additive: '相加', color_burn: '颜色加深', color_dodge: '颜色减淡', reflect: '反射', glow: '发光', overlay: '叠加',
   difference: '差值', negation: '反色', lighten: '变亮', darken: '变暗', screen: '滤色', xor: '异或', hard_light: '强光', soft_light: '柔光', exclusion: '排除', subtract: '减去', divide: '划分', linear_burn: '线性加深',
@@ -487,31 +488,30 @@ function drawOverlay() {
   } else overlayStaticKey = null;
   overlayContext.lineWidth = 1 / zoom;
   if (gesture && !gesture.pan) {
-    const operation = gestureCommand();
-    if (['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify'].includes(gesture.tool)) {
-      overlayContext.beginPath();
-      gesture.points.forEach((point, index) => overlayContext[index ? 'lineTo' : 'moveTo'](point.horizontal, point.vertical));
+    if (brushPathTools.has(gesture.tool)) {
       overlayContext.lineCap = 'round';
       overlayContext.lineJoin = 'round';
       overlayContext.lineWidth = Math.max(1 / zoom, gesture.settings.diameter);
       overlayContext.globalAlpha = Math.max(0.12, gesture.settings.opacity / 255 * 0.55);
       overlayContext.strokeStyle = gesture.tool === 'erase' ? '#ffffff' : gesture.settings.color;
-      overlayContext.stroke();
+      overlayContext.stroke(gesture.overlayPath);
       overlayContext.globalAlpha = 1;
-    }
-    overlayContext.strokeStyle = '#d23e36';
-    overlayContext.setLineDash([5 / zoom, 3 / zoom]);
-    if (gesture.tool === 'select_lasso') {
-      overlayContext.beginPath();
-      gesture.points.forEach((point, index) => overlayContext[index ? 'lineTo' : 'moveTo'](point.horizontal, point.vertical));
-      overlayContext.closePath(); overlayContext.stroke();
     } else if (gesture.tool.startsWith('select_')) {
-      overlayContext.beginPath();
-      if (gesture.tool === 'select_ellipse') overlayContext.ellipse((operation.horizontal + operation.right) / 2, (operation.vertical + operation.bottom) / 2, (operation.right - operation.horizontal) / 2, (operation.bottom - operation.vertical) / 2, 0, 0, Math.PI * 2);
-      else overlayContext.rect(operation.horizontal, operation.vertical, operation.right - operation.horizontal, operation.bottom - operation.vertical);
-      overlayContext.stroke();
+      overlayContext.strokeStyle = '#d23e36';
+      overlayContext.setLineDash([5 / zoom, 3 / zoom]);
+      if (gesture.tool === 'select_lasso') {
+        const outline = new Path2D(gesture.overlayPath);
+        outline.closePath();
+        overlayContext.stroke(outline);
+      } else {
+        const operation = gestureCommand();
+        overlayContext.beginPath();
+        if (gesture.tool === 'select_ellipse') overlayContext.ellipse((operation.horizontal + operation.right) / 2, (operation.vertical + operation.bottom) / 2, (operation.right - operation.horizontal) / 2, (operation.bottom - operation.vertical) / 2, 0, 0, Math.PI * 2);
+        else overlayContext.rect(operation.horizontal, operation.vertical, operation.right - operation.horizontal, operation.bottom - operation.vertical);
+        overlayContext.stroke();
+      }
+      overlayContext.setLineDash([]);
     }
-    overlayContext.setLineDash([]);
   }
   if (currentTool === 'gradient' && gradientHandles && !gesture) {
     const { start, end } = gradientHandles;
@@ -574,7 +574,7 @@ function drawOverlay() {
     overlayContext.lineTo(cloneSource.horizontal, cloneSource.vertical + 6 / zoom);
     overlayContext.stroke();
   }
-  if (hoverPosition && !gesture && ['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify'].includes(currentTool)) {
+  if (hoverPosition && !gesture && brushPathTools.has(currentTool)) {
     const radius = Math.max(0.5, +element('diameter').value / 2);
     overlayContext.beginPath();
     overlayContext.arc(hoverPosition.horizontal, hoverPosition.vertical, radius, 0, Math.PI * 2);
@@ -912,7 +912,9 @@ overlay.addEventListener('pointerdown', (event) => {
   const gradientOptions = gradientHandle ? gradientHandles.options : null;
   const settings = brushSettings();
   if (gradientOptions) Object.assign(settings, { color: gradientOptions.color, secondary: gradientOptions.secondary, gradient_kind: gradientOptions.gradient_kind });
-  gesture = { pointer: event.pointerId, tool: currentTool, operation: tonalBurn ? 'burn' : currentTool, points, settings, gradientHandle, gradientOptions, bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, gridColumns: gridSubdivision, gridRows: gridSubdivision, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey && !tonalDirection ? 'subtract' : event.shiftKey ? 'add' : element('combine').value, previewSession: ++previewSession };
+  const overlayPath = brushPathTools.has(currentTool) || currentTool === 'select_lasso' ? new Path2D() : null;
+  overlayPath?.moveTo(start.horizontal, start.vertical);
+  gesture = { pointer: event.pointerId, tool: currentTool, operation: tonalBurn ? 'burn' : currentTool, points, overlayPath, settings, gradientHandle, gradientOptions, bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, gridColumns: gridSubdivision, gridRows: gridSubdivision, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey && !tonalDirection ? 'subtract' : event.shiftKey ? 'add' : element('combine').value, previewSession: ++previewSession };
   queuePreview();
 });
 
@@ -940,7 +942,10 @@ overlay.addEventListener('pointermove', (event) => {
     changed = true;
     if (gesture.gradientHandle === 'start') gesture.points[0] = next;
     else if (gesture.gradientHandle === 'end') gesture.points[1] = next;
-    else if (['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify', 'select_lasso'].includes(gesture.tool)) gesture.points.push(next);
+    else if (gesture.overlayPath) {
+      gesture.points.push(next);
+      gesture.overlayPath.lineTo(next.horizontal, next.vertical);
+    }
     else gesture.points = [gesture.points[0], next];
   }
   if (changed) queuePreview();

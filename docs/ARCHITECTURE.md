@@ -570,6 +570,9 @@ child layers are no longer separately editable in Paint.NET.
   overlay redraws do not rescan the selection mask. Idle
   pointer hover redraws are coalesced with `requestAnimationFrame`, keeping
   bursts of pointer events to at most one full overlay redraw per frame.
+  Brush and lasso gestures append new samples to a gesture-local `Path2D`
+  rather than replaying previous samples in JavaScript on each redraw. The
+  lasso draws a closed copy so that subsequent samples extend its open path.
   Canvas rulers are redrawn only when document dimensions or zoom changes;
   ordinary edits skip their unchanged layout and tick rendering.
   `pz_render_refresh` composites once and
