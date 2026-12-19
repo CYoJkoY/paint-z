@@ -107,6 +107,15 @@ the mask as an optional clip, so a selection gates all edits without special
 cases in each tool. Selection bounds scan nonzero coverage only in allocated
 mask tiles that could extend the current bounds.
 
+Contiguous wand and bucket fills traverse connected regions as horizontal spans.
+Each discovered span is marked in a per-pixel visited bitmap, while adjacent
+rows are scanned only across the span's horizontal extent. Wand spans write
+white coverage through tile-row slices; bucket spans mutate each tile-row slice
+in place while preserving color tolerance, selection and mask clipping, brush
+opacity, and erase behavior. The visited bitmap uses one byte per canvas pixel;
+the span stack grows with the connected region's row runs rather than its pixel
+count.
+
 ## Text
 
 `Text` (`src/text.zig`) stores the source string, position, size and colour; a

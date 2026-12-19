@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { histogram } from '../web/histogram.js';
 import { deriveHistoryLayout } from '../web/history-layout.js';
 
-const { instance } = await WebAssembly.instantiate(await readFile('zig-out/web/paint-z.wasm'), {});
+const wasmModule = await WebAssembly.compile(await readFile('zig-out/web/paint-z.wasm'));
+const instance = await WebAssembly.instantiate(wasmModule, {});
 const wasm = instance.exports;
 const decoder = new TextDecoder();
 function result() {
@@ -69,6 +70,35 @@ function measure(name, run, iterations = 15) {
   const median = values[Math.floor(values.length / 2)];
   const p95 = values[Math.min(values.length - 1, Math.ceil(values.length * 0.95) - 1)];
   console.log(`${name}: median=${median.toFixed(4)}ms p95=${p95.toFixed(4)}ms n=${iterations}`);
+}
+async function measureFreshFill(name, side, operation, iterations) {
+  const values = [];
+  for (let index = 0; index < iterations; index += 1) {
+    const isolated = await WebAssembly.instantiate(wasmModule, {});
+    const isolatedWasm = isolated.exports;
+    const isolatedCommand = (value) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(value));
+      const pointer = isolatedWasm.pz_alloc(bytes.length);
+      if (!pointer) throw new Error('Wasm allocation failed');
+      try {
+        new Uint8Array(isolatedWasm.memory.buffer, pointer, bytes.length).set(bytes);
+        if (!isolatedWasm.pz_apply(pointer, bytes.length, 0, 0)) {
+          throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+        }
+      } finally {
+        isolatedWasm.pz_free(pointer, bytes.length);
+      }
+    };
+    isolatedCommand({ op: 'new', width: side, height: side });
+    isolatedCommand({ op: 'rectangle', horizontal: 0, vertical: 0, right: side, bottom: side, filled: true, color: '#3677c8' });
+    const start = performance.now();
+    isolatedCommand(operation === 'flood'
+      ? { op: operation, horizontal: 0, vertical: 0, tolerance: 0, color: '#ff9944' }
+      : { op: operation, horizontal: 0, vertical: 0, tolerance: 0 });
+    values.push(performance.now() - start);
+  }
+  values.sort((left, right) => left - right);
+  console.log(`${name}: median=${values[Math.floor(values.length / 2)].toFixed(4)}ms n=${iterations}`);
 }
 
 function referenceHistogram(pixels) {
@@ -187,6 +217,11 @@ measure('400-point stroke 512x512', () => { command(longStroke); command({ op: '
 command({ op: 'new', width: 512, height: 512 });
 measure('filled rectangle 512x512', () => { command({ op: 'rectangle', horizontal: 32, vertical: 32, right: 480, bottom: 480, filled: true, color: '#3677c8' }); command({ op: 'undo' }); }, 10);
 measure('ellipse outline 512x512', () => { command({ op: 'ellipse', horizontal: 32, vertical: 32, right: 480, bottom: 480, filled: false, diameter: 9, color: '#36c877' }); command({ op: 'undo' }); }, 10);
+for (const side of [2048, 4096]) {
+  const iterations = side === 4096 ? 1 : 3;
+  await measureFreshFill(`contiguous wand ${side}x${side}`, side, 'select_wand', iterations);
+  await measureFreshFill(`contiguous bucket fill ${side}x${side}`, side, 'flood', iterations);
+}
 command({ op: 'new', width: 512, height: 512 });
 command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 512, bottom: 512, filled: true, color: '#3677c8' });
 measure('vignette effect 512x512', () => { command({ op: 'effect', effect: 'vignette', amount: 0.75 }); command({ op: 'undo' }); }, 10);
