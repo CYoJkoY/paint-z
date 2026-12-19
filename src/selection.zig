@@ -232,9 +232,16 @@ pub const Selection = struct {
             const top = index / self.mask.columns * tile_side;
             const width = @min(tile_side, @as(usize, self.mask.width) - left);
             const height = @min(tile_side, @as(usize, self.mask.height) - top);
+            const has_source = self.mask.tiles[index] != null;
             const pixels = try self.mask.writableTile(index);
-            for (0..height) |row| {
-                for (pixels[row * tile_side ..][0..width]) |*pixel| pixel.* = .{ .alpha = 255 - pixel.alpha };
+            if (has_source) {
+                for (0..height) |row| {
+                    for (pixels[row * tile_side ..][0..width]) |*pixel| pixel.* = .{ .alpha = 255 - pixel.alpha };
+                }
+            } else if (width == tile_side and height == tile_side) {
+                @memset(pixels, .{ .alpha = 255 });
+            } else {
+                for (0..height) |row| @memset(pixels[row * tile_side ..][0..width], .{ .alpha = 255 });
             }
         }
     }

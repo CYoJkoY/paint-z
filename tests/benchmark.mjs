@@ -331,17 +331,22 @@ measure('editor state 4096x4096 with full selection', () => check(wasm.pz_state(
 assert.deepEqual(JSON.parse(decoder.decode(result())).bounds, { left: 0, top: 0, right: 4096, bottom: 4096 });
 function measureSelectionInversion() {
   for (const side of [2048, 4096]) {
-    const values = [];
-    for (let iteration = -2; iteration < 7; iteration += 1) {
-      command({ op: 'new', width: side, height: side });
-      command({ op: 'select_rectangle', horizontal: 32, vertical: 32, right: 96, bottom: 96 });
-      const start = performance.now();
-      command({ op: 'select_invert' });
-      const elapsed = performance.now() - start;
-      if (iteration >= 0) values.push(elapsed);
+    for (const [name, prepare] of [
+      ['sparse', () => command({ op: 'select_rectangle', horizontal: 32, vertical: 32, right: 96, bottom: 96 })],
+      ['full', () => command({ op: 'select_all' })],
+    ]) {
+      const values = [];
+      for (let iteration = -2; iteration < 7; iteration += 1) {
+        command({ op: 'new', width: side, height: side });
+        prepare();
+        const start = performance.now();
+        command({ op: 'select_invert' });
+        const elapsed = performance.now() - start;
+        if (iteration >= 0) values.push(elapsed);
+      }
+      values.sort((left, right) => left - right);
+      console.log(`selection invert ${name} ${side}x${side}: median=${values[3].toFixed(4)}ms min=${values[0].toFixed(4)}ms n=7`);
     }
-    values.sort((left, right) => left - right);
-    console.log(`selection invert ${side}x${side}: median=${values[3].toFixed(4)}ms min=${values[0].toFixed(4)}ms n=7`);
   }
 }
 measureSelectionInversion();
