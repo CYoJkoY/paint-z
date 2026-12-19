@@ -164,27 +164,108 @@ pub fn levelsTable(black: u8, white: u8, gamma: f64) ![256]u8 {
     return table;
 }
 
+fn applyPointwise(source: Surface, kind: Kind, options: Options, selection: ?*const Selection, table: *const [256]u8) !Surface {
+    var result = try source.clone();
+    errdefer result.deinit();
+    const hue_angle = options.amount * std.math.pi / 180;
+    const hue_cosine = @cos(hue_angle);
+    const hue_sine = @sin(hue_angle);
+    for (source.tiles, 0..) |source_tile, tile_index| {
+        const present = source_tile orelse continue;
+        const mask_tile = if (selection) |mask| mask.mask.tiles[tile_index] else null;
+        if (selection != null and mask_tile == null) continue;
+        const tile_column = tile_index % source.columns;
+        const tile_row = tile_index / source.columns;
+        const left = tile_column * tile_side;
+        const top = tile_row * tile_side;
+        const width = @min(tile_side, @as(usize, source.width) - left);
+        const height = @min(tile_side, @as(usize, source.height) - top);
+        for (0..height) |row| {
+            const source_row = present.pixels[row * tile_side ..][0..width];
+            const output_row = try result.rowSlice(tile_index, row, 0, width);
+            for (source_row, output_row, 0..) |original, *output, column| {
+                const coverage = if (mask_tile) |mask| mask.pixels[row * tile_side + column].alpha else 255;
+                if (coverage == 0) continue;
+                var value = original;
+                const red: f64 = @floatFromInt(original.red);
+                const green: f64 = @floatFromInt(original.green);
+                const blue: f64 = @floatFromInt(original.blue);
+                const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+                switch (kind) {
+                    .curves, .levels => inline for (.{ "red", "green", "blue" }) |field| {
+                        if (kind == .levels or options.channel == .rgb or std.mem.eql(u8, @tagName(options.channel), field)) @field(value, field) = table.*[@field(original, field)];
+                    },
+                    .invert => {
+                        value.red = 255 - original.red;
+                        value.green = 255 - original.green;
+                        value.blue = 255 - original.blue;
+                    },
+                    .grayscale => {
+                        value.red = byte(luminance);
+                        value.green = value.red;
+                        value.blue = value.red;
+                    },
+                    .sepia => {
+                        value.red = byte(0.393 * red + 0.769 * green + 0.189 * blue);
+                        value.green = byte(0.349 * red + 0.686 * green + 0.168 * blue);
+                        value.blue = byte(0.272 * red + 0.534 * green + 0.131 * blue);
+                    },
+                    .hue => {
+                        value.red = byte((0.213 + hue_cosine * 0.787 - hue_sine * 0.213) * red + (0.715 - hue_cosine * 0.715 - hue_sine * 0.715) * green + (0.072 - hue_cosine * 0.072 + hue_sine * 0.928) * blue);
+                        value.green = byte((0.213 - hue_cosine * 0.213 + hue_sine * 0.143) * red + (0.715 + hue_cosine * 0.285 + hue_sine * 0.140) * green + (0.072 - hue_cosine * 0.072 - hue_sine * 0.283) * blue);
+                        value.blue = byte((0.213 - hue_cosine * 0.213 - hue_sine * 0.787) * red + (0.715 - hue_cosine * 0.715 + hue_sine * 0.715) * green + (0.072 + hue_cosine * 0.928 + hue_sine * 0.072) * blue);
+                    },
+                    else => inline for (.{ "red", "green", "blue" }) |field| {
+                        const channel: f64 = @floatFromInt(@field(original, field));
+                        @field(value, field) = byte(switch (kind) {
+                            .brightness => channel + options.amount,
+                            .contrast => (channel - 127.5) * @max(0, 1 + options.amount / 100) + 127.5,
+                            .saturation => luminance + (channel - luminance) * @max(0, options.amount),
+                            .gamma => 255 * std.math.pow(f64, channel / 255, 1 / options.amount),
+                            .threshold => if (luminance >= options.amount) @as(f64, 255) else 0,
+                            .posterize => @round(channel / 255 * (options.amount - 1)) * 255 / (options.amount - 1),
+                            else => unreachable,
+                        });
+                    },
+                }
+                output.* = mix(original, value, coverage);
+            }
+        }
+    }
+    return result;
+}
+
 fn applyVignette(source: Surface, options: Options, selection: ?*const Selection) !Surface {
     var result = try source.clone();
     errdefer result.deinit();
-    for (0..source.height) |row| {
-        const normalized_vertical = (@as(f64, @floatFromInt(row)) + 0.5) / @as(f64, @floatFromInt(source.height)) * 2 - 1;
-        const vertical_squared = normalized_vertical * normalized_vertical;
-        for (0..source.width) |column| {
-            const horizontal: i32 = @intCast(column);
-            const vertical: i32 = @intCast(row);
-            const coverage = if (selection) |mask| mask.coverage(horizontal, vertical) else 255;
-            if (coverage == 0) continue;
-            const original = source.get(horizontal, vertical);
-            const normalized_horizontal = (@as(f64, @floatFromInt(column)) + 0.5) / @as(f64, @floatFromInt(source.width)) * 2 - 1;
-            const factor = @max(0, 1 - options.amount * (normalized_horizontal * normalized_horizontal + vertical_squared));
-            const value = Color.rgba(
-                byte(@as(f64, @floatFromInt(original.red)) * factor),
-                byte(@as(f64, @floatFromInt(original.green)) * factor),
-                byte(@as(f64, @floatFromInt(original.blue)) * factor),
-                original.alpha,
-            );
-            try result.set(horizontal, vertical, mix(original, value, coverage));
+    for (source.tiles, 0..) |source_tile, tile_index| {
+        const present = source_tile orelse continue;
+        const mask_tile = if (selection) |mask| mask.mask.tiles[tile_index] else null;
+        if (selection != null and mask_tile == null) continue;
+        const tile_column = tile_index % source.columns;
+        const tile_row = tile_index / source.columns;
+        const left = tile_column * tile_side;
+        const top = tile_row * tile_side;
+        const width = @min(tile_side, @as(usize, source.width) - left);
+        const height = @min(tile_side, @as(usize, source.height) - top);
+        for (0..height) |row| {
+            const normalized_vertical = (@as(f64, @floatFromInt(top + row)) + 0.5) / @as(f64, @floatFromInt(source.height)) * 2 - 1;
+            const vertical_squared = normalized_vertical * normalized_vertical;
+            const source_row = present.pixels[row * tile_side ..][0..width];
+            const output_row = try result.rowSlice(tile_index, row, 0, width);
+            for (source_row, output_row, 0..) |original, *output, column| {
+                const coverage = if (mask_tile) |mask| mask.pixels[row * tile_side + column].alpha else 255;
+                if (coverage == 0) continue;
+                const normalized_horizontal = (@as(f64, @floatFromInt(left + column)) + 0.5) / @as(f64, @floatFromInt(source.width)) * 2 - 1;
+                const factor = @max(0, 1 - options.amount * (normalized_horizontal * normalized_horizontal + vertical_squared));
+                const value = Color.rgba(
+                    byte(@as(f64, @floatFromInt(original.red)) * factor),
+                    byte(@as(f64, @floatFromInt(original.green)) * factor),
+                    byte(@as(f64, @floatFromInt(original.blue)) * factor),
+                    original.alpha,
+                );
+                output.* = mix(original, value, coverage);
+            }
         }
     }
     return result;
@@ -201,6 +282,10 @@ pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const S
     if (kind == .vignette) return applyVignette(source, options, selection);
     if (kind == .gamma and (options.amount <= 0 or options.amount > 10)) return error.InvalidEffectOptions;
     if (kind == .posterize and (options.amount < 2 or options.amount > 256)) return error.InvalidEffectOptions;
+    if (switch (kind) {
+        .curves, .levels, .invert, .grayscale, .sepia, .brightness, .contrast, .saturation, .hue, .gamma, .threshold, .posterize => true,
+        else => false,
+    }) return applyPointwise(source, kind, options, selection, &table);
     var result = try source.clone();
     errdefer result.deinit();
     var generator: std.Random.DefaultPrng = .init(options.seed);
@@ -293,9 +378,37 @@ test "effect pipeline preserves source, selection and alpha; seeded noise repeat
     try std.testing.expect(first.get(0, 0).eql(second.get(0, 0)));
 }
 
+test "pointwise effects preserve tile boundaries and selection coverage" {
+    var source = try Surface.init(std.testing.allocator, 65, 34);
+    defer source.deinit();
+    for (0..source.height) |row| for (0..source.width) |column| {
+        try source.set(@intCast(column), @intCast(row), Color.rgba(@truncate(20 + column), @truncate(40 + row), @truncate(80 + column + row), @truncate(64 + (column * 3 + row * 5) % 192)));
+    };
+    var selection = try Selection.init(std.testing.allocator, source.width, source.height);
+    defer selection.deinit();
+    try selection.mask.set(0, 0, .{ .alpha = 255 });
+    try selection.mask.set(31, 1, .{ .alpha = 128 });
+    try selection.mask.set(32, 0, .{ .alpha = 64 });
+    try selection.mask.set(64, 33, .{ .alpha = 192 });
+    var adjusted = try apply(source, .brightness, .{ .amount = 20 }, &selection);
+    defer adjusted.deinit();
+    for (0..source.height) |row| for (0..source.width) |column| {
+        const original = source.get(@intCast(column), @intCast(row));
+        const value = Color.rgba(byte(@as(f64, @floatFromInt(original.red)) + 20), byte(@as(f64, @floatFromInt(original.green)) + 20), byte(@as(f64, @floatFromInt(original.blue)) + 20), original.alpha);
+        const expected = mix(original, value, selection.coverage(@intCast(column), @intCast(row)));
+        try std.testing.expectEqual(expected, adjusted.get(@intCast(column), @intCast(row)));
+    };
+    var inverted = try apply(source, .invert, .{}, null);
+    defer inverted.deinit();
+    for ([_][2]i32{ .{ 0, 0 }, .{ 31, 1 }, .{ 32, 0 }, .{ 64, 33 } }) |point| {
+        const original = source.get(point[0], point[1]);
+        try std.testing.expectEqual(Color.rgba(255 - original.red, 255 - original.green, 255 - original.blue, original.alpha), inverted.get(point[0], point[1]));
+    }
+}
+
 test "vignette attenuation matches the per-channel reference" {
-    const width = 7;
-    const height = 5;
+    const width = 65;
+    const height = 34;
     const amount = 0.75;
     var source = try Surface.init(std.testing.allocator, width, height);
     defer source.deinit();

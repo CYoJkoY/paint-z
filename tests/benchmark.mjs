@@ -133,6 +133,7 @@ measure('ellipse outline 512x512', () => { command({ op: 'ellipse', horizontal: 
 command({ op: 'new', width: 512, height: 512 });
 command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 512, bottom: 512, filled: true, color: '#3677c8' });
 measure('vignette effect 512x512', () => { command({ op: 'effect', effect: 'vignette', amount: 0.75 }); command({ op: 'undo' }); }, 10);
+measure('brightness effect 512x512', () => { command({ op: 'effect', effect: 'brightness', amount: 20 }); command({ op: 'undo' }); }, 10);
 measureEditing();
 command({ op: 'new', width: 4096, height: 4096 });
 command({ op: 'select_rectangle', horizontal: 32, vertical: 32, right: 96, bottom: 96 });
