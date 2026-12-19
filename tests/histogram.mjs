@@ -25,4 +25,8 @@ for (let index = 0; index < pixels.length; index += 1) {
 
 assert.deepEqual(histogram(pixels), referenceHistogram(pixels));
 assert.deepEqual(histogram(new Uint8Array()), referenceHistogram(new Uint8Array()));
+const unaligned = new Uint8Array(pixels.length + 1);
+unaligned.set(pixels, 1);
+assert.deepEqual(histogram(unaligned.subarray(1)), referenceHistogram(pixels));
+assert.deepEqual(histogram(pixels.subarray(0, pixels.length - 1)), referenceHistogram(pixels.subarray(0, pixels.length - 1)));
 console.log('PASS: preview histogram matches the reference for random RGBA pixels');
