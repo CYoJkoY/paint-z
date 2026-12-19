@@ -126,16 +126,16 @@ function send(command, rgba, preview = false) {
 }
 
 function command(command, rgba, message) {
-  const updatesHistogram = commandChangesHistogram(command);
+  const renderImage = commandChangesImage(command);
   try {
     invalidatePreview();
     send(command, rgba);
-    histogramDirty ||= updatesHistogram;
+    histogramDirty ||= renderImage;
     if (command.op === 'new') clearHistoryCache();
     if (['undo', 'redo', 'history_jump'].includes(command.op)) gradientHandles = null;
     if (command.op !== 'copy') markEdited();
     cloneOffset = ['clone_stamp', 'heal'].includes(command.op) ? cloneOffset : null;
-    refresh();
+    refresh(renderImage);
     status(message || '就绪 · 拖动画布使用工具');
     scheduleSessionSave();
     return true;
@@ -146,37 +146,43 @@ function command(command, rgba, message) {
   }
 }
 
-function commandChangesHistogram(value) {
+function commandChangesImage(value) {
   if (value.op === 'copy') return false;
   if (value.op !== 'layer') return true;
-  return ['visible', 'mode', 'opacity', 'offset_x', 'offset_y', 'parent', 'ungroup', 'clipping'].some((key) => Object.hasOwn(value, key));
+  return Object.keys(value).some((key) => !['op', 'index', 'name', 'locked'].includes(key));
 }
 
-function refresh() {
+function refresh(renderImage = true) {
   check(wasm.pz_state());
   state = JSON.parse(decoder.decode(resultBytes()));
-  check(wasm.pz_render_refresh_mode(histogramDirty ? 1 : 0));
-  if (!committedImage || committedImage.width !== state.width || committedImage.height !== state.height) {
-    committedImage = new ImageData(state.width, state.height);
+  if (renderImage || histogramDirty || !committedImage) {
+    check(wasm.pz_render_refresh_mode(histogramDirty ? 1 : 0));
+    if (!committedImage || committedImage.width !== state.width || committedImage.height !== state.height) {
+      committedImage = new ImageData(state.width, state.height);
+    }
+    committedImage.data.set(resultView());
+    if (state.selection) {
+      check(wasm.pz_mask());
+      selectionMask = resultBytes();
+    } else selectionMask = null;
+    selectionOutline = state.selection ? buildSelectionOutline() : null;
+    overlayStaticKey = null;
+    if (histogramDirty) {
+      drawHistogram();
+      histogramDirty = false;
+    }
+    if (canvas.width !== state.width || canvas.height !== state.height) {
+      canvas.width = overlay.width = state.width;
+      canvas.height = overlay.height = state.height;
+      cloneSource = cloneOffset = null;
+      gradientHandles = null;
+    }
+    restoreImage();
+  } else if (displayedPreviewRegion) {
+    const { left, top, width, height } = displayedPreviewRegion;
+    context.putImageData(committedImage, 0, 0, left, top, width, height);
+    displayedPreviewRegion = null;
   }
-  committedImage.data.set(resultView());
-  if (state.selection) {
-    check(wasm.pz_mask());
-    selectionMask = resultBytes();
-  } else selectionMask = null;
-  selectionOutline = state.selection ? buildSelectionOutline() : null;
-  overlayStaticKey = null;
-  if (histogramDirty) {
-    drawHistogram();
-    histogramDirty = false;
-  }
-  if (canvas.width !== state.width || canvas.height !== state.height) {
-    canvas.width = overlay.width = state.width;
-    canvas.height = overlay.height = state.height;
-    cloneSource = cloneOffset = null;
-    gradientHandles = null;
-  }
-  restoreImage();
   layoutCanvas();
   updateLayers();
   element('dimensions').textContent = `${state.width} × ${state.height}`;

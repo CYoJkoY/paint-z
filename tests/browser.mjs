@@ -940,6 +940,22 @@ try {
   assert.equal((await state()).height, 20, 'active document recovers after reload');
   const recoveredPixel = await page.evaluate(() => [...document.querySelector('#canvas').getContext('2d').getImageData(5, 6, 1, 1).data]);
   assert.deepEqual(recoveredPixel, [39, 164, 92, 255], 'unsaved pixels recover from IndexedDB session snapshot');
+  const canvasRefreshes = await page.evaluate(() => {
+    const brush = document.getElementById('canvas').getContext('2d');
+    const putImageData = brush.putImageData;
+    const pixel = () => [...brush.getImageData(5, 6, 1, 1).data];
+    let writes = 0;
+    brush.putImageData = (...args) => { writes++; return putImageData.apply(brush, args); };
+    try {
+      if (!window.paintZ.command({ op: 'layer', name: '性能测试', locked: true })) throw new Error('Layer metadata did not apply');
+      const metadata = { writes, pixel: pixel(), name: document.getElementById('layer-name').value, locked: document.getElementById('layer-lock').checked };
+      if (!window.paintZ.command({ op: 'layer', visible: false })) throw new Error('Layer visibility did not apply');
+      return { metadata, visibility: { writes, pixel: pixel() } };
+    } finally { delete brush.putImageData; }
+  });
+  assert.deepEqual(canvasRefreshes.metadata, { writes: 0, pixel: recoveredPixel, name: '性能测试', locked: true }, 'Metadata edits update the inspector without rewriting canvas pixels');
+  assert.equal(canvasRefreshes.visibility.writes, 1, 'A visibility change still writes the updated composite');
+  assert.notDeepEqual(canvasRefreshes.visibility.pixel, recoveredPixel, 'Hiding a layer changes the visible pixel');
   if (process.env.PAINTZ_SCREENSHOT) await page.screenshot({ path: process.env.PAINTZ_SCREENSHOT });
   assert.deepEqual(errors, []);
   console.log('PASS: browser OpenRaster export/import/rendering/error rollback, brush, selection, clipboard, layers, Chinese text, project, histogram, levels preview/cancel, effects, crop and zoom');
