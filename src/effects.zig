@@ -189,15 +189,14 @@ fn gaussianWeight(offset: i32, radius: u8) f64 {
     return @exp(-@as(f64, @floatFromInt(offset * offset)) / @max(0.5, squared_radius / 2));
 }
 
-fn horizontalGaussianSums(source: Surface, row: usize, radius: i32, weights: []const f64, sums: []GaussianSum) void {
-    const width: i32 = @intCast(source.width);
-    const vertical: i32 = @intCast(row);
-    for (0..@intCast(width)) |column| {
+fn horizontalGaussianSums(pixels: []const Color, radius: i32, weights: []const f64, sums: []GaussianSum) void {
+    const width: i32 = @intCast(pixels.len);
+    for (pixels, 0..) |_, column| {
         var sum: GaussianSum = .{};
         const horizontal: i32 = @intCast(column);
         var offset: i32 = -radius;
         while (offset <= radius) : (offset += 1) {
-            addGaussianSample(&sum, source.get(std.math.clamp(horizontal + offset, 0, width - 1), vertical), weights[@intCast(offset + radius)]);
+            addGaussianSample(&sum, pixels[@intCast(std.math.clamp(horizontal + offset, 0, width - 1))], weights[@intCast(offset + radius)]);
         }
         sums[column] = sum;
     }
@@ -222,12 +221,15 @@ fn gaussianBlur(source: Surface, radius: u8, selection: ?*const Selection) !Surf
     errdefer result.deinit();
     const vertical_sums = try allocator.alloc(GaussianSum, width);
     defer allocator.free(vertical_sums);
+    const row_pixels = try allocator.alloc(Color, width);
+    defer allocator.free(row_pixels);
 
     var oldest_slot: usize = 0;
     for (0..window) |offset| {
         const row = if (offset < reach) 0 else @min(offset - reach, height - 1);
         const slot = offset * width;
-        horizontalGaussianSums(source, row, @intCast(reach), vertical_weights, rows[slot .. slot + width]);
+        loadRow(source, row, row_pixels);
+        horizontalGaussianSums(row_pixels, @intCast(reach), vertical_weights, rows[slot .. slot + width]);
     }
 
     for (0..height) |row| {
@@ -279,7 +281,8 @@ fn gaussianBlur(source: Surface, radius: u8, selection: ?*const Selection) !Surf
         if (row + 1 >= height) break;
         const incoming_row = @min(row + reach + 1, height - 1);
         const slot = oldest_slot * width;
-        horizontalGaussianSums(source, incoming_row, @intCast(reach), vertical_weights, rows[slot .. slot + width]);
+        loadRow(source, incoming_row, row_pixels);
+        horizontalGaussianSums(row_pixels, @intCast(reach), vertical_weights, rows[slot .. slot + width]);
         oldest_slot = (oldest_slot + 1) % window;
     }
     return result;
@@ -526,6 +529,54 @@ fn applyVignette(source: Surface, options: Options, selection: ?*const Selection
     return result;
 }
 
+fn applyNoise(source: Surface, options: Options, selection: ?*const Selection) !Surface {
+    var result = try source.clone();
+    errdefer result.deinit();
+    const width: usize = source.width;
+    const height: usize = source.height;
+    const allocator = source.allocator;
+    const row = try allocator.alloc(Color, width);
+    defer allocator.free(row);
+    var generator: std.Random.DefaultPrng = .init(options.seed);
+    const random = generator.random();
+    for (0..height) |vertical| {
+        loadRow(source, vertical, row);
+        const tile_row = vertical / tile_side;
+        const local_row = vertical % tile_side;
+        for (0..source.columns) |tile_column| {
+            const left = tile_column * tile_side;
+            const segment_width = @min(tile_side, width - left);
+            const tile_index = tile_row * source.columns + tile_column;
+            const mask_tile = if (selection) |mask| mask.mask.tiles[tile_index] else null;
+            if (selection != null and mask_tile == null) continue;
+            for (0..segment_width) |offset| {
+                const coverage: u8 = if (mask_tile) |mask| mask.pixels[local_row * tile_side + offset].alpha else 255;
+                if (coverage == 0) continue;
+                const original = row[left + offset];
+                var value = original;
+                inline for (.{ "red", "green", "blue" }) |field| {
+                    const channel: f64 = @floatFromInt(@field(original, field));
+                    @field(value, field) = byte(channel + (random.float(f64) * 2 - 1) * options.amount);
+                }
+                row[left + offset] = mix(original, value, coverage);
+            }
+            const slice = row[left..][0..segment_width];
+            var changed = false;
+            for (slice, 0..) |pixel, offset| {
+                const previous = if (source.tiles[tile_index]) |tile| tile.pixels[local_row * tile_side + offset] else Color.transparent;
+                if (!pixel.eql(previous)) {
+                    changed = true;
+                    break;
+                }
+            }
+            if (!changed) continue;
+            const destination = try result.rowSlice(tile_index, local_row, 0, segment_width);
+            @memcpy(destination, slice);
+        }
+    }
+    return result;
+}
+
 fn loadRow(source: Surface, row: usize, destination: []Color) void {
     @memset(destination, .transparent);
     const tile_row = row / tile_side;
@@ -625,6 +676,7 @@ pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const S
     if (kind == .box_blur) return boxBlur(source, options.radius, selection);
     if (kind == .gaussian_blur) return gaussianBlur(source, options.radius, selection);
     if (kind == .sharpen or kind == .edge or kind == .emboss) return applyConvolution(source, kind, options, selection);
+    if (kind == .noise) return applyNoise(source, options, selection);
     if (switch (kind) {
         .curves, .levels, .invert, .grayscale, .sepia, .brightness, .contrast, .saturation, .hue, .gamma, .threshold, .posterize => true,
         else => false,
