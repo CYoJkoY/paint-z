@@ -202,6 +202,11 @@ function measureEditing() {
   assert.deepEqual(histogram(randomPixels), referenceHistogram(randomPixels));
   measure('preview histogram reference 2048x2048 random RGBA', () => referenceHistogram(randomPixels), 10);
   measure('preview histogram 2048x2048 random RGBA', () => histogram(randomPixels), 10);
+  const translucentPixels = new Uint8Array(randomPixels);
+  for (let offset = 3; offset < translucentPixels.length; offset += 4) translucentPixels[offset] &= 0x7f;
+  assert.deepEqual(histogram(translucentPixels), referenceHistogram(translucentPixels));
+  measure('preview histogram reference 2048x2048 translucent RGBA', () => referenceHistogram(translucentPixels), 10);
+  measure('preview histogram 2048x2048 translucent RGBA', () => histogram(translucentPixels), 10);
   measure('sparse render 2048x2048 4 layers', () => check(wasm.pz_render()), 20);
   measure('refresh composite only 2048x2048 4 layers', () => check(wasm.pz_render_refresh_mode(0)), 20);
   measure('refresh composite + histogram 2048x2048 4 layers', () => check(wasm.pz_render_refresh_mode(1)), 20);
