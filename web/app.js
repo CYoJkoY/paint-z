@@ -12,6 +12,7 @@ const encoder = new TextEncoder();
 let wasm;
 let state;
 let committedImage = null;
+let displayedPreviewRegion = null;
 let selectionMask;
 let selectionOutline = null;
 let zoom = 1;
@@ -293,7 +294,30 @@ function clearHistoryCache() {
 }
 
 function restoreImage() {
+  displayedPreviewRegion = null;
   if (committedImage?.width === state.width && committedImage.height === state.height) context.putImageData(committedImage, 0, 0);
+}
+
+function paintPreview({ pixels, region, width, height }) {
+  if (width !== state.width || height !== state.height) return;
+  if (!region) {
+    context.putImageData(new ImageData(pixels, width, height), 0, 0);
+    displayedPreviewRegion = { left: 0, top: 0, width, height };
+    return;
+  }
+  const previous = displayedPreviewRegion;
+  const restoresPrevious = previous && (region.left > previous.left || region.top > previous.top ||
+    region.left + region.width < previous.left + previous.width || region.top + region.height < previous.top + previous.height);
+  if (restoresPrevious) {
+    context.putImageData(committedImage, 0, 0, previous.left, previous.top, previous.width, previous.height);
+  }
+  if (region.width && region.height) {
+    context.putImageData(new ImageData(pixels, region.width, region.height), region.left, region.top);
+    displayedPreviewRegion = region;
+  } else if (previous) {
+    if (!restoresPrevious) context.putImageData(committedImage, 0, 0, previous.left, previous.top, previous.width, previous.height);
+    displayedPreviewRegion = null;
+  }
 }
 
 function preview(command) {
@@ -310,7 +334,7 @@ function preview(command) {
             if (latest) status(data.error, true);
           } else {
             if (data.histogram) paintHistogram(element('adjustment-histogram'), data.histogram);
-            if (data.width === state.width && data.height === state.height) context.putImageData(new ImageData(new Uint8ClampedArray(data.pixels), data.width, data.height), 0, 0);
+            paintPreview(data);
           }
         }
         if (inFlight && pendingPreview) {

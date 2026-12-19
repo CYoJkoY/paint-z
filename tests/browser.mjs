@@ -22,11 +22,15 @@ try {
     window.heldPreviewDispatches = [];
     window.holdPreviewDispatch = false;
     window.previewResults = 0;
+    window.previewMessages = [];
     window.Worker = class extends NativeWorker {
       constructor(...args) {
         super(...args);
         window.previewWorkerCreations++;
-        this.addEventListener('message', () => { window.previewResults++; });
+        this.addEventListener('message', ({ data }) => {
+          window.previewResults++;
+          window.previewMessages.push({ region: data.region, width: data.width, height: data.height });
+        });
       }
       postMessage(message, transfer) {
         if (message.type !== 'dispose') window.previewCommands.push(message);
@@ -205,6 +209,7 @@ try {
   await page.evaluate(() => {
     window.previewCommands = [];
     window.previewResults = 0;
+    window.previewMessages = [];
     window.holdPreviewDispatch = true;
   });
   await page.mouse.move(bounds.x + 30, bounds.y + 40);
@@ -214,6 +219,10 @@ try {
   await page.evaluate(() => new Promise(requestAnimationFrame));
   await page.evaluate(() => window.releaseHeldPreviewDispatch());
   await page.waitForFunction(() => window.previewResults === 1 && window.heldPreviewDispatches.length === 1);
+  assert.ok(await page.evaluate(() => {
+    const message = window.previewMessages.at(-1);
+    return window.previewCommands.at(-1).command.op === 'stroke' && message.region?.width > 0 && message.region?.height > 0;
+  }), 'brush previews use a non-empty RGBA region patch');
   const canvasAlpha = (horizontal, vertical) => page.evaluate(([horizontal, vertical]) =>
     document.getElementById('canvas').getContext('2d').getImageData(horizontal, vertical, 1, 1).data[3], [horizontal, vertical]);
   assert.ok(await canvasAlpha(30, 40) > 0, 'A completed brush frame is painted while a newer frame is still waiting');

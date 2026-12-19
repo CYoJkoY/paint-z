@@ -110,17 +110,82 @@ export fn pz_open_preview_snapshot(pointer: usize, length: usize) u32 {
     return 1;
 }
 
+fn previewSession(document: core.Document) !frontend.Session {
+    var preview = try frontend.Session.init(allocator, 1, 1);
+    errdefer preview.deinit();
+    var snapshot = try document.clone();
+    errdefer snapshot.deinit();
+    try preview.editor.replaceDocument(snapshot);
+    return preview;
+}
+
 export fn pz_preview(pointer: usize, length: usize, rgba_pointer: usize, rgba_length: usize) u32 {
     const active = current() catch |err| return failure(err);
-    var preview = frontend.Session.init(allocator, 1, 1) catch |err| return failure(err);
+    var preview = previewSession(active.editor.document) catch |err| return failure(err);
     defer preview.deinit();
-    var snapshot = active.editor.document.clone() catch |err| return failure(err);
-    preview.editor.replaceDocument(snapshot) catch |err| {
-        snapshot.deinit();
-        return failure(err);
-    };
     preview.applyJson(input(pointer, length), input(rgba_pointer, rgba_length)) catch |err| return failure(err);
     replaceOutput(preview.render(allocator) catch |err| return failure(err));
+    return 1;
+}
+
+fn strokePatch(document: core.Document, json: []const u8) ![]u8 {
+    const parsed = try std.json.parseFromSlice(frontend.Command, allocator, json, .{});
+    defer parsed.deinit();
+    switch (parsed.value.op) {
+        .stroke, .pencil, .erase, .line => {},
+        else => return error.UnsupportedPreviewPatch,
+    }
+    var preview = try previewSession(document);
+    defer preview.deinit();
+    try preview.apply(parsed.value, &.{});
+
+    const before = document.layers.items[document.active].pixels;
+    const after = preview.editor.document.activePixels().*;
+    const offset = document.offset(document.active);
+    const tile_side = core.surface.tile_side;
+    const canvas_width: i32 = @intCast(document.width);
+    const canvas_height: i32 = @intCast(document.height);
+    var left = canvas_width;
+    var top = canvas_height;
+    var right: i32 = 0;
+    var bottom: i32 = 0;
+    for (before.tiles, after.tiles, 0..) |previous, next, index| {
+        if (previous == next) continue;
+        const tile_left: i32 = @intCast(index % before.columns * tile_side);
+        const tile_top: i32 = @intCast(index / before.columns * tile_side);
+        const start_x = @max(0, tile_left +| offset.horizontal);
+        const start_y = @max(0, tile_top +| offset.vertical);
+        const end_x = @min(canvas_width, @min(canvas_width, tile_left + tile_side) +| offset.horizontal);
+        const end_y = @min(canvas_height, @min(canvas_height, tile_top + tile_side) +| offset.vertical);
+        if (end_x <= start_x or end_y <= start_y) continue;
+        left = @min(left, start_x);
+        top = @min(top, start_y);
+        right = @max(right, end_x);
+        bottom = @max(bottom, end_y);
+    }
+    if (right == 0) {
+        left = 0;
+        top = 0;
+    }
+    const width: usize = @intCast(right - left);
+    const height: usize = @intCast(bottom - top);
+    const bytes = try allocator.alloc(u8, 16 + width * height * 4);
+    errdefer allocator.free(bytes);
+    std.mem.writeInt(u32, bytes[0..4], @intCast(left), .little);
+    std.mem.writeInt(u32, bytes[4..8], @intCast(top), .little);
+    std.mem.writeInt(u32, bytes[8..12], @intCast(width), .little);
+    std.mem.writeInt(u32, bytes[12..16], @intCast(height), .little);
+    if (width != 0) {
+        var composite = try preview.editor.document.composite();
+        defer composite.deinit();
+        frontend.writeRgbaRegion(composite, @intCast(left), @intCast(top), @intCast(right), @intCast(bottom), bytes[16..]);
+    }
+    return bytes;
+}
+
+export fn pz_preview_stroke_patch(pointer: usize, length: usize) u32 {
+    const active = current() catch |err| return failure(err);
+    replaceOutput(strokePatch(active.editor.document, input(pointer, length)) catch |err| return failure(err));
     return 1;
 }
 

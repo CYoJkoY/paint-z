@@ -14,10 +14,52 @@ function input(bytes, callback) {
 function command(command, preview = false) {
   input(new TextEncoder().encode(JSON.stringify(command)), (pointer, length) => check(preview ? wasm.pz_preview(pointer, length, 0, 0) : wasm.pz_apply(pointer, length, 0, 0)));
 }
+function previewStrokePatch(command) {
+  input(new TextEncoder().encode(JSON.stringify(command)), (pointer, length) => check(wasm.pz_preview_stroke_patch(pointer, length)));
+  const bytes = result();
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const region = { left: view.getUint32(0, true), top: view.getUint32(4, true), width: view.getUint32(8, true), height: view.getUint32(12, true) };
+  return { region, pixels: bytes.slice(16) };
+}
 function state() { check(wasm.pz_state()); return JSON.parse(new TextDecoder().decode(result())); }
 function render() { check(wasm.pz_render()); return result(); }
 
 command({ op: 'new', width: 32, height: 24 });
+const previewSource = render();
+const previewHistory = state().undo;
+const previewStroke = { op: 'stroke', points: [{ horizontal: 4, vertical: 5 }, { horizontal: 12, vertical: 9 }], diameter: 8, color: '#ffffff' };
+command(previewStroke, true);
+const fullStrokePreview = result();
+const strokePatch = previewStrokePatch(previewStroke);
+assert.ok(strokePatch.region.width > 0 && strokePatch.region.height > 0, 'stroke preview returns a changed region');
+assert.equal(strokePatch.pixels.length, strokePatch.region.width * strokePatch.region.height * 4, 'stroke preview region has packed RGBA bytes');
+for (let row = 0; row < strokePatch.region.height; row += 1) {
+  const sourceStart = ((strokePatch.region.top + row) * 32 + strokePatch.region.left) * 4;
+  const patchStart = row * strokePatch.region.width * 4;
+  assert.deepEqual(strokePatch.pixels.slice(patchStart, patchStart + strokePatch.region.width * 4), fullStrokePreview.slice(sourceStart, sourceStart + strokePatch.region.width * 4), 'stroke preview region matches full preview');
+}
+assert.deepEqual(render(), previewSource, 'stroke patch preview does not modify the source document');
+assert.equal(state().undo, previewHistory, 'stroke patch preview does not append a history node');
+const emptyPatch = previewStrokePatch({ op: 'stroke', points: [], diameter: 8, color: '#ffffff' });
+assert.deepEqual(emptyPatch.region, { left: 0, top: 0, width: 0, height: 0 }, 'unchanged stroke preview returns an empty region');
+assert.equal(emptyPatch.pixels.length, 0, 'unchanged stroke preview returns no pixel payload');
+for (const [label, edgeStroke] of Object.entries({
+  'canvas edge': { op: 'stroke', points: [{ horizontal: 30, vertical: 22 }], diameter: 10, color: '#00ff00' },
+  'outside canvas': { op: 'stroke', points: [{ horizontal: -40, vertical: -40 }], diameter: 6, color: '#00ff00' },
+})) {
+  command(edgeStroke, true);
+  const fullEdgePreview = result();
+  const edgePatch = previewStrokePatch(edgeStroke);
+  assert.ok(edgePatch.region.left + edgePatch.region.width <= 32 && edgePatch.region.top + edgePatch.region.height <= 24, `${label} patch stays inside the canvas`);
+  for (let row = 0; row < edgePatch.region.height; row += 1) {
+    const sourceStart = ((edgePatch.region.top + row) * 32 + edgePatch.region.left) * 4;
+    const patchStart = row * edgePatch.region.width * 4;
+    assert.deepEqual(edgePatch.pixels.slice(patchStart, patchStart + edgePatch.region.width * 4), fullEdgePreview.slice(sourceStart, sourceStart + edgePatch.region.width * 4), `${label} patch matches the full preview`);
+  }
+}
+input(new TextEncoder().encode(JSON.stringify({ op: 'gradient', horizontal: 0, vertical: 0, right: 8, bottom: 8 })), (pointer, length) => {
+  assert.equal(wasm.pz_preview_stroke_patch(pointer, length), 0, 'non-stroke operations are rejected by the region preview');
+});
 command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 32, bottom: 24, filled: true, color: '#ff0000' });
 command({ op: 'add_layer', name: 'Stamp target' });
 command({ op: 'clone_stamp', points: [{ horizontal: 20, vertical: 20 }], horizontal: -20, vertical: -20, diameter: 1, sample_merged: true });

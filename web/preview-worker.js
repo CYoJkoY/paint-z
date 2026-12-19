@@ -8,6 +8,7 @@ const wasm = instance.exports;
 let inputPointer = 0;
 let inputLength = 0;
 let opened = false;
+const strokePatchOperations = new Set(['stroke', 'pencil', 'erase', 'line']);
 
 function resultBytes() {
   return new Uint8Array(wasm.memory.buffer, wasm.pz_result(), wasm.pz_length()).slice();
@@ -35,10 +36,26 @@ self.onmessage = ({ data }) => {
     inputLength = bytes.length;
     if (!inputPointer) throw new Error('预览内存不足');
     new Uint8Array(wasm.memory.buffer, inputPointer, inputLength).set(bytes);
-    if (!wasm.pz_preview(inputPointer, inputLength, 0, 0)) throw new Error(decoder.decode(resultBytes()));
-    const pixels = resultBytes();
-    const bins = data.command.stages ? histogram(pixels) : undefined;
-    self.postMessage({ width: data.width, height: data.height, pixels, histogram: bins, session: data.session, sequence: data.sequence }, [pixels.buffer]);
+    const patch = strokePatchOperations.has(data.command.op);
+    const status = patch ? wasm.pz_preview_stroke_patch(inputPointer, inputLength) : wasm.pz_preview(inputPointer, inputLength, 0, 0);
+    if (!status) throw new Error(decoder.decode(resultBytes()));
+    let region;
+    let pixels;
+    if (patch) {
+      const pointer = wasm.pz_result();
+      const header = new DataView(wasm.memory.buffer, pointer, 16);
+      region = {
+        left: header.getUint32(0, true),
+        top: header.getUint32(4, true),
+        width: header.getUint32(8, true),
+        height: header.getUint32(12, true),
+      };
+      pixels = new Uint8ClampedArray(wasm.memory.buffer, pointer + 16, wasm.pz_length() - 16).slice();
+    } else {
+      pixels = new Uint8ClampedArray(wasm.memory.buffer, wasm.pz_result(), wasm.pz_length()).slice();
+    }
+    const bins = !patch && data.command.stages ? histogram(pixels) : undefined;
+    self.postMessage({ width: data.width, height: data.height, pixels, region, histogram: bins, session: data.session, sequence: data.sequence }, [pixels.buffer]);
   } catch (error) {
     self.postMessage({ error: error.message, session: data.session, sequence: data.sequence });
   } finally {
