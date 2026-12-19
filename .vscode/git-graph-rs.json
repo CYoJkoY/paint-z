@@ -1,0 +1,22 @@
+{
+    "issueLinkingConfig": {
+        "issue": "#(\\d+)",
+        "url": "https://github.com/CYoJkoY/paint-z/issues/$1"
+    },
+    "pinnedBranches": [],
+    "pinnedCommits": [],
+    "pullRequestConfig": {
+        "provider": "github",
+        "hostRootUrl": "https://github.com",
+        "sourceRemote": "origin",
+        "sourceOwner": "CYoJkoY",
+        "sourceRepo": "paint-z",
+        "destRemote": "origin",
+        "destOwner": "CYoJkoY",
+        "destRepo": "paint-z",
+        "destProjectId": "",
+        "destBranch": "dev/box-blur-reference-test",
+        "custom": null
+    },
+    "exportedAt": 1797712423470
+}
