@@ -432,7 +432,7 @@ try {
   await page.locator('#diameter').fill('24');
   const tonalBounds = await page.locator('#overlay').boundingBox();
   await page.mouse.move(tonalBounds.x + 60 * tonalBounds.width / 320, tonalBounds.y + 60 * tonalBounds.height / 240);
-  const outline = await page.evaluate(() => {
+  const hoverOutlineWidth = () => page.evaluate(() => {
     const pixels = document.getElementById('overlay').getContext('2d').getImageData(0, 0, 160, 160).data;
     let left = 160, right = -1;
     for (let row = 0; row < 160; row++) for (let column = 0; column < 160; column++) {
@@ -441,7 +441,12 @@ try {
     }
     return right - left + 1;
   });
+  const outline = await hoverOutlineWidth();
   assert.ok(outline >= 22 && outline <= 26, `Tonal brush shows a diameter-sized hover outline (measured ${outline})`);
+  await page.keyboard.press(']');
+  assert.equal(await page.locator('#diameter').inputValue(), '25');
+  const resizedOutline = await hoverOutlineWidth();
+  assert.ok(resizedOutline >= 23 && resizedOutline <= 27, `Brush shortcut refreshes the hover outline without pointer movement (measured ${resizedOutline})`);
   await page.locator('#diameter').fill('12');
   await command({ op: 'rectangle', horizontal: 118, vertical: 88, right: 123, bottom: 94, filled: true, color: '#804020' });
   const dodgeBounds = await page.locator('#overlay').boundingBox();

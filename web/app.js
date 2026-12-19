@@ -1584,6 +1584,7 @@ for (const id of preferenceFields) {
   element(id).addEventListener('input', savePreferences);
   element(id).addEventListener('change', savePreferences);
 }
+element('diameter').addEventListener('input', queueOverlayDraw);
 const brushPresetKey = 'paint-z.brush-presets';
 function brushPresets() {
   try { return JSON.parse(localStorage.getItem(brushPresetKey)) ?? []; } catch { return []; }
@@ -1603,6 +1604,7 @@ element('brush-preset').onchange = () => {
   element('hardness').value = preset.hardness;
   element('brush-opacity').value = preset.opacity;
   element('brush-preset-name').value = preset.name;
+  queueOverlayDraw();
   status(`已载入笔刷预设「${preset.name}」`);
   savePreferences();
 };
@@ -1656,7 +1658,7 @@ window.addEventListener('keydown', (event) => {
   }
   if (key === 'delete' || key === 'backspace') { event.preventDefault(); command({ op: 'clear' }); }
   else if (key === 'x') element('swap').click();
-  else if (key === '[' || key === ']') { element('diameter').value = Math.min(1024, Math.max(1, +element('diameter').value + (key === '[' ? -1 : 1))); savePreferences(); }
+  else if (key === '[' || key === ']') { element('diameter').value = Math.min(1024, Math.max(1, +element('diameter').value + (key === '[' ? -1 : 1))); queueOverlayDraw(); savePreferences(); }
   else if (key === '+' || key === '=') setZoom(zoom * 1.25);
   else if (key === '-') setZoom(zoom / 1.25);
   else if (key === '0') element('fit').click();
