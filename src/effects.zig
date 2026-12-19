@@ -164,6 +164,32 @@ pub fn levelsTable(black: u8, white: u8, gamma: f64) ![256]u8 {
     return table;
 }
 
+fn applyVignette(source: Surface, options: Options, selection: ?*const Selection) !Surface {
+    var result = try source.clone();
+    errdefer result.deinit();
+    for (0..source.height) |row| {
+        const normalized_vertical = (@as(f64, @floatFromInt(row)) + 0.5) / @as(f64, @floatFromInt(source.height)) * 2 - 1;
+        const vertical_squared = normalized_vertical * normalized_vertical;
+        for (0..source.width) |column| {
+            const horizontal: i32 = @intCast(column);
+            const vertical: i32 = @intCast(row);
+            const coverage = if (selection) |mask| mask.coverage(horizontal, vertical) else 255;
+            if (coverage == 0) continue;
+            const original = source.get(horizontal, vertical);
+            const normalized_horizontal = (@as(f64, @floatFromInt(column)) + 0.5) / @as(f64, @floatFromInt(source.width)) * 2 - 1;
+            const factor = @max(0, 1 - options.amount * (normalized_horizontal * normalized_horizontal + vertical_squared));
+            const value = Color.rgba(
+                byte(@as(f64, @floatFromInt(original.red)) * factor),
+                byte(@as(f64, @floatFromInt(original.green)) * factor),
+                byte(@as(f64, @floatFromInt(original.blue)) * factor),
+                original.alpha,
+            );
+            try result.set(horizontal, vertical, mix(original, value, coverage));
+        }
+    }
+    return result;
+}
+
 pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const Selection) !Surface {
     const table: [256]u8 = switch (kind) {
         .curves => try curveTable(options.curve),
@@ -171,9 +197,10 @@ pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const S
         else => undefined,
     };
     if (!std.math.isFinite(options.amount) or @abs(options.amount) > 1000 or options.radius == 0 or options.radius > 32) return error.InvalidEffectOptions;
+    if (selection) |mask| if (mask.mask.width != source.width or mask.mask.height != source.height) return error.DimensionMismatch;
+    if (kind == .vignette) return applyVignette(source, options, selection);
     if (kind == .gamma and (options.amount <= 0 or options.amount > 10)) return error.InvalidEffectOptions;
     if (kind == .posterize and (options.amount < 2 or options.amount > 256)) return error.InvalidEffectOptions;
-    if (selection) |mask| if (mask.mask.width != source.width or mask.mask.height != source.height) return error.DimensionMismatch;
     var result = try source.clone();
     errdefer result.deinit();
     var generator: std.Random.DefaultPrng = .init(options.seed);
@@ -220,6 +247,7 @@ pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const S
             },
             .box_blur, .gaussian_blur, .sharpen, .edge, .emboss => value = convolve(source, horizontal, vertical, kind, options.radius, options.amount),
             .pixelate => value = source.get(@intCast(column / options.radius * options.radius), @intCast(row / options.radius * options.radius)),
+            .vignette => unreachable,
             else => inline for (.{ "red", "green", "blue" }) |field| {
                 const channel: f64 = @floatFromInt(@field(original, field));
                 @field(value, field) = byte(switch (kind) {
@@ -230,7 +258,6 @@ pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const S
                     .threshold => if (luminance >= options.amount) @as(f64, 255) else 0,
                     .posterize => @round(channel / 255 * (options.amount - 1)) * 255 / (options.amount - 1),
                     .noise => channel + (random.float(f64) * 2 - 1) * options.amount,
-                    .vignette => channel * @max(0, 1 - options.amount * (std.math.pow(f64, (@as(f64, @floatFromInt(column)) + 0.5) / @as(f64, @floatFromInt(source.width)) * 2 - 1, 2) + std.math.pow(f64, (@as(f64, @floatFromInt(row)) + 0.5) / @as(f64, @floatFromInt(source.height)) * 2 - 1, 2))),
                     else => unreachable,
                 });
             },
@@ -264,6 +291,32 @@ test "effect pipeline preserves source, selection and alpha; seeded noise repeat
     var second = try apply(source, .noise, .{ .amount = 20 }, null);
     defer second.deinit();
     try std.testing.expect(first.get(0, 0).eql(second.get(0, 0)));
+}
+
+test "vignette attenuation matches the per-channel reference" {
+    const width = 7;
+    const height = 5;
+    const amount = 0.75;
+    var source = try Surface.init(std.testing.allocator, width, height);
+    defer source.deinit();
+    var selection = try Selection.init(std.testing.allocator, width, height);
+    defer selection.deinit();
+    for (0..height) |row| for (0..width) |column| {
+        try source.set(@intCast(column), @intCast(row), Color.rgba(@truncate(20 + column * 17), @truncate(40 + row * 23), @truncate(80 + column * 11 + row * 7), 200));
+        try selection.mask.set(@intCast(column), @intCast(row), .{ .alpha = @truncate((column * 41 + row * 29) % 256) });
+    };
+    var adjusted = try apply(source, .vignette, .{ .amount = amount }, &selection);
+    defer adjusted.deinit();
+    for (0..height) |row| for (0..width) |column| {
+        const original = source.get(@intCast(column), @intCast(row));
+        const horizontal = (@as(f64, @floatFromInt(column)) + 0.5) / @as(f64, width) * 2 - 1;
+        const vertical = (@as(f64, @floatFromInt(row)) + 0.5) / @as(f64, height) * 2 - 1;
+        const factor = @max(0, 1 - amount * (std.math.pow(f64, horizontal, 2) + std.math.pow(f64, vertical, 2)));
+        const vignette = Color.rgba(byte(@as(f64, @floatFromInt(original.red)) * factor), byte(@as(f64, @floatFromInt(original.green)) * factor), byte(@as(f64, @floatFromInt(original.blue)) * factor), original.alpha);
+        const coverage = selection.coverage(@intCast(column), @intCast(row));
+        const expected = mix(original, vignette, coverage);
+        try std.testing.expectEqual(expected, adjusted.get(@intCast(column), @intCast(row)));
+    };
 }
 
 test "levels map black and white points with gamma and respect the selection" {

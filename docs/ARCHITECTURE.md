@@ -342,6 +342,9 @@ preserving alpha and the source surface. `levels` maps the input black/white
 points to the full range and then applies gamma. `histogram` accumulates
 alpha-weighted RGB and luminance bins (multiplied by selection coverage) for
 the UI, and is exposed through the read-only `pz_histogram` Wasm entry point.
+Vignette uses a dedicated path that calculates radial attenuation once per
+pixel, reusing the row's vertical square across pixels and applying the factor
+to all three channels; other effects do not pay for this specialized work.
 
 `curves` is also available: `curveTable` validates 2–32 monotonic control
 points that span input 0 to 255 and interpolates them with monotone cubic
