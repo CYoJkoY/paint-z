@@ -137,6 +137,9 @@ measure('brightness effect 512x512', () => { command({ op: 'effect', effect: 'br
 measure('box blur effect radius 4 512x512', () => { command({ op: 'effect', effect: 'box_blur', radius: 4 }); command({ op: 'undo' }); }, 10);
 measure('box blur effect radius 16 512x512', () => { command({ op: 'effect', effect: 'box_blur', radius: 16 }); command({ op: 'undo' }); }, 10);
 measure('gaussian blur effect radius 8 512x512', () => { command({ op: 'effect', effect: 'gaussian_blur', radius: 8 }); command({ op: 'undo' }); }, 10);
+measure('sharpen effect 512x512', () => { command({ op: 'effect', effect: 'sharpen', amount: 1 }); command({ op: 'undo' }); }, 10);
+measure('edge effect 512x512', () => { command({ op: 'effect', effect: 'edge', amount: 1 }); command({ op: 'undo' }); }, 10);
+measure('emboss effect 512x512', () => { command({ op: 'effect', effect: 'emboss', amount: 1 }); command({ op: 'undo' }); }, 10);
 measureEditing();
 command({ op: 'new', width: 4096, height: 4096 });
 command({ op: 'select_rectangle', horizontal: 32, vertical: 32, right: 96, bottom: 96 });
