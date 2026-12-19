@@ -103,6 +103,67 @@ pub const Selection = struct {
         };
     }
 
+    fn solidOpaqueRectangle(source: Surface) ?tools.Rect {
+        var result: tools.Rect = .{ .left = @intCast(source.width), .top = @intCast(source.height), .right = 0, .bottom = 0 };
+        var found = false;
+        for (source.tiles, 0..) |slot, index| {
+            const tile = slot orelse continue;
+            const tile_column = index % source.columns;
+            const tile_row = index / source.columns;
+            const left = tile_column * tile_side;
+            const top = tile_row * tile_side;
+            const tile_width = @min(tile_side, @as(usize, source.width) - left);
+            const tile_height = @min(tile_side, @as(usize, source.height) - top);
+            for (0..tile_height) |row| for (0..tile_width) |column| {
+                const pixel = tile.pixels[row * tile_side + column];
+                if (pixel.alpha == 0) continue;
+                if (pixel.alpha != 255) return null;
+                found = true;
+                result.left = @min(result.left, @as(i32, @intCast(left + column)));
+                result.top = @min(result.top, @as(i32, @intCast(top + row)));
+                result.right = @max(result.right, @as(i32, @intCast(left + column + 1)));
+                result.bottom = @max(result.bottom, @as(i32, @intCast(top + row + 1)));
+            };
+        }
+        if (!found) return null;
+        for (@as(usize, @intCast(result.top))..@as(usize, @intCast(result.bottom))) |row| for (@as(usize, @intCast(result.left))..@as(usize, @intCast(result.right))) |column| {
+            if (source.get(@intCast(column), @intCast(row)).alpha != 255) return null;
+        };
+        return result;
+    }
+
+    fn growSolidOpaqueRectangle(self: *Selection, area: tools.Rect, radius: usize) !void {
+        self.mask.clearTiles();
+        const width: usize = self.mask.width;
+        const height: usize = self.mask.height;
+        const limit_squared = radius * radius;
+        for (0..height) |row| {
+            const vertical = @as(i32, @intCast(row));
+            const vertical_distance: usize = if (vertical < area.top)
+                @intCast(area.top - vertical)
+            else if (vertical >= area.bottom)
+                @intCast(vertical - area.bottom + 1)
+            else
+                0;
+            if (vertical_distance > radius) continue;
+            const remaining = limit_squared - vertical_distance * vertical_distance;
+            var horizontal_radius: usize = 0;
+            while ((horizontal_radius + 1) * (horizontal_radius + 1) <= remaining) horizontal_radius += 1;
+            const left = @max(0, area.left - @as(i32, @intCast(horizontal_radius)));
+            const right = @min(@as(i32, @intCast(width)), area.right + @as(i32, @intCast(horizontal_radius)));
+            const first_tile = @as(usize, @intCast(left)) / tile_side;
+            const last_tile = (@as(usize, @intCast(right)) - 1) / tile_side;
+            const local_row = row % tile_side;
+            for (first_tile..last_tile + 1) |tile_column| {
+                const tile_left = tile_column * tile_side;
+                const segment_left = @max(@as(usize, @intCast(left)), tile_left);
+                const segment_right = @min(@as(usize, @intCast(right)), tile_left + tile_side);
+                const destination = try self.mask.rowSlice(row / tile_side * self.mask.columns + tile_column, local_row, segment_left - tile_left, segment_right - segment_left);
+                @memset(destination, .{ .alpha = 255 });
+            }
+        }
+    }
+
     pub fn grow(self: *Selection, radius: u8) !void {
         if (radius == 0) return;
         var source = try self.mask.clone();
@@ -111,6 +172,10 @@ pub const Selection = struct {
         const width: usize = self.mask.width;
         const height: usize = self.mask.height;
         const limit: usize = radius;
+        if (solidOpaqueRectangle(source)) |area| {
+            try self.growSolidOpaqueRectangle(area, limit);
+            return;
+        }
         const source_row = try allocator.alloc(u8, width);
         defer allocator.free(source_row);
         const horizontal_max = try allocator.alloc(u8, width);
@@ -409,6 +474,40 @@ test "grow matches the circular neighborhood reference across tile edges" {
         for (0..height) |row| for (0..width) |column| {
             const alpha: u8 = if ((column * 13 + row * 7) % 11 == 0) @truncate(32 + (column * 17 + row * 19) % 224) else 0;
             if (alpha != 0) try source.set(@intCast(column), @intCast(row), .{ .alpha = alpha });
+        };
+        var expected = try source.clone();
+        defer expected.deinit();
+        const limit: i32 = radius;
+        for (0..height) |row| for (0..width) |column| {
+            var best: u8 = 0;
+            var offset_vertical: i32 = -limit;
+            while (offset_vertical <= limit) : (offset_vertical += 1) {
+                var offset_horizontal: i32 = -limit;
+                while (offset_horizontal <= limit) : (offset_horizontal += 1) {
+                    if (offset_horizontal * offset_horizontal + offset_vertical * offset_vertical > limit * limit) continue;
+                    best = @max(best, source.get(@as(i32, @intCast(column)) + offset_horizontal, @as(i32, @intCast(row)) + offset_vertical).alpha);
+                }
+            }
+            try expected.set(@intCast(column), @intCast(row), .{ .alpha = best });
+        };
+        var selection = Selection{ .mask = try source.clone() };
+        defer selection.deinit();
+        try selection.grow(radius);
+        for (0..height) |row| for (0..width) |column| {
+            try std.testing.expectEqual(expected.get(@intCast(column), @intCast(row)), selection.mask.get(@intCast(column), @intCast(row)));
+        };
+    }
+}
+
+test "solid rectangle growth matches the circular neighborhood reference" {
+    const width = 67;
+    const height = 65;
+    const rectangle = tools.Rect{ .left = 1, .top = 2, .right = 64, .bottom = 62 };
+    for ([_]u8{ 1, 4, 8 }) |radius| {
+        var source = try Surface.init(std.testing.allocator, width, height);
+        defer source.deinit();
+        for (@as(usize, @intCast(rectangle.top))..@as(usize, @intCast(rectangle.bottom))) |row| for (@as(usize, @intCast(rectangle.left))..@as(usize, @intCast(rectangle.right))) |column| {
+            try source.set(@intCast(column), @intCast(row), .white);
         };
         var expected = try source.clone();
         defer expected.deinit();
