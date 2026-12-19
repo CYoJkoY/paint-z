@@ -57,7 +57,7 @@ self.onmessage = ({ data }) => {
     } else {
       pixels = new Uint8ClampedArray(wasm.memory.buffer, wasm.pz_result(), wasm.pz_length()).slice();
     }
-    const bins = !patch && data.command.stages ? histogram(pixels) : undefined;
+    const bins = !patch && data.command.stages ? histogram(pixels, false) : undefined;
     self.postMessage({ width: data.width, height: data.height, pixels, region, append, histogram: bins, session: data.session, sequence: data.sequence }, [pixels.buffer]);
   } catch (error) {
     self.postMessage({ error: error.message, session: data.session, sequence: data.sequence });

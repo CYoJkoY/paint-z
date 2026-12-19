@@ -735,6 +735,14 @@ weight, preserving precise ordinary-number counters. Two alternating local
 time, and 12% lower mostly translucent RGBA time; these results are directional
 and not a CI threshold.
 
+Effects-preview histograms now omit luminance accumulation because that panel
+displays RGB only; the default histogram API still computes all four channels.
+Reference tests cover both modes, including unaligned data and alpha weights over
+2^32. Six alternating local 2048x2048 rounds measured the RGB-only path at
+19.9ms versus 40.8ms for opaque pixels, 26.0ms versus 93.6ms for random RGBA,
+and 28.1ms versus 87.5ms for translucent RGBA. These timings are directional,
+environment-specific, and not a CI threshold.
+
 Selection combination now follows the sparse tile representation instead of
 scanning every canvas pixel. Add, subtract, intersect and xor only visit tiles
 that can change; replace swaps in a copy-on-write mask. A regression compares

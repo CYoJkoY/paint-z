@@ -1,4 +1,4 @@
-export function histogram(pixels) {
+export function histogram(pixels, includeLuminance = true) {
   const bins = { red: Array(256).fill(0), green: Array(256).fill(0), blue: Array(256).fill(0), luminance: Array(256).fill(0), total_weight: 0 };
   const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
   const aligned = littleEndian && (pixels.byteOffset & 3) === 0 && (pixels.length & 3) === 0;
@@ -10,11 +10,11 @@ export function histogram(pixels) {
       const green = (word >>> 8) & 255;
       const blue = (word >>> 16) & 255;
       const alpha = word >>> 24;
-      const luminance = Math.round(0.2126 * red + 0.7152 * green + 0.0722 * blue);
+      const luminance = includeLuminance ? Math.round(0.2126 * red + 0.7152 * green + 0.0722 * blue) : 0;
       bins.red[red] += alpha;
       bins.green[green] += alpha;
       bins.blue[blue] += alpha;
-      bins.luminance[luminance] += alpha;
+      if (includeLuminance) bins.luminance[luminance] += alpha;
       bins.total_weight += alpha;
     }
   } else {
@@ -23,11 +23,11 @@ export function histogram(pixels) {
       const green = pixels[offset + 1];
       const blue = pixels[offset + 2];
       const alpha = pixels[offset + 3];
-      const luminance = Math.round(0.2126 * red + 0.7152 * green + 0.0722 * blue);
+      const luminance = includeLuminance ? Math.round(0.2126 * red + 0.7152 * green + 0.0722 * blue) : 0;
       bins.red[red] += alpha;
       bins.green[green] += alpha;
       bins.blue[blue] += alpha;
-      bins.luminance[luminance] += alpha;
+      if (includeLuminance) bins.luminance[luminance] += alpha;
       bins.total_weight += alpha;
     }
   }
