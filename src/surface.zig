@@ -84,6 +84,13 @@ pub const Surface = struct {
         @memset(self.tiles, null);
     }
 
+    pub fn clearTile(self: *Surface, index: usize) void {
+        if (self.tiles[index]) |tile| {
+            self.release(tile);
+            self.tiles[index] = null;
+        }
+    }
+
     pub fn copyWindow(self: *Surface, source: Surface, left: usize, top: usize) !void {
         std.debug.assert(self.tiles.ptr != source.tiles.ptr);
         self.clearTiles();
@@ -194,6 +201,13 @@ pub const Surface = struct {
 
     pub fn hasAllocatedTile(self: Surface, index: usize) bool {
         return index < self.tiles.len and self.tiles[index] != null;
+    }
+
+    /// Shares one tile with another surface using copy-on-write ownership.
+    pub fn shareTile(self: *Surface, source: Surface, index: usize) void {
+        if (self.tiles[index]) |tile| self.release(tile);
+        self.tiles[index] = source.tiles[index];
+        if (self.tiles[index]) |tile| tile.references += 1;
     }
 
     /// Writable pixels for the part of a row inside one tile.

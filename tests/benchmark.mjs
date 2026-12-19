@@ -197,6 +197,11 @@ measure('selection grow radius 8 1024x1024', () => {
   command({ op: 'select_rectangle', horizontal: 128, vertical: 128, right: 896, bottom: 896 });
   command({ op: 'select_grow', radius: 8 });
 }, 10);
+measure('selection add rectangle 1024x1024', () => {
+  command({ op: 'select_none' });
+  command({ op: 'select_rectangle', horizontal: 128, vertical: 128, right: 896, bottom: 896 });
+  command({ op: 'select_rectangle', horizontal: 256, vertical: 256, right: 768, bottom: 768, combine: 'add' });
+}, 10);
 command({ op: 'select_none' });
 measureEditing();
 command({ op: 'new', width: 4096, height: 4096 });
