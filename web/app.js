@@ -224,6 +224,19 @@ function updateHistory() {
       const caption = document.createElement('span');
       row.append(caption);
       row.onclick = () => command({ op: 'history_jump', history_id: node.id });
+      row.onkeydown = (event) => {
+        const rows = [...list.querySelectorAll('[role="option"]')];
+        const index = rows.indexOf(row);
+        const targetIndex = event.key === 'ArrowDown' ? Math.min(rows.length - 1, index + 1)
+          : event.key === 'ArrowUp' ? Math.max(0, index - 1)
+            : event.key === 'Home' ? 0
+              : event.key === 'End' ? rows.length - 1 : -1;
+        if (targetIndex < 0) return;
+        event.preventDefault();
+        const target = rows[targetIndex];
+        target.focus();
+        if (target !== row) target.click();
+      };
       historyRows.set(node.id, row);
     }
     let depth = 0;
@@ -231,7 +244,7 @@ function updateHistory() {
     row.lastElementChild.textContent = `${'· '.repeat(depth)}${node.label}${path.has(node.id) ? '' : ' ⑂'}`;
     row.className = node.id === state.history_id ? 'active' : '';
     row.setAttribute('aria-selected', node.id === state.history_id);
-    row.disabled = node.id === state.history_id;
+    row.tabIndex = node.id === state.history_id ? 0 : -1;
     row.title = `节点 ${node.id} · 差量 ${node.tiles} 个 tile${path.has(node.id) ? '' : ' · 其他分支'}`;
     desiredRows.push(row);
   });
@@ -1112,18 +1125,37 @@ function renderTabs() {
     const tab = document.createElement('button');
     tab.setAttribute('role', 'tab');
     tab.setAttribute('aria-selected', index === activeDocument);
+    tab.tabIndex = index === activeDocument ? 0 : -1;
     tab.className = index === activeDocument ? 'active' : '';
     const title = document.createElement('span');
     title.className = 'tab-title';
     title.textContent = `${(index === activeDocument ? dirty : item.dirty) ? '● ' : ''}${index === activeDocument ? documentName : item.name}`;
     tab.append(title);
-    tab.onclick = () => switchDocument(index);
+    tab.onclick = () => {
+      switchDocument(index);
+      element('tabs').querySelector('[role="tab"][aria-selected="true"]')?.focus();
+    };
+    tab.onkeydown = (event) => {
+      const count = documents.length;
+      const targetIndex = event.key === 'ArrowRight' ? (index + 1) % count
+        : event.key === 'ArrowLeft' ? (index + count - 1) % count
+          : event.key === 'Home' ? 0
+            : event.key === 'End' ? count - 1 : -1;
+      if (targetIndex < 0) return;
+      event.preventDefault();
+      switchDocument(targetIndex);
+      element('tabs').querySelector('[role="tab"][aria-selected="true"]')?.focus();
+    };
     const close = document.createElement('button');
     close.className = 'tab-close';
     close.title = '关闭文档';
     close.setAttribute('aria-label', `关闭 ${item.name}`);
     close.textContent = '×';
-    close.onclick = (event) => { event.stopPropagation(); closeDocument(index); };
+    close.onclick = (event) => {
+      event.stopPropagation();
+      closeDocument(index);
+      element('tabs').querySelector('[role="tab"][aria-selected="true"]')?.focus();
+    };
     container.append(tab, close);
     tabs.append(container);
   });
