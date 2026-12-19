@@ -440,6 +440,12 @@ fn applyPointwise(source: Surface, kind: Kind, options: Options, selection: ?*co
     const hue_angle = options.amount * std.math.pi / 180;
     const hue_cosine = @cos(hue_angle);
     const hue_sine = @sin(hue_angle);
+    const table_channels: [3]bool = .{
+        kind == .levels or options.channel == .rgb or options.channel == .red,
+        kind == .levels or options.channel == .rgb or options.channel == .green,
+        kind == .levels or options.channel == .rgb or options.channel == .blue,
+    };
+    const needs_luminance = kind == .grayscale or kind == .saturation or kind == .threshold;
     for (source.tiles, 0..) |source_tile, tile_index| {
         const present = source_tile orelse continue;
         const mask_tile = if (selection) |mask| mask.mask.tiles[tile_index] else null;
@@ -460,10 +466,10 @@ fn applyPointwise(source: Surface, kind: Kind, options: Options, selection: ?*co
                 const red: f64 = @floatFromInt(original.red);
                 const green: f64 = @floatFromInt(original.green);
                 const blue: f64 = @floatFromInt(original.blue);
-                const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+                const luminance: f64 = if (needs_luminance) 0.2126 * red + 0.7152 * green + 0.0722 * blue else 0;
                 switch (kind) {
-                    .curves, .levels, .brightness, .contrast, .gamma, .posterize => inline for (.{ "red", "green", "blue" }) |field| {
-                        if (kind == .levels or options.channel == .rgb or std.mem.eql(u8, @tagName(options.channel), field)) @field(value, field) = table.*[@field(original, field)];
+                    .curves, .levels, .brightness, .contrast, .gamma, .posterize => inline for (.{ "red", "green", "blue" }, table_channels) |field, enabled| {
+                        if (enabled) @field(value, field) = table.*[@field(original, field)];
                     },
                     .invert => {
                         value.red = 255 - original.red;
@@ -494,7 +500,7 @@ fn applyPointwise(source: Surface, kind: Kind, options: Options, selection: ?*co
                         });
                     },
                 }
-                output.* = mix(original, value, coverage);
+                output.* = if (coverage == 255) value else mix(original, value, coverage);
             }
         }
     }
@@ -911,6 +917,38 @@ test "pointwise lookup tables match scalar formulas" {
         try std.testing.expectEqual(byte((channel - 127.5) * 1.25 + 127.5), contrast[index]);
         try std.testing.expectEqual(byte(255 * std.math.pow(f64, channel / 255, 0.5)), gamma[index]);
         try std.testing.expectEqual(byte(@round(channel / 255 * 5) * 255 / 5), posterize[index]);
+    }
+}
+
+test "pointwise effects honor single-channel selection and partial coverage" {
+    const width = 35;
+    const height = 34;
+    var source = try Surface.init(std.testing.allocator, width, height);
+    defer source.deinit();
+    var selection = try Selection.init(std.testing.allocator, width, height);
+    defer selection.deinit();
+    for (0..height) |row| for (0..width) |column| {
+        try source.set(@intCast(column), @intCast(row), Color.rgba(@truncate(column * 7 + row), @truncate(row * 9 + 3), @truncate(column * 5 + row * 11), @truncate(120 + (column + row) % 136)));
+        try selection.mask.set(@intCast(column), @intCast(row), .{ .alpha = @truncate((column * 41 + row * 29) % 256) });
+    };
+    for (std.enums.values(Kind)) |kind| {
+        if (kind != .brightness and kind != .contrast and kind != .gamma and kind != .posterize and kind != .levels) continue;
+        var options: Options = .{ .amount = 6 };
+        if (kind == .gamma) options.amount = 2;
+        const table = try pointwiseTable(kind, options);
+        for (std.enums.values(Channel)) |channel| {
+            options.channel = channel;
+            var adjusted = try apply(source, kind, options, &selection);
+            defer adjusted.deinit();
+            for (0..height) |row| for (0..width) |column| {
+                const original = source.get(@intCast(column), @intCast(row));
+                var value = original;
+                inline for (.{ "red", "green", "blue" }, .{ Channel.red, Channel.green, Channel.blue }) |field, selected_channel| {
+                    if (kind == .levels or channel == .rgb or channel == selected_channel) @field(value, field) = table[@field(original, field)];
+                }
+                try std.testing.expectEqual(mix(original, value, selection.coverage(@intCast(column), @intCast(row))), adjusted.get(@intCast(column), @intCast(row)));
+            };
+        }
     }
 }
 
