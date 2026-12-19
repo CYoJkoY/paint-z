@@ -204,6 +204,14 @@ pub const Shape = enum { rectangle, ellipse };
 pub fn shape(surface: *Surface, bounds: Rect, kind: Shape, filled: bool, brush: Brush) !void {
     try brush.validate();
     if (bounds.left >= bounds.right or bounds.top >= bounds.bottom) return error.InvalidRectangle;
+    // Integer bounds put every pixel of a filled rectangle at least half a
+    // pixel from its edges, so its coverage is exactly full everywhere and the
+    // float distance, clamp, and rounding can be skipped entirely.
+    if (kind == .rectangle and filled and brush.mask == null and brush.selection == null) return solidRect(surface, bounds, brush);
+    return geometricShape(surface, bounds, kind, filled, brush);
+}
+
+noinline fn geometricShape(surface: *Surface, bounds: Rect, kind: Shape, filled: bool, brush: Brush) !void {
     const width = @as(f64, @floatFromInt(@as(i64, bounds.right) - bounds.left));
     const height = @as(f64, @floatFromInt(@as(i64, bounds.bottom) - bounds.top));
     const center_horizontal = @as(f64, @floatFromInt(bounds.left)) + width / 2;
@@ -263,6 +271,32 @@ pub fn shape(surface: *Surface, bounds: Rect, kind: Shape, filled: bool, brush: 
                     pixel.* = result;
                 } else {
                     pixel.* = blend.composite(original, brush.color, .normal, opacity);
+                }
+            }
+            column = end;
+        }
+    }
+}
+
+noinline fn solidRect(surface: *Surface, bounds: Rect, brush: Brush) !void {
+    const last_row: usize = @intCast(std.math.clamp(bounds.bottom, 0, @as(i32, @intCast(surface.height))));
+    const last_column: usize = @intCast(std.math.clamp(bounds.right, 0, @as(i32, @intCast(surface.width))));
+    const erase_factor: u32 = 255 - @as(u32, scale(brush.opacity, brush.color.alpha));
+    var row: usize = @intCast(std.math.clamp(bounds.top, 0, @as(i32, @intCast(surface.height))));
+    while (row < last_row) : (row += 1) {
+        var column: usize = @intCast(std.math.clamp(bounds.left, 0, @as(i32, @intCast(surface.width))));
+        while (column < last_column) {
+            const end = @min(last_column, column + tile_side - column % tile_side);
+            const segment = try surface.rowSlice((row / tile_side) * surface.columns + column / tile_side, row % tile_side, column % tile_side, end - column);
+            for (segment) |*pixel| {
+                const original = pixel.*;
+                if (brush.erase) {
+                    var result = original;
+                    result.alpha = scale(result.alpha, erase_factor);
+                    if (result.alpha == 0) result = .transparent;
+                    pixel.* = result;
+                } else {
+                    pixel.* = blend.composite(original, brush.color, .normal, brush.opacity);
                 }
             }
             column = end;
@@ -672,6 +706,8 @@ test "tile-row shape writing matches the per-pixel reference model" {
         .{ .bounds = .{ .left = -5, .top = 9, .right = 40, .bottom = 52 }, .kind = .ellipse, .filled = true, .brush = .{ .color = Color.rgba(240, 30, 10, 180), .diameter = 7, .opacity = 160 } },
         .{ .bounds = .{ .left = 10, .top = -3, .right = 69, .bottom = 30 }, .kind = .ellipse, .filled = false, .brush = .{ .color = Color.rgba(10, 20, 250, 255), .diameter = 3, .hardness = 0.8 } },
         .{ .bounds = .{ .left = 30, .top = 12, .right = 33, .bottom = 15 }, .kind = .rectangle, .filled = false, .brush = .{ .color = Color.rgba(255, 255, 255, 255), .diameter = 2, .erase = true } },
+        .{ .bounds = .{ .left = -2, .top = 5, .right = 68, .bottom = 44 }, .kind = .rectangle, .filled = true, .brush = .{ .color = Color.rgba(200, 120, 40, 200), .diameter = 6, .opacity = 90, .erase = true } },
+        .{ .bounds = .{ .left = 7, .top = 4, .right = 60, .bottom = 41 }, .kind = .rectangle, .filled = true, .brush = .{ .color = Color.rgba(30, 90, 210, 160), .diameter = 5, .opacity = 70 } },
     };
     for (cases) |case| {
         var surface = try Surface.init(std.testing.allocator, width, height);
