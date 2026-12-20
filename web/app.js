@@ -573,7 +573,7 @@ function drawOverlay() {
       overlayContext.setLineDash([]);
     }
   }
-  if (currentTool === 'gradient' && gradientHandles && !gesture) {
+  if (currentTool === 'gradient' && gradientHandles && (!gesture || gesture.pan)) {
     const { start, end } = gradientHandles;
     overlayContext.strokeStyle = '#d23e36';
     overlayContext.fillStyle = '#fff';

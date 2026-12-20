@@ -658,6 +658,27 @@ try {
   const gradientLuma = (column) => gradientPixels[(16 * 320 + column) * 4];
   assert.ok(gradientLuma(16) < gradientLuma(24), 'Radial gradient brightens away from the start point');
   assert.ok(gradientLuma(24) < gradientLuma(31), 'Radial gradient keeps rising toward the end point');
+  await page.evaluate(() => {
+    const context = document.getElementById('overlay').getContext('2d');
+    const stroke = context.stroke;
+    window.gradientHandleStrokes = 0;
+    context.stroke = function (...args) {
+      if (this.strokeStyle === '#d23e36') window.gradientHandleStrokes++;
+      return stroke.apply(this, args);
+    };
+  });
+  await page.locator('#zoom').selectOption('4');
+  const gradientPanBounds = await page.locator('#overlay').boundingBox();
+  await page.keyboard.down('Space');
+  await page.mouse.move(gradientPanBounds.x + 100, gradientPanBounds.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(gradientPanBounds.x + 80, gradientPanBounds.y + 80, { steps: 4 });
+  await page.locator('#grid').dispatchEvent('change');
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.ok(await page.evaluate(() => window.gradientHandleStrokes > 0), 'Gradient handles stay visible during Space-pan');
+  await page.mouse.up();
+  await page.keyboard.up('Space');
+  await page.locator('#zoom').selectOption('1');
   const originalGradientPixels = gradientPixels;
   await page.mouse.move(gradientBounds.x + 30 * gradientBounds.width / 320, gradientBounds.y + 16 * gradientBounds.height / 240);
   await page.mouse.down();
