@@ -440,17 +440,51 @@ fn pointwiseTable(kind: Kind, options: Options) ![256]u8 {
     return table;
 }
 
-fn applyPointwise(source: Surface, kind: Kind, options: Options, selection: ?*const Selection, table: *const [256]u8) !Surface {
+fn applyTableEffect(source: Surface, kind: Kind, options: Options, selection: ?*const Selection, table: *const [256]u8) !Surface {
     var result = try source.clone();
     errdefer result.deinit();
-    const hue_angle = options.amount * std.math.pi / 180;
-    const hue_cosine = @cos(hue_angle);
-    const hue_sine = @sin(hue_angle);
     const table_channels: [3]bool = .{
         kind == .levels or options.channel == .rgb or options.channel == .red,
         kind == .levels or options.channel == .rgb or options.channel == .green,
         kind == .levels or options.channel == .rgb or options.channel == .blue,
     };
+    for (source.tiles, 0..) |source_tile, tile_index| {
+        const present = source_tile orelse continue;
+        const mask_tile = if (selection) |mask| mask.mask.tiles[tile_index] else null;
+        if (selection != null and mask_tile == null) continue;
+        const tile_column = tile_index % source.columns;
+        const tile_row = tile_index / source.columns;
+        const left = tile_column * tile_side;
+        const top = tile_row * tile_side;
+        const width = @min(tile_side, @as(usize, source.width) - left);
+        const height = @min(tile_side, @as(usize, source.height) - top);
+        for (0..height) |row| {
+            const source_row = present.pixels[row * tile_side ..][0..width];
+            const output_row = try result.rowSlice(tile_index, row, 0, width);
+            for (source_row, output_row, 0..) |original, *output, column| {
+                const coverage = if (mask_tile) |mask| mask.pixels[row * tile_side + column].alpha else 255;
+                if (coverage == 0) continue;
+                var value = original;
+                inline for (.{ "red", "green", "blue" }, table_channels) |field, enabled| {
+                    if (enabled) @field(value, field) = table.*[@field(original, field)];
+                }
+                output.* = if (coverage == 255) value else mix(original, value, coverage);
+            }
+        }
+    }
+    return result;
+}
+
+fn applyPointwise(source: Surface, kind: Kind, options: Options, selection: ?*const Selection, table: *const [256]u8) !Surface {
+    if (switch (kind) {
+        .curves, .levels, .brightness, .contrast, .gamma, .posterize => true,
+        else => false,
+    }) return applyTableEffect(source, kind, options, selection, table);
+    var result = try source.clone();
+    errdefer result.deinit();
+    const hue_angle = options.amount * std.math.pi / 180;
+    const hue_cosine = @cos(hue_angle);
+    const hue_sine = @sin(hue_angle);
     const needs_luminance = kind == .grayscale or kind == .saturation or kind == .threshold;
     for (source.tiles, 0..) |source_tile, tile_index| {
         const present = source_tile orelse continue;
@@ -474,9 +508,6 @@ fn applyPointwise(source: Surface, kind: Kind, options: Options, selection: ?*co
                 const blue: f64 = @floatFromInt(original.blue);
                 const luminance: f64 = if (needs_luminance) 0.2126 * red + 0.7152 * green + 0.0722 * blue else 0;
                 switch (kind) {
-                    .curves, .levels, .brightness, .contrast, .gamma, .posterize => inline for (.{ "red", "green", "blue" }, table_channels) |field, enabled| {
-                        if (enabled) @field(value, field) = table.*[@field(original, field)];
-                    },
                     .invert => {
                         value.red = 255 - original.red;
                         value.green = 255 - original.green;
