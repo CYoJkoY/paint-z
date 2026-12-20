@@ -63,6 +63,10 @@ fn endpointTangent(first_interval: f64, second_interval: f64, first_secant: f64,
 }
 
 pub fn histogram(source: Surface, selection: ?*const Selection) !Histogram {
+    return histogramWithLuminance(source, selection, true);
+}
+
+pub fn histogramWithLuminance(source: Surface, selection: ?*const Selection, include_luminance: bool) !Histogram {
     if (selection) |mask| if (mask.mask.width != source.width or mask.mask.height != source.height) return error.DimensionMismatch;
     var result: Histogram = .{};
     for (source.tiles, 0..) |source_tile, tile_index| {
@@ -83,8 +87,10 @@ pub fn histogram(source: Surface, selection: ?*const Selection) !Histogram {
             result.red[pixel.red] += weight;
             result.green[pixel.green] += weight;
             result.blue[pixel.blue] += weight;
-            const luminance: u8 = @intFromFloat(@round(0.2126 * @as(f64, @floatFromInt(pixel.red)) + 0.7152 * @as(f64, @floatFromInt(pixel.green)) + 0.0722 * @as(f64, @floatFromInt(pixel.blue))));
-            result.luminance[luminance] += weight;
+            if (include_luminance) {
+                const luminance: u8 = @intFromFloat(@round(0.2126 * @as(f64, @floatFromInt(pixel.red)) + 0.7152 * @as(f64, @floatFromInt(pixel.green)) + 0.0722 * @as(f64, @floatFromInt(pixel.blue))));
+                result.luminance[luminance] += weight;
+            }
             result.total_weight += weight;
         };
     }
@@ -1021,6 +1027,18 @@ test "histogram weights visible alpha and selected coverage" {
     try std.testing.expectEqual(@as(u64, 128), stats.total_weight);
     try std.testing.expectEqual(@as(u64, 128), stats.red[200]);
     try std.testing.expectEqual(@as(u64, 128), stats.luminance[58]);
+}
+
+test "RGB histogram mode skips luminance bins while retaining weighted RGB totals" {
+    var source = try Surface.init(std.testing.allocator, 2, 1);
+    defer source.deinit();
+    try source.set(0, 0, Color.rgba(200, 20, 10, 128));
+    try source.set(1, 0, Color.rgba(40, 80, 120, 255));
+    const stats = try histogramWithLuminance(source, null, false);
+    try std.testing.expectEqual(@as(u64, 383), stats.total_weight);
+    try std.testing.expectEqual(@as(u64, 128), stats.red[200]);
+    try std.testing.expectEqual(@as(u64, 255), stats.green[80]);
+    try std.testing.expectEqual(@as(u64, 0), stats.luminance[58]);
 }
 
 test "histogram reads selection coverage per tile and skips unselected tiles" {

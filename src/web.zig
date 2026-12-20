@@ -3,7 +3,8 @@ const frontend = @import("frontend");
 const core = @import("paintz");
 const allocator = std.heap.wasm_allocator;
 var output: ?[]u8 = null;
-var histogram_cache: ?[]u8 = null;
+var histogram_rgb_cache: ?[]u8 = null;
+var histogram_full_cache: ?[]u8 = null;
 var live_stroke: ?LiveStroke = null;
 const max_documents = 32;
 var sessions: [max_documents]?frontend.Session = @splat(null);
@@ -15,8 +16,10 @@ fn replaceOutput(bytes: []u8) void {
 }
 
 fn invalidateHistogram() void {
-    if (histogram_cache) |bytes| allocator.free(bytes);
-    histogram_cache = null;
+    if (histogram_rgb_cache) |bytes| allocator.free(bytes);
+    if (histogram_full_cache) |bytes| allocator.free(bytes);
+    histogram_rgb_cache = null;
+    histogram_full_cache = null;
 }
 
 fn resetLiveStroke() void {
@@ -288,13 +291,16 @@ export fn pz_state() u32 {
     return 1;
 }
 
-export fn pz_histogram() u32 {
-    if (histogram_cache) |bytes| {
+export fn pz_histogram(include_luminance: u32) u32 {
+    const cached = if (include_luminance == 0) histogram_rgb_cache else histogram_full_cache;
+    if (cached) |bytes| {
         replaceOutput(allocator.dupe(u8, bytes) catch |err| return failure(err));
         return 1;
     }
     const active = current() catch |err| return failure(err);
-    replaceOutput(active.histogram(allocator) catch |err| return failure(err));
+    const bytes = active.histogram(allocator, include_luminance != 0) catch |err| return failure(err);
+    if (include_luminance == 0) histogram_rgb_cache = bytes else histogram_full_cache = bytes;
+    replaceOutput(allocator.dupe(u8, bytes) catch |err| return failure(err));
     return 1;
 }
 
@@ -324,18 +330,19 @@ export fn pz_render() u32 {
     return 1;
 }
 
-fn renderRefresh(with_histogram: u32) u32 {
+fn renderRefresh(histogram_mode: u32) u32 {
     const active = current() catch |err| return failure(err);
     var pixels = active.editor.document.composite() catch |err| return failure(err);
     defer pixels.deinit();
     const rgba = frontend.surfaceToRgba(allocator, pixels) catch |err| return failure(err);
     invalidateHistogram();
-    if (with_histogram == 0) {
+    if (histogram_mode == 0) {
         replaceOutput(rgba);
         return 1;
     }
     const selection: ?*const core.Selection = if (active.editor.document.selection) |*mask| mask else null;
-    const bins = core.effects.histogram(pixels, selection) catch |err| {
+    const include_luminance = histogram_mode > 1;
+    const bins = core.effects.histogramWithLuminance(pixels, selection, include_luminance) catch |err| {
         allocator.free(rgba);
         return failure(err);
     };
@@ -343,17 +350,17 @@ fn renderRefresh(with_histogram: u32) u32 {
         allocator.free(rgba);
         return failure(err);
     };
-    histogram_cache = histogram_json;
+    if (include_luminance) histogram_full_cache = histogram_json else histogram_rgb_cache = histogram_json;
     replaceOutput(rgba);
     return 1;
 }
 
 export fn pz_render_refresh() u32 {
-    return renderRefresh(1);
+    return renderRefresh(2);
 }
 
-export fn pz_render_refresh_mode(with_histogram: u32) u32 {
-    return renderRefresh(with_histogram);
+export fn pz_render_refresh_mode(histogram_mode: u32) u32 {
+    return renderRefresh(histogram_mode);
 }
 
 export fn pz_mask() u32 {

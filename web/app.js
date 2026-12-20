@@ -158,7 +158,7 @@ function refresh(renderImage = true) {
   check(wasm.pz_state());
   state = JSON.parse(decoder.decode(resultBytes()));
   if (renderImage || histogramDirty || !committedImage) {
-    check(wasm.pz_render_refresh_mode(histogramDirty ? 1 : 0));
+    check(wasm.pz_render_refresh_mode(histogramDirty ? (histogramNeedsLuminance() ? 2 : 1) : 0));
     if (!committedImage || committedImage.width !== state.width || committedImage.height !== state.height) {
       committedImage = new ImageData(state.width, state.height);
     }
@@ -200,9 +200,13 @@ function refresh(renderImage = true) {
 }
 
 function drawHistogram() {
-  if (!wasm.pz_histogram()) return;
+  if (!wasm.pz_histogram(histogramNeedsLuminance() ? 1 : 0)) return;
   histogramBins = JSON.parse(decoder.decode(resultBytes()));
   paintHistogram(element('histogram'), histogramBins, element('histogram-channel').value);
+}
+
+function histogramNeedsLuminance() {
+  return ['all', 'luminance'].includes(element('histogram-channel').value);
 }
 
 function paintHistogram(target, bins, selected = 'rgb') {
