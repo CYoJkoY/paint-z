@@ -396,8 +396,10 @@ the UI. The read-only `pz_histogram` Wasm entry point returns full bins, while
 skip luminance calculation; the UI requests luminance bins only for the
 luminance and all-channel views, with separate cached results.
 Vignette uses a dedicated path that calculates radial attenuation once per
-pixel, reusing the row's vertical square across pixels and applying the factor
-to all three channels; other effects do not pay for this specialized work.
+pixel: each tile column's horizontal square is computed once and reused across
+its tile rows, the row's vertical square is reused across pixels, and the factor
+applies to all three channels; other effects do not pay for this specialized
+work.
 Both blurs are separable with a sliding window. Box blur reads each source row
 once into a buffer and slides the horizontal sums over that buffer instead of
 re-resolving tile coordinates through `Surface.get` per column; the vertical
