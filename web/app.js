@@ -573,7 +573,7 @@ function drawOverlay() {
       overlayContext.setLineDash([]);
     }
   }
-  if (currentTool === 'gradient' && gradientHandles && !gesture) {
+  if (currentTool === 'gradient' && gradientHandles && (!gesture || gesture.pan)) {
     const { start, end } = gradientHandles;
     overlayContext.strokeStyle = '#d23e36';
     overlayContext.fillStyle = '#fff';
@@ -822,14 +822,14 @@ function defaultGridPoints() {
 
 function livePerspectiveCorners(bounds) {
   const corners = (gesture?.perspectiveCorners || rectangleCorners(bounds)).map((corner) => [...corner]);
-  const end = gesture?.points.at(-1);
+  const end = gesture?.points?.at(-1);
   if (gesture?.perspectiveHandle != null && end) corners[gesture.perspectiveHandle] = [end.horizontal, end.vertical];
   return corners;
 }
 
 function liveGridPoints() {
   const points = (gesture?.gridPoints || defaultGridPoints()).map((item) => ({ ...item }));
-  const end = gesture?.points.at(-1);
+  const end = gesture?.points?.at(-1);
   if (gesture?.gridHandle != null && end) points[gesture.gridHandle] = { horizontal: end.horizontal, vertical: end.vertical };
   return points;
 }
@@ -910,6 +910,12 @@ overlay.addEventListener('pointerdown', (event) => {
   if (tonalDirection) event.preventDefault();
   const tonalBurn = tonalDirection && (event.button === 2 || event.button === 5 || (event.button === 0 && event.altKey));
   const start = point(event);
+  if (spaceDown || currentTool === 'hand') {
+    overlay.setPointerCapture(event.pointerId);
+    gesture = { pan: true, pointer: event.pointerId, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+    overlay.style.cursor = 'grabbing';
+    return;
+  }
   if (['move_pixels', 'move_selection'].includes(currentTool) && state.bounds) {
     const reach = 6 / zoom;
     transformCorner = selectionHandles(state.bounds).find(({ horizontal, vertical }) => Math.abs(start.horizontal - horizontal) <= reach && Math.abs(start.vertical - vertical) <= reach)?.grip || null;
@@ -935,12 +941,6 @@ overlay.addEventListener('pointerdown', (event) => {
     const reach = 9 / zoom;
     gridHandle = gridPoints.findIndex(({ horizontal, vertical }) => Math.abs(start.horizontal - horizontal) <= reach && Math.abs(start.vertical - vertical) <= reach);
     if (gridHandle < 0) { status('拖动网格控制点进行变形'); return; }
-  }
-  if (spaceDown || currentTool === 'hand') {
-    overlay.setPointerCapture(event.pointerId);
-    gesture = { pan: true, pointer: event.pointerId, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
-    overlay.style.cursor = 'grabbing';
-    return;
   }
   if (currentTool === 'picker') {
     const horizontal = Math.floor(start.horizontal);

@@ -248,6 +248,57 @@ try {
   assert.equal((await state()).undo, 1, 'dragging a perspective corner commits one undoable transform');
   await command({ op: 'undo' });
   assert.equal((await state()).undo, 0);
+  const scrollableZoom = '4';
+  await page.locator('#zoom').selectOption(scrollableZoom);
+  const panBounds = await page.locator('#overlay').boundingBox();
+  const viewportScroll = () => page.evaluate(() => {
+    const viewport = document.getElementById('viewport');
+    return [viewport.scrollLeft, viewport.scrollTop];
+  });
+  const beforePan = await viewportScroll();
+  // Start inside the overlay, either in the corner's hit area or clear of handles.
+  const corner = { x: panBounds.x + 1, y: panBounds.y + 1 };
+  const interior = { x: panBounds.x + 100, y: panBounds.y + 100 };
+  for (const { tool, start, releaseDuringDrag } of [
+    { tool: 'perspective', start: interior },
+    { tool: 'perspective', start: corner, releaseDuringDrag: true },
+    { tool: 'grid_warp', start: interior },
+  ]) {
+    const toolButton = page.locator(`[data-tool="${tool}"]`);
+    await toolButton.click();
+    const historyId = (await state()).history_id;
+    const previewCount = await page.evaluate(() => window.previewCommands.length);
+    await page.keyboard.down('Space');
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x - 20, start.y - 20, { steps: 4 });
+    if (releaseDuringDrag) {
+      const beforeRelease = await viewportScroll();
+      await page.keyboard.up('Space');
+      await page.mouse.move(start.x - 40, start.y - 40, { steps: 4 });
+      const afterRelease = await viewportScroll();
+      assert.ok(afterRelease[0] > beforeRelease[0] && afterRelease[1] > beforeRelease[1], 'Panning continues after Space is released mid-drag');
+    }
+    // Force an overlay redraw while the pan gesture has no drawing points.
+    await page.locator('#grid').dispatchEvent('change');
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.equal(await page.evaluate(() => window.previewCommands.length), previewCount, 'Space-drag does not send a transform preview');
+    await page.mouse.up();
+    if (!releaseDuringDrag) await page.keyboard.up('Space');
+    const afterPan = await viewportScroll();
+    assert.ok(afterPan[0] > beforePan[0] && afterPan[1] > beforePan[1], `Space-drag pans with ${tool} active`);
+    assert.equal(await toolButton.getAttribute('aria-pressed'), 'true', 'Space-drag preserves the active transform tool');
+    assert.equal((await state()).history_id, historyId, 'Space-drag does not commit a transform');
+    await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
+  }
+  await page.locator('[data-tool="perspective"]').click();
+  await page.mouse.move(corner.x, corner.y);
+  await page.mouse.down();
+  await page.mouse.move(corner.x + 17, corner.y + 11, { steps: 4 });
+  await page.mouse.up();
+  assert.equal((await state()).undo, 1, 'Releasing Space resumes perspective handle transforms');
+  await command({ op: 'undo' });
+  await page.locator('#zoom').selectOption('1');
   await page.locator('[data-tool="stroke"]').click();
   await page.locator('#diameter').fill('18');
   await page.evaluate(() => {
@@ -607,6 +658,28 @@ try {
   const gradientLuma = (column) => gradientPixels[(16 * 320 + column) * 4];
   assert.ok(gradientLuma(16) < gradientLuma(24), 'Radial gradient brightens away from the start point');
   assert.ok(gradientLuma(24) < gradientLuma(31), 'Radial gradient keeps rising toward the end point');
+  await page.evaluate(() => {
+    const context = document.getElementById('overlay').getContext('2d');
+    const stroke = context.stroke;
+    window.gradientHandleStrokes = 0;
+    context.stroke = function (...args) {
+      if (this.strokeStyle === '#d23e36') window.gradientHandleStrokes++;
+      return stroke.apply(this, args);
+    };
+  });
+  await page.locator('#zoom').selectOption('4');
+  const gradientPanBounds = await page.locator('#overlay').boundingBox();
+  await page.evaluate(() => { window.gradientHandleStrokes = 0; });
+  await page.keyboard.down('Space');
+  await page.mouse.move(gradientPanBounds.x + 100, gradientPanBounds.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(gradientPanBounds.x + 80, gradientPanBounds.y + 80, { steps: 4 });
+  await page.locator('#grid').dispatchEvent('change');
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.ok(await page.evaluate(() => window.gradientHandleStrokes > 0), 'Gradient handles stay visible during Space-pan');
+  await page.mouse.up();
+  await page.keyboard.up('Space');
+  await page.locator('#zoom').selectOption('1');
   const originalGradientPixels = gradientPixels;
   await page.mouse.move(gradientBounds.x + 30 * gradientBounds.width / 320, gradientBounds.y + 16 * gradientBounds.height / 240);
   await page.mouse.down();
