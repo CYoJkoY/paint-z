@@ -321,6 +321,7 @@ try {
   await page.mouse.move(bounds.x + 120, bounds.y + 110, { steps: 3 });
   await page.waitForFunction((previous) => window.previewResults > previous, previewResultsBeforeCancel);
   await page.locator('#overlay').dispatchEvent('pointercancel', { pointerId: 1, bubbles: true });
+  await page.mouse.up();
   assert.ok(await page.evaluate(() => window.cancelledPreviewWrites > 0), 'Cancelling a drawing restores the committed canvas after its preview');
   await page.evaluate(() => { delete document.getElementById('canvas').getContext('2d').putImageData; });
   await page.evaluate(() => {
