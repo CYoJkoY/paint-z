@@ -822,14 +822,14 @@ function defaultGridPoints() {
 
 function livePerspectiveCorners(bounds) {
   const corners = (gesture?.perspectiveCorners || rectangleCorners(bounds)).map((corner) => [...corner]);
-  const end = gesture?.points.at(-1);
+  const end = gesture?.points?.at(-1);
   if (gesture?.perspectiveHandle != null && end) corners[gesture.perspectiveHandle] = [end.horizontal, end.vertical];
   return corners;
 }
 
 function liveGridPoints() {
   const points = (gesture?.gridPoints || defaultGridPoints()).map((item) => ({ ...item }));
-  const end = gesture?.points.at(-1);
+  const end = gesture?.points?.at(-1);
   if (gesture?.gridHandle != null && end) points[gesture.gridHandle] = { horizontal: end.horizontal, vertical: end.vertical };
   return points;
 }

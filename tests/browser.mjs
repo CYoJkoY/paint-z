@@ -248,31 +248,36 @@ try {
   assert.equal((await state()).undo, 1, 'dragging a perspective corner commits one undoable transform');
   await command({ op: 'undo' });
   assert.equal((await state()).undo, 0);
-  await page.locator('#zoom').selectOption('4');
+  const scrollableZoom = '4';
+  await page.locator('#zoom').selectOption(scrollableZoom);
   await page.locator('[data-tool="perspective"]').click();
   const panBounds = await page.locator('#overlay').boundingBox();
   const beforePan = await page.evaluate(() => {
     const viewport = document.getElementById('viewport');
     return [viewport.scrollLeft, viewport.scrollTop];
   });
-  await page.keyboard.down('Space');
-  await page.mouse.move(panBounds.x + 100, panBounds.y + 100);
+  const corner = { x: panBounds.x + 1, y: panBounds.y + 1 };
+  const interior = { x: panBounds.x + 100, y: panBounds.y + 100 };
+  for (const [start, target] of [[interior, 'away from a handle'], [corner, 'on the corner handle']]) {
+    await page.keyboard.down('Space');
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x - 20, start.y - 20, { steps: 4 });
+    await page.locator('#grid').dispatchEvent('change');
+    await page.mouse.up();
+    await page.keyboard.up('Space');
+    const afterPan = await page.evaluate(() => {
+      const viewport = document.getElementById('viewport');
+      return [viewport.scrollLeft, viewport.scrollTop];
+    });
+    assert.ok(afterPan[0] > beforePan[0] && afterPan[1] > beforePan[1], `Space-drag pans ${target}`);
+    assert.equal(await page.locator('[data-tool="perspective"]').getAttribute('aria-pressed'), 'true', 'Space-drag preserves the active transform tool');
+    assert.equal((await state()).undo, 0, 'Space-drag does not commit a transform');
+    await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
+  }
+  await page.mouse.move(corner.x, corner.y);
   await page.mouse.down();
-  await page.mouse.move(panBounds.x + 20, panBounds.y + 40, { steps: 4 });
-  await page.mouse.up();
-  await page.keyboard.up('Space');
-  const afterPan = await page.evaluate(() => {
-    const viewport = document.getElementById('viewport');
-    return [viewport.scrollLeft, viewport.scrollTop];
-  });
-  assert.ok(afterPan[0] > beforePan[0] && afterPan[1] > beforePan[1], 'Space-drag pans while a perspective tool is active');
-  assert.equal(await page.locator('[data-tool="perspective"]').getAttribute('aria-pressed'), 'true', 'Space-drag preserves the active transform tool');
-  assert.equal((await state()).undo, 0, 'Space-drag does not commit a transform');
-  await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
-  const resumedBounds = await page.locator('#overlay').boundingBox();
-  await page.mouse.move(resumedBounds.x + 1, resumedBounds.y + 1);
-  await page.mouse.down();
-  await page.mouse.move(resumedBounds.x + 18, resumedBounds.y + 12, { steps: 4 });
+  await page.mouse.move(corner.x + 17, corner.y + 11, { steps: 4 });
   await page.mouse.up();
   assert.equal((await state()).undo, 1, 'Releasing Space resumes perspective handle transforms');
   await command({ op: 'undo' });
