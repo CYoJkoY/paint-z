@@ -808,43 +808,6 @@ try {
   });
   assert.ok(histogram, 'histogram canvas shows channel data');
   await page.locator('#effects-dialog button[value="cancel"]').click();
-  await page.locator('#histogram-channel').selectOption('red');
-  const histogramCallsBeforeEdit = await page.evaluate(() => ({ ...window.histogramCalls }));
-  await command({ op: 'rectangle', horizontal: 2, vertical: 2, right: 18, bottom: 18, filled: true, color: '#d04020' });
-  assert.deepEqual(await page.evaluate(() => window.histogramCalls), {
-    full: histogramCallsBeforeEdit.full,
-    rgb: histogramCallsBeforeEdit.rgb + 1,
-    refresh: histogramCallsBeforeEdit.refresh,
-    refreshRgb: histogramCallsBeforeEdit.refreshRgb + 1,
-  }, 'editing in an RGB view refreshes RGB bins without luminance work');
-  const redChart = await page.locator('#histogram').evaluate((canvas) => canvas.toDataURL());
-  await page.locator('#histogram-channel').selectOption('luminance');
-  assert.deepEqual(await page.evaluate(() => window.histogramCalls), {
-    full: histogramCallsBeforeEdit.full + 1,
-    rgb: histogramCallsBeforeEdit.rgb + 1,
-    refresh: histogramCallsBeforeEdit.refresh,
-    refreshRgb: histogramCallsBeforeEdit.refreshRgb + 1,
-  }, 'switching to luminance computes full bins on demand');
-  await page.locator('#histogram-channel').selectOption('blue');
-  const blueChart = await page.locator('#histogram').evaluate((canvas) => canvas.toDataURL());
-  await page.locator('#histogram-channel').selectOption('all');
-  const allChart = await page.locator('#histogram').evaluate((canvas) => canvas.toDataURL());
-  assert.notEqual(blueChart, redChart, 'switching channels redraws the selected channel');
-  assert.notEqual(allChart, blueChart, 'switching to all channels redraws the combined chart');
-  assert.deepEqual(await page.evaluate(() => window.histogramCalls), {
-    full: histogramCallsBeforeEdit.full + 1,
-    rgb: histogramCallsBeforeEdit.rgb + 1,
-    refresh: histogramCallsBeforeEdit.refresh,
-    refreshRgb: histogramCallsBeforeEdit.refreshRgb + 1,
-  }, 'channel switches reuse the computed histogram bins');
-  const histogramCallsBeforeFullEdit = await page.evaluate(() => ({ ...window.histogramCalls }));
-  await command({ op: 'rectangle', horizontal: 22, vertical: 2, right: 30, bottom: 10, filled: true, color: '#20a040' });
-  assert.deepEqual(await page.evaluate(() => window.histogramCalls), {
-    full: histogramCallsBeforeFullEdit.full + 1,
-    rgb: histogramCallsBeforeFullEdit.rgb,
-    refresh: histogramCallsBeforeFullEdit.refresh + 1,
-    refreshRgb: histogramCallsBeforeFullEdit.refreshRgb,
-  }, 'editing in all-channel view refreshes full bins');
   await page.locator('#effects').click();
   await page.locator('#effect-kind').selectOption('curves');
   assert.ok(await page.locator('#curve-editor').isVisible(), 'curve graph shows for the curves effect');
@@ -931,6 +894,43 @@ try {
   await page.keyboard.press('Escape');
   await page.locator('#effects-dialog').waitFor({ state: 'hidden' });
   assert.equal((await state()).undo, undo + 1, 'Escape must not reuse the previous Apply result');
+  await page.locator('#histogram-channel').selectOption('red');
+  const histogramCallsBeforeEdit = await page.evaluate(() => ({ ...window.histogramCalls }));
+  await command({ op: 'rectangle', horizontal: 2, vertical: 2, right: 18, bottom: 18, filled: true, color: '#d04020' });
+  assert.deepEqual(await page.evaluate(() => window.histogramCalls), {
+    full: histogramCallsBeforeEdit.full,
+    rgb: histogramCallsBeforeEdit.rgb + 1,
+    refresh: histogramCallsBeforeEdit.refresh,
+    refreshRgb: histogramCallsBeforeEdit.refreshRgb + 1,
+  }, 'editing in an RGB view refreshes RGB bins without luminance work');
+  const redChart = await page.locator('#histogram').evaluate((canvas) => canvas.toDataURL());
+  await page.locator('#histogram-channel').selectOption('luminance');
+  assert.deepEqual(await page.evaluate(() => window.histogramCalls), {
+    full: histogramCallsBeforeEdit.full + 1,
+    rgb: histogramCallsBeforeEdit.rgb + 1,
+    refresh: histogramCallsBeforeEdit.refresh,
+    refreshRgb: histogramCallsBeforeEdit.refreshRgb + 1,
+  }, 'switching to luminance computes full bins on demand');
+  await page.locator('#histogram-channel').selectOption('blue');
+  const blueChart = await page.locator('#histogram').evaluate((canvas) => canvas.toDataURL());
+  await page.locator('#histogram-channel').selectOption('all');
+  const allChart = await page.locator('#histogram').evaluate((canvas) => canvas.toDataURL());
+  assert.notEqual(blueChart, redChart, 'switching channels redraws the selected channel');
+  assert.notEqual(allChart, blueChart, 'switching to all channels redraws the combined chart');
+  assert.deepEqual(await page.evaluate(() => window.histogramCalls), {
+    full: histogramCallsBeforeEdit.full + 1,
+    rgb: histogramCallsBeforeEdit.rgb + 1,
+    refresh: histogramCallsBeforeEdit.refresh,
+    refreshRgb: histogramCallsBeforeEdit.refreshRgb + 1,
+  }, 'channel switches reuse the computed histogram bins');
+  const histogramCallsBeforeFullEdit = await page.evaluate(() => ({ ...window.histogramCalls }));
+  await command({ op: 'rectangle', horizontal: 22, vertical: 2, right: 30, bottom: 10, filled: true, color: '#20a040' });
+  assert.deepEqual(await page.evaluate(() => window.histogramCalls), {
+    full: histogramCallsBeforeFullEdit.full + 1,
+    rgb: histogramCallsBeforeFullEdit.rgb,
+    refresh: histogramCallsBeforeFullEdit.refresh + 1,
+    refreshRgb: histogramCallsBeforeFullEdit.refreshRgb,
+  }, 'editing in all-channel view refreshes full bins');
   await page.locator('#color-profile').selectOption('display_p3');
   assert.equal((await state()).profile, 'display_p3');
   await page.locator('#convert-profile').click();
