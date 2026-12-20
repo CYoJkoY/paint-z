@@ -664,7 +664,7 @@ pub fn gradientWithOptions(surface: *Surface, start: Point, end: Point, stops: [
                 const channel = ((1 - local_fraction) * @as(f64, @floatFromInt(@as(u32, @field(left.color, field)) * left.color.alpha)) + local_fraction * @as(f64, @floatFromInt(@as(u32, @field(right.color, field)) * right.color.alpha))) / alpha;
                 @field(value, field) = @intFromFloat(@round(channel + if (options.dither) bayerOffset(column, row) else 0));
             };
-            row_output[column] = brushResult(original, .{ .color = value }, coverage);
+            row_output[column] = if (coverage == 255 and value.alpha == 255) value else brushResult(original, .{ .color = value }, coverage);
         }
         const tile_row = row / tile_side;
         const local_row = row % tile_side;
