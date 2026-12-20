@@ -227,6 +227,26 @@ pub const Selection = struct {
     }
 
     pub fn invert(self: *Selection) !void {
+        // A fully opaque selection inverts to "no selection", which is an
+        // empty mask. Detecting that with reads alone avoids allocating and
+        // writing every pixel of a full-canvas mask.
+        if (self.mask.isUniform(.white)) {
+            for (0..self.mask.tiles.len) |index| {
+                const left = index % self.mask.columns * tile_side;
+                const top = index / self.mask.columns * tile_side;
+                const width = @min(tile_side, @as(usize, self.mask.width) - left);
+                const height = @min(tile_side, @as(usize, self.mask.height) - top);
+                if (width == tile_side and height == tile_side) {
+                    self.mask.clearTile(index);
+                    continue;
+                }
+                // Edge tiles keep their padding bytes, matching the general
+                // path, so only the valid rows are cleared.
+                const pixels = try self.mask.writableTile(index);
+                for (0..height) |row| @memset(pixels[row * tile_side ..][0..width], .transparent);
+            }
+            return;
+        }
         for (0..self.mask.tiles.len) |index| {
             const left = index % self.mask.columns * tile_side;
             const top = index / self.mask.columns * tile_side;
@@ -712,14 +732,15 @@ test "selection inversion matches per-pixel reference and preserves snapshots an
             defer snapshot.deinit();
             try selection.invert();
             for (selection.mask.tiles, 0..) |slot, index| {
-                const tile = slot.?;
                 const original = snapshot.mask.tiles[index];
+                // A released tile reads as transparent pixels.
+                const tile = if (slot) |present| present.pixels else @as([tile_side * tile_side]Color, @splat(.transparent));
                 for (0..tile_side) |row| for (0..tile_side) |column| {
                     const horizontal = index % selection.mask.columns * tile_side + column;
                     const vertical = index / selection.mask.columns * tile_side + row;
                     const before = if (original) |pixels| pixels.pixels[row * tile_side + column] else Color.transparent;
                     const expected: Color = if (horizontal < dimensions[0] and vertical < dimensions[1]) .{ .alpha = 255 - before.alpha } else before;
-                    try std.testing.expectEqual(expected, tile.pixels[row * tile_side + column]);
+                    try std.testing.expectEqual(expected, tile[row * tile_side + column]);
                 };
             }
             try selection.invert();
@@ -728,6 +749,29 @@ test "selection inversion matches per-pixel reference and preserves snapshots an
             };
         }
     }
+}
+
+test "inverting a fully opaque selection clears whole tiles and keeps edge padding" {
+    var selection = try Selection.init(std.testing.allocator, 71, 39);
+    defer selection.deinit();
+    try selection.mask.fill(.white);
+    try std.testing.expectEqual(@as(usize, 6), selection.mask.allocatedTiles());
+    // Padding outside the canvas keeps a sentinel so the test proves it survives.
+    const corner_index = selection.mask.tiles.len - 1;
+    const corner = selection.mask.tiles[corner_index].?;
+    corner.pixels[tile_side * tile_side - 1] = .{ .red = 9, .alpha = 9 };
+    try selection.invert();
+    // Whole tiles are released; the partial edge tile stays allocated with
+    // transparent valid pixels and untouched padding.
+    try std.testing.expectEqual(@as(usize, 4), selection.mask.allocatedTiles());
+    try std.testing.expectEqual(Color{ .red = 9, .alpha = 9 }, selection.mask.tiles[corner_index].?.pixels[tile_side * tile_side - 1]);
+    try std.testing.expectEqual(@as(?tools.Rect, null), selection.bounds());
+    try std.testing.expectEqual(@as(u8, 0), selection.coverage(0, 0));
+    try std.testing.expectEqual(@as(u8, 0), selection.coverage(70, 38));
+    try selection.invert();
+    try std.testing.expectEqual(@as(u8, 255), selection.coverage(0, 0));
+    try std.testing.expectEqual(@as(u8, 255), selection.coverage(70, 38));
+    try std.testing.expectEqual(tools.Rect{ .left = 0, .top = 0, .right = 71, .bottom = 39 }, selection.bounds().?);
 }
 
 test "wand connectivity, polygon, combination and snapshot isolation" {
