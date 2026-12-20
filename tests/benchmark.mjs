@@ -119,24 +119,43 @@ async function measureFresh(name, side, operation, iterations, prepareExtra = ()
 
 async function benchmarkPointwiseModules(baselineModule, candidateModule, effect, amount) {
   const side = 512;
+  const pixels = new Uint8Array(side * side * 4);
+  for (let index = 0; index < pixels.length; index += 4) {
+    const pixel = index >>> 2;
+    pixels[index] = (Math.imul(pixel, 17) + 11) & 255;
+    pixels[index + 1] = (Math.imul(pixel, 73) + 29) & 255;
+    pixels[index + 2] = (Math.imul(pixel, 151) + 47) & 255;
+    pixels[index + 3] = (Math.imul(pixel, 29) + 83) & 255;
+  }
   const createRunner = async (module) => {
     const { exports: isolatedWasm } = await WebAssembly.instantiate(module, {});
-    const run = (value) => {
+    const run = (value, rgba = new Uint8Array()) => {
       const bytes = new TextEncoder().encode(JSON.stringify(value));
       const pointer = isolatedWasm.pz_alloc(bytes.length);
       if (!pointer) throw new Error('Wasm allocation failed');
+      const rgbaPointer = rgba.length > 0 ? isolatedWasm.pz_alloc(rgba.length) : 0;
+      if (rgba.length > 0 && !rgbaPointer) {
+        isolatedWasm.pz_free(pointer, bytes.length);
+        throw new Error('Wasm RGBA allocation failed');
+      }
       try {
         new Uint8Array(isolatedWasm.memory.buffer, pointer, bytes.length).set(bytes);
-        if (!isolatedWasm.pz_apply(pointer, bytes.length, 0, 0)) {
+        if (rgba.length > 0) new Uint8Array(isolatedWasm.memory.buffer, rgbaPointer, rgba.length).set(rgba);
+        if (!isolatedWasm.pz_apply(pointer, bytes.length, rgbaPointer, rgba.length)) {
           throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
         }
       } finally {
         isolatedWasm.pz_free(pointer, bytes.length);
+        if (rgba.length > 0) isolatedWasm.pz_free(rgbaPointer, rgba.length);
       }
     };
-    const prepare = () => {
+    const prepare = (withSelection = false) => {
       run({ op: 'new', width: side, height: side });
-      run({ op: 'rectangle', horizontal: 0, vertical: 0, right: side, bottom: side, filled: true, color: '#3677c8' });
+      run({ op: 'image', width: side, height: side }, pixels);
+      if (withSelection) {
+        run({ op: 'select_rectangle', horizontal: 64, vertical: 64, right: 448, bottom: 448 });
+        run({ op: 'select_feather', radius: 8 });
+      }
     };
     const measure = () => {
       prepare();
@@ -144,8 +163,8 @@ async function benchmarkPointwiseModules(baselineModule, candidateModule, effect
       run({ op: 'effect', effect, amount });
       return performance.now() - start;
     };
-    const renderEffect = () => {
-      prepare();
+    const renderEffect = (withSelection = false) => {
+      prepare(withSelection);
       run({ op: 'effect', effect, amount });
       if (!isolatedWasm.pz_render()) {
         throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
@@ -158,7 +177,8 @@ async function benchmarkPointwiseModules(baselineModule, candidateModule, effect
   };
   const baseline = await createRunner(baselineModule);
   const candidate = await createRunner(candidateModule);
-  assert.deepEqual(candidate.renderEffect(), baseline.renderEffect(), `${effect} output differs between baseline and candidate`);
+  assert.deepEqual(candidate.renderEffect(), baseline.renderEffect(), `${effect} output differs on varied RGBA input`);
+  assert.deepEqual(candidate.renderEffect(true), baseline.renderEffect(true), `${effect} output differs with partial selection coverage`);
   const baselineSamples = [];
   const candidateSamples = [];
   let candidateWins = 0;
