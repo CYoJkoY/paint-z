@@ -201,6 +201,7 @@ pub const Surface = struct {
     }
 
     pub fn isUniform(self: Surface, value: Color) bool {
+        const packed_value: u32 = @bitCast([_]u8{ value.red, value.green, value.blue, value.alpha });
         for (self.tiles, 0..) |tile, index| {
             const tile_row = index / self.columns;
             const tile_column = index % self.columns;
@@ -209,7 +210,7 @@ pub const Surface = struct {
             const pixels = if (tile) |present| &present.pixels else null;
             if (pixels) |tile_pixels| {
                 for (0..height) |row| for (tile_pixels[row * tile_side ..][0..width]) |pixel| {
-                    if (!pixel.eql(value)) return false;
+                    if (@as(u32, @bitCast([_]u8{ pixel.red, pixel.green, pixel.blue, pixel.alpha })) != packed_value) return false;
                 };
             } else if (!value.eql(.transparent)) return false;
         }
@@ -259,6 +260,19 @@ test "sparse tiles copy only on mutation and clip outside canvas" {
     try std.testing.expect(original.get(-1, 0).eql(.transparent));
     try std.testing.expectEqual(1, original.allocatedTiles());
     try std.testing.expectError(error.InvalidDimensions, Surface.init(std.testing.allocator, 0, 8));
+}
+
+test "uniform surface checks compare all color bytes across tile edges" {
+    var surface = try Surface.init(std.testing.allocator, 35, 34);
+    defer surface.deinit();
+    try surface.fill(.{ .red = 17, .green = 31, .blue = 47, .alpha = 63 });
+    try std.testing.expect(surface.isUniform(.{ .red = 17, .green = 31, .blue = 47, .alpha = 63 }));
+    try std.testing.expect(!surface.isUniform(.{ .red = 16, .green = 31, .blue = 47, .alpha = 63 }));
+    try std.testing.expect(!surface.isUniform(.{ .red = 17, .green = 30, .blue = 47, .alpha = 63 }));
+    try std.testing.expect(!surface.isUniform(.{ .red = 17, .green = 31, .blue = 46, .alpha = 63 }));
+    try std.testing.expect(!surface.isUniform(.{ .red = 17, .green = 31, .blue = 47, .alpha = 62 }));
+    try surface.set(34, 33, .black);
+    try std.testing.expect(!surface.isUniform(.{ .red = 17, .green = 31, .blue = 47, .alpha = 63 }));
 }
 
 test "read-only row slices preserve sparse transparent pixels" {
