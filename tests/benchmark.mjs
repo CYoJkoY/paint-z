@@ -235,8 +235,8 @@ if (process.argv.includes('--histogram-ab')) {
       : { baseline: firstTime, candidate: secondTime });
   }
   const wins = rounds.filter(({ baseline, candidate }) => candidate < baseline).length;
-  console.log(`histogram alternating A/B: baseline median=${median(rounds.map(({ baseline }) => baseline)).toFixed(4)}ms candidate median=${median(rounds.map(({ candidate }) => candidate)).toFixed(4)}ms candidateWins=${wins}/8`);
-  console.log(JSON.stringify(rounds));
+  process.stdout.write(`histogram alternating A/B: baseline median=${median(rounds.map(({ baseline }) => baseline)).toFixed(4)}ms candidate median=${median(rounds.map(({ candidate }) => candidate)).toFixed(4)}ms candidateWins=${wins}/8\n`);
+  process.stdout.write(`${JSON.stringify(rounds)}\n`);
   const allRgb = new Uint8Array(256 * 256 * 256 * 4);
   for (let color = 0; color < 256 * 256 * 256; color += 1) {
     const offset = color * 4;
@@ -246,7 +246,7 @@ if (process.argv.includes('--histogram-ab')) {
     allRgb[offset + 3] = 255;
   }
   assert.deepEqual(histogram(allRgb), baselineHistogram(allRgb));
-  console.log('PASS: histogram matches baseline for all 16,777,216 RGB triplets');
+  process.stdout.write('PASS: histogram matches baseline for all 16,777,216 RGB triplets\n');
   wasm.pz_dispose();
   process.exit(0);
 }
