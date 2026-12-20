@@ -150,8 +150,10 @@ function referenceHistogram(pixels) {
   return bins;
 }
 
-const historyNodes = Array.from({ length: 20_000 }, (_, id) => ({ id, parent: id ? id - 1 : null }));
-measure('history layout 20000 nodes', () => deriveHistoryLayout(historyNodes, historyNodes.length - 1), 10);
+if (!process.argv.includes('--histogram-refresh')) {
+  const historyNodes = Array.from({ length: 20_000 }, (_, id) => ({ id, parent: id ? id - 1 : null }));
+  measure('history layout 20000 nodes', () => deriveHistoryLayout(historyNodes, historyNodes.length - 1), 10);
+}
 
 function layeredDocument(side) {
   command({ op: 'new', width: side, height: side });
