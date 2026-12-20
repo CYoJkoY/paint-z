@@ -268,6 +268,14 @@ try {
   assert.ok(afterPan[0] > beforePan[0] && afterPan[1] > beforePan[1], 'Space-drag pans while a perspective tool is active');
   assert.equal(await page.locator('[data-tool="perspective"]').getAttribute('aria-pressed'), 'true', 'Space-drag preserves the active transform tool');
   assert.equal((await state()).undo, 0, 'Space-drag does not commit a transform');
+  await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
+  const resumedBounds = await page.locator('#overlay').boundingBox();
+  await page.mouse.move(resumedBounds.x + 1, resumedBounds.y + 1);
+  await page.mouse.down();
+  await page.mouse.move(resumedBounds.x + 18, resumedBounds.y + 12, { steps: 4 });
+  await page.mouse.up();
+  assert.equal((await state()).undo, 1, 'Releasing Space resumes perspective handle transforms');
+  await command({ op: 'undo' });
   await page.locator('#zoom').selectOption('1');
   await page.locator('[data-tool="stroke"]').click();
   await page.locator('#diameter').fill('18');
