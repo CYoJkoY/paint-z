@@ -837,6 +837,14 @@ try {
     refresh: histogramCallsBeforeEdit.refresh,
     refreshRgb: histogramCallsBeforeEdit.refreshRgb + 1,
   }, 'channel switches reuse the computed histogram bins');
+  const histogramCallsBeforeFullEdit = await page.evaluate(() => ({ ...window.histogramCalls }));
+  await command({ op: 'rectangle', horizontal: 22, vertical: 2, right: 30, bottom: 10, filled: true, color: '#20a040' });
+  assert.deepEqual(await page.evaluate(() => window.histogramCalls), {
+    full: histogramCallsBeforeFullEdit.full + 1,
+    rgb: histogramCallsBeforeFullEdit.rgb,
+    refresh: histogramCallsBeforeFullEdit.refresh + 1,
+    refreshRgb: histogramCallsBeforeFullEdit.refreshRgb,
+  }, 'editing in all-channel view refreshes full bins');
   await page.locator('#effects').click();
   await page.locator('#effect-kind').selectOption('curves');
   assert.ok(await page.locator('#curve-editor').isVisible(), 'curve graph shows for the curves effect');
