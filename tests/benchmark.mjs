@@ -81,10 +81,10 @@ function report(name, values) {
   console.log(`${name}: median=${median.toFixed(4)}ms p95=${p95.toFixed(4)}ms n=${iterations}`);
 }
 
-async function measureFreshEffect(name, effect, iterations) {
+async function measureFresh(name, side, operation, iterations, prepareExtra = () => {}) {
   const isolated = await WebAssembly.instantiate(wasmModule, {});
   const isolatedWasm = isolated.exports;
-  const isolatedCommand = (value) => {
+  const commandIsolated = (value) => {
     const bytes = new TextEncoder().encode(JSON.stringify(value));
     const pointer = isolatedWasm.pz_alloc(bytes.length);
     if (!pointer) throw new Error('Wasm allocation failed');
@@ -98,62 +98,35 @@ async function measureFreshEffect(name, effect, iterations) {
     }
   };
   const prepare = () => {
-    isolatedCommand({ op: 'new', width: 512, height: 512 });
-    isolatedCommand({ op: 'rectangle', horizontal: 0, vertical: 0, right: 512, bottom: 512, filled: true, color: '#3677c8' });
+    commandIsolated({ op: 'new', width: side, height: side });
+    commandIsolated({ op: 'rectangle', horizontal: 0, vertical: 0, right: side, bottom: side, filled: true, color: '#3677c8' });
+    prepareExtra(commandIsolated);
   };
   prepare();
-  isolatedCommand(effect);
+  const warmup = typeof operation === 'function' ? operation : (run) => run(operation);
+  warmup(commandIsolated);
   prepare();
 
   const values = [];
   for (let index = 0; index < iterations; index += 1) {
-    if (index > 0) prepare();
+    prepare();
     const start = performance.now();
-    isolatedCommand(effect);
+    warmup(commandIsolated);
     values.push(performance.now() - start);
   }
-  values.sort((left, right) => left - right);
-  console.log(`${name}: median=${values[Math.floor(values.length / 2)].toFixed(4)}ms min=${values[0].toFixed(4)}ms n=${iterations}`);
+  report(name, values);
 }
 
-async function measureFreshFill(name, side, operation, iterations, lateDifference = false) {
-  const isolated = await WebAssembly.instantiate(wasmModule, {});
-  const isolatedWasm = isolated.exports;
-  const isolatedCommand = (value) => {
-    const bytes = new TextEncoder().encode(JSON.stringify(value));
-    const pointer = isolatedWasm.pz_alloc(bytes.length);
-    if (!pointer) throw new Error('Wasm allocation failed');
-    try {
-      new Uint8Array(isolatedWasm.memory.buffer, pointer, bytes.length).set(bytes);
-      if (!isolatedWasm.pz_apply(pointer, bytes.length, 0, 0)) {
-        throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
-      }
-    } finally {
-      isolatedWasm.pz_free(pointer, bytes.length);
-    }
-  };
+const measureFreshEffect = (name, effect, iterations) => measureFresh(name, 512, (run) => run(effect), iterations);
+const measureFreshFill = (name, side, operation, iterations, lateDifference = false) => {
   const fill = operation === 'flood'
     ? { op: operation, horizontal: 0, vertical: 0, tolerance: 0, color: '#ff9944' }
     : { op: operation, horizontal: 0, vertical: 0, tolerance: 0 };
-  const prepare = () => {
-    isolatedCommand({ op: 'new', width: side, height: side });
-    isolatedCommand({ op: 'rectangle', horizontal: 0, vertical: 0, right: side, bottom: side, filled: true, color: '#3677c8' });
-    if (lateDifference) isolatedCommand({ op: 'rectangle', horizontal: side - 1, vertical: side - 1, right: side, bottom: side, filled: true, color: '#3677c9' });
-  };
-  prepare();
-  isolatedCommand(fill);
-  prepare();
-
-  const values = [];
-  for (let index = 0; index < iterations; index += 1) {
-    if (index > 0) prepare();
-    const start = performance.now();
-    isolatedCommand(fill);
-    values.push(performance.now() - start);
-  }
-  values.sort((left, right) => left - right);
-  console.log(`${name}: median=${values[Math.floor(values.length / 2)].toFixed(4)}ms min=${values[0].toFixed(4)}ms n=${iterations}`);
-}
+  const prepareExtra = lateDifference
+    ? (run) => run({ op: 'rectangle', horizontal: side - 1, vertical: side - 1, right: side, bottom: side, filled: true, color: '#3677c9' })
+    : undefined;
+  return measureFresh(name, side, (run) => run(fill), iterations, prepareExtra);
+};
 
 if (process.argv.includes('--selection-invert')) {
   measureSelectionInversion();
