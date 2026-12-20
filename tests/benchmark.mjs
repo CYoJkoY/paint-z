@@ -202,6 +202,69 @@ async function benchmarkPointwiseModules(baselineModule, candidateModule, effect
   return candidateWins;
 }
 
+async function benchmarkSelectionGrowModules(baselineModule, candidateModule) {
+  const side = 512;
+  const createRunner = async (module) => {
+    const { exports: isolatedWasm } = await WebAssembly.instantiate(module, {});
+    const run = (value) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(value));
+      const pointer = isolatedWasm.pz_alloc(bytes.length);
+      if (!pointer) throw new Error('Wasm allocation failed');
+      try {
+        new Uint8Array(isolatedWasm.memory.buffer, pointer, bytes.length).set(bytes);
+        if (!isolatedWasm.pz_apply(pointer, bytes.length, 0, 0)) {
+          throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+        }
+      } finally {
+        isolatedWasm.pz_free(pointer, bytes.length);
+      }
+    };
+    const prepare = () => {
+      run({ op: 'new', width: side, height: side });
+      run({ op: 'select_rectangle', horizontal: 8, vertical: 8, right: side - 8, bottom: side - 8 });
+    };
+    const measure = () => {
+      prepare();
+      const start = performance.now();
+      run({ op: 'select_grow', radius: 8 });
+      return performance.now() - start;
+    };
+    const output = () => {
+      prepare();
+      run({ op: 'select_grow', radius: 8 });
+      if (!isolatedWasm.pz_mask()) {
+        throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+      }
+      return new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), side * side).slice();
+    };
+    measure();
+    return { measure, output };
+  };
+  const baseline = await createRunner(baselineModule);
+  const candidate = await createRunner(candidateModule);
+  assert.deepEqual(candidate.output(), baseline.output(), 'selection grow output differs');
+  const baselineSamples = [];
+  const candidateSamples = [];
+  let candidateWins = 0;
+  for (let round = 0; round < 8; round += 1) {
+    const order = round % 2 === 0
+      ? [[baseline.measure, baselineSamples], [candidate.measure, candidateSamples]]
+      : [[candidate.measure, candidateSamples], [baseline.measure, baselineSamples]];
+    const roundMedians = [];
+    for (const [measure, samples] of order) {
+      const value = median(Array.from({ length: 7 }, measure));
+      samples.push(value);
+      roundMedians.push(value);
+    }
+    const candidateIndex = round % 2 === 0 ? 1 : 0;
+    if (roundMedians[candidateIndex] < roundMedians[1 - candidateIndex]) candidateWins += 1;
+  }
+  process.stdout.write(`selection grow baseline rounds(ms): ${baselineSamples.map((value) => value.toFixed(4)).join(', ')}\n`);
+  process.stdout.write(`selection grow candidate rounds(ms): ${candidateSamples.map((value) => value.toFixed(4)).join(', ')}\n`);
+  process.stdout.write(`selection grow candidateWins=${candidateWins}/8; baselineMedian=${median(baselineSamples).toFixed(4)}ms candidateMedian=${median(candidateSamples).toFixed(4)}ms\n`);
+  return candidateWins;
+}
+
 const measureFreshEffect = (name, effect, iterations) => measureFresh(name, 512, (run) => run(effect), iterations);
 const measureFreshFill = (name, side, operation, iterations, lateDifference = false) => {
   const fill = operation === 'flood'
@@ -237,6 +300,15 @@ if (process.argv.includes('--pointwise-ab')) {
     const wins = await benchmarkPointwiseModules(baselineModule, wasmModule, effect, amount);
     if (wins < 7) process.exitCode = 1;
   }
+  wasm.pz_dispose();
+  process.exit(process.exitCode || 0);
+}
+
+if (process.argv.includes('--selection-grow-ab')) {
+  const baselinePath = process.env.PAINTZ_GROW_BASELINE_WASM;
+  if (!baselinePath) throw new Error('PAINTZ_GROW_BASELINE_WASM is required');
+  const baselineModule = await WebAssembly.compile(await readFile(baselinePath));
+  if (await benchmarkSelectionGrowModules(baselineModule, wasmModule) < 7) process.exitCode = 1;
   wasm.pz_dispose();
   process.exit(process.exitCode || 0);
 }

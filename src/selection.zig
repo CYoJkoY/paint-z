@@ -269,6 +269,7 @@ pub const Selection = struct {
     fn solidOpaqueRectangle(source: Surface) ?tools.Rect {
         var result: tools.Rect = .{ .left = @intCast(source.width), .top = @intCast(source.height), .right = 0, .bottom = 0 };
         var found = false;
+        var opaque_pixels: usize = 0;
         for (source.tiles, 0..) |slot, index| {
             const tile = slot orelse continue;
             const tile_column = index % source.columns;
@@ -282,6 +283,7 @@ pub const Selection = struct {
                 if (pixel.alpha == 0) continue;
                 if (pixel.alpha != 255) return null;
                 found = true;
+                opaque_pixels += 1;
                 result.left = @min(result.left, @as(i32, @intCast(left + column)));
                 result.top = @min(result.top, @as(i32, @intCast(top + row)));
                 result.right = @max(result.right, @as(i32, @intCast(left + column + 1)));
@@ -289,9 +291,9 @@ pub const Selection = struct {
             };
         }
         if (!found) return null;
-        for (@as(usize, @intCast(result.top))..@as(usize, @intCast(result.bottom))) |row| for (@as(usize, @intCast(result.left))..@as(usize, @intCast(result.right))) |column| {
-            if (source.get(@intCast(column), @intCast(row)).alpha != 255) return null;
-        };
+        const rectangle_width: usize = @intCast(result.right - result.left);
+        const rectangle_height: usize = @intCast(result.bottom - result.top);
+        if (opaque_pixels != rectangle_width * rectangle_height) return null;
         return result;
     }
 
@@ -1137,6 +1139,38 @@ test "solid rectangle growth matches the circular neighborhood reference" {
         var selection = Selection{ .mask = try source.clone() };
         defer selection.deinit();
         try selection.grow(radius);
+        for (0..height) |row| for (0..width) |column| {
+            try std.testing.expectEqual(expected.get(@intCast(column), @intCast(row)), selection.mask.get(@intCast(column), @intCast(row)));
+        };
+    }
+}
+
+test "solid rectangle detection rejects holes and partial alpha" {
+    const width = 18;
+    const height = 17;
+    for ([_]u8{ 0, 128 }) |exceptional_alpha| {
+        var source = try Surface.init(std.testing.allocator, width, height);
+        defer source.deinit();
+        for (5..13) |row| for (4..14) |column| try source.set(@intCast(column), @intCast(row), .white);
+        try source.set(8, 9, .{ .alpha = exceptional_alpha });
+        var expected = try source.clone();
+        defer expected.deinit();
+        const radius: i32 = 3;
+        for (0..height) |row| for (0..width) |column| {
+            var best: u8 = 0;
+            var offset_vertical: i32 = -radius;
+            while (offset_vertical <= radius) : (offset_vertical += 1) {
+                var offset_horizontal: i32 = -radius;
+                while (offset_horizontal <= radius) : (offset_horizontal += 1) {
+                    if (offset_horizontal * offset_horizontal + offset_vertical * offset_vertical > radius * radius) continue;
+                    best = @max(best, source.get(@as(i32, @intCast(column)) + offset_horizontal, @as(i32, @intCast(row)) + offset_vertical).alpha);
+                }
+            }
+            try expected.set(@intCast(column), @intCast(row), .{ .alpha = best });
+        };
+        var selection = Selection{ .mask = try source.clone() };
+        defer selection.deinit();
+        try selection.grow(@intCast(radius));
         for (0..height) |row| for (0..width) |column| {
             try std.testing.expectEqual(expected.get(@intCast(column), @intCast(row)), selection.mask.get(@intCast(column), @intCast(row)));
         };
