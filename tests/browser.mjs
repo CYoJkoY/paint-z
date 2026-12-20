@@ -263,6 +263,11 @@ try {
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
     await page.mouse.move(start.x - 20, start.y - 20, { steps: 4 });
+    if (target === 'on the corner handle') {
+      await page.keyboard.up('Space');
+      await page.mouse.move(start.x - 40, start.y - 40, { steps: 4 });
+    }
+    // Force an overlay redraw while the pan gesture has no drawing points.
     await page.locator('#grid').dispatchEvent('change');
     await page.mouse.up();
     await page.keyboard.up('Space');
