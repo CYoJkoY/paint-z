@@ -23,23 +23,31 @@ try {
     window.holdPreviewDispatch = false;
     window.previewResults = 0;
     window.previewMessages = [];
-    window.histogramCalls = { full: 0, rgb: 0 };
+    window.histogramCalls = { full: 0, rgb: 0, refresh: 0, refreshRgb: 0 };
     const instantiate = WebAssembly.instantiate.bind(WebAssembly);
     WebAssembly.instantiate = async (...args) => {
       const result = await instantiate(...args);
-      const exports = new Proxy(result.instance.exports, {
+      const instance = result instanceof WebAssembly.Instance ? result : result.instance;
+      const exports = new Proxy(instance.exports, {
         get(target, property) {
           const value = Reflect.get(target, property);
-          if (property === 'pz_histogram' || property === 'pz_histogram_rgb') {
+          if (property === 'pz_histogram' || property === 'pz_histogram_rgb' || property === 'pz_render_refresh' || property === 'pz_render_refresh_rgb') {
             return (...callArgs) => {
-              window.histogramCalls[property === 'pz_histogram' ? 'full' : 'rgb']++;
+              const counter = {
+                pz_histogram: 'full',
+                pz_histogram_rgb: 'rgb',
+                pz_render_refresh: 'refresh',
+                pz_render_refresh_rgb: 'refreshRgb',
+              }[property];
+              window.histogramCalls[counter]++;
               return Reflect.apply(value, target, callArgs);
             };
           }
           return value;
         },
       });
-      return { ...result, instance: { exports } };
+      if (result instanceof WebAssembly.Instance) return new Proxy(result, { get(target, property) { return property === 'exports' ? exports : Reflect.get(target, property); } });
+      return new Proxy(result, { get(target, property) { return property === 'instance' ? new Proxy(instance, { get(targetInstance, instanceProperty) { return instanceProperty === 'exports' ? exports : Reflect.get(targetInstance, instanceProperty); } }) : Reflect.get(target, property); } });
     };
     window.Worker = class extends NativeWorker {
       constructor(...args) {
@@ -805,17 +813,28 @@ try {
   assert.deepEqual(await page.evaluate(() => window.histogramCalls), {
     full: histogramCallsBeforeEdit.full,
     rgb: histogramCallsBeforeEdit.rgb + 1,
+    refresh: histogramCallsBeforeEdit.refresh,
+    refreshRgb: histogramCallsBeforeEdit.refreshRgb + 1,
   }, 'editing in an RGB view refreshes RGB bins without luminance work');
   await page.locator('#histogram-channel').selectOption('luminance');
   assert.deepEqual(await page.evaluate(() => window.histogramCalls), {
     full: histogramCallsBeforeEdit.full + 1,
     rgb: histogramCallsBeforeEdit.rgb + 1,
+    refresh: histogramCallsBeforeEdit.refresh,
+    refreshRgb: histogramCallsBeforeEdit.refreshRgb + 1,
   }, 'switching to luminance computes full bins on demand');
+  const redChart = await page.locator('#histogram').evaluate((canvas) => canvas.toDataURL());
   await page.locator('#histogram-channel').selectOption('blue');
+  const blueChart = await page.locator('#histogram').evaluate((canvas) => canvas.toDataURL());
   await page.locator('#histogram-channel').selectOption('all');
+  const allChart = await page.locator('#histogram').evaluate((canvas) => canvas.toDataURL());
+  assert.notEqual(blueChart, redChart, 'switching channels redraws the selected channel');
+  assert.notEqual(allChart, blueChart, 'switching to all channels redraws the combined chart');
   assert.deepEqual(await page.evaluate(() => window.histogramCalls), {
     full: histogramCallsBeforeEdit.full + 1,
     rgb: histogramCallsBeforeEdit.rgb + 1,
+    refresh: histogramCallsBeforeEdit.refresh,
+    refreshRgb: histogramCallsBeforeEdit.refreshRgb + 1,
   }, 'channel switches reuse the computed histogram bins');
   await page.locator('#effects').click();
   await page.locator('#effect-kind').selectOption('curves');
