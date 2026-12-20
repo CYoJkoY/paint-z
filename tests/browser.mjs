@@ -248,6 +248,27 @@ try {
   assert.equal((await state()).undo, 1, 'dragging a perspective corner commits one undoable transform');
   await command({ op: 'undo' });
   assert.equal((await state()).undo, 0);
+  await page.locator('#zoom').selectOption('2');
+  await page.locator('[data-tool="perspective"]').click();
+  const panBounds = await page.locator('#overlay').boundingBox();
+  const beforePan = await page.evaluate(() => {
+    const viewport = document.getElementById('viewport');
+    return [viewport.scrollLeft, viewport.scrollTop];
+  });
+  await page.keyboard.down('Space');
+  await page.mouse.move(panBounds.x + panBounds.width / 2, panBounds.y + panBounds.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(panBounds.x + panBounds.width / 2 - 80, panBounds.y + panBounds.height / 2 - 60, { steps: 4 });
+  await page.mouse.up();
+  await page.keyboard.up('Space');
+  const afterPan = await page.evaluate(() => {
+    const viewport = document.getElementById('viewport');
+    return [viewport.scrollLeft, viewport.scrollTop];
+  });
+  assert.ok(afterPan[0] > beforePan[0] && afterPan[1] > beforePan[1], 'Space-drag pans while a perspective tool is active');
+  assert.equal(await page.locator('[data-tool="perspective"]').getAttribute('aria-pressed'), 'true', 'Space-drag preserves the active transform tool');
+  assert.equal((await state()).undo, 0, 'Space-drag does not commit a transform');
+  await page.locator('#zoom').selectOption('1');
   await page.locator('[data-tool="stroke"]').click();
   await page.locator('#diameter').fill('18');
   await page.evaluate(() => {
