@@ -200,6 +200,8 @@ function median(values) {
   return sorted[Math.floor(sorted.length / 2)];
 }
 
+const luminanceRoundingTies = new Uint8Array([0, 14, 76, 255, 0, 41, 44, 255, 0, 42, 228, 255, 0, 68, 12, 255, 0, 69, 196, 255, 0, 96, 164, 255]);
+
 if (process.argv.includes('--histogram-ab')) {
   const pixels = new Uint8Array(2048 * 2048 * 4);
   let seed = 0x243f6a88;
@@ -208,6 +210,10 @@ if (process.argv.includes('--histogram-ab')) {
     pixels[index] = seed >>> 24;
   }
   assert.deepEqual(histogram(pixels), baselineHistogram(pixels));
+  assert.deepEqual(histogram(luminanceRoundingTies), baselineHistogram(luminanceRoundingTies));
+  const unalignedTies = new Uint8Array(luminanceRoundingTies.length + 1);
+  unalignedTies.set(luminanceRoundingTies, 1);
+  assert.deepEqual(histogram(unalignedTies.subarray(1)), baselineHistogram(unalignedTies.subarray(1)));
   const time = (run) => {
     for (let index = 0; index < 2; index += 1) run(pixels);
     const values = [];
@@ -322,7 +328,6 @@ function measureEditing() {
     randomPixels[index] = randomSeed >>> 24;
   }
   assert.deepEqual(histogram(randomPixels), referenceHistogram(randomPixels));
-  const luminanceRoundingTies = new Uint8Array([0, 14, 76, 255, 0, 41, 44, 255, 0, 42, 228, 255, 0, 68, 12, 255, 0, 69, 196, 255, 0, 96, 164, 255]);
   assert.deepEqual(histogram(luminanceRoundingTies), referenceHistogram(luminanceRoundingTies));
   const unalignedRoundingTies = new Uint8Array(luminanceRoundingTies.length + 1);
   unalignedRoundingTies.set(luminanceRoundingTies, 1);
