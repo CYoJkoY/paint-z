@@ -80,6 +80,42 @@ function report(name, values) {
   const p95 = values[Math.min(values.length - 1, Math.ceil(values.length * 0.95) - 1)];
   console.log(`${name}: median=${median.toFixed(4)}ms p95=${p95.toFixed(4)}ms n=${iterations}`);
 }
+
+async function measureFreshEffect(name, effect, iterations) {
+  const isolated = await WebAssembly.instantiate(wasmModule, {});
+  const isolatedWasm = isolated.exports;
+  const isolatedCommand = (value) => {
+    const bytes = new TextEncoder().encode(JSON.stringify(value));
+    const pointer = isolatedWasm.pz_alloc(bytes.length);
+    if (!pointer) throw new Error('Wasm allocation failed');
+    try {
+      new Uint8Array(isolatedWasm.memory.buffer, pointer, bytes.length).set(bytes);
+      if (!isolatedWasm.pz_apply(pointer, bytes.length, 0, 0)) {
+        throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+      }
+    } finally {
+      isolatedWasm.pz_free(pointer, bytes.length);
+    }
+  };
+  const prepare = () => {
+    isolatedCommand({ op: 'new', width: 512, height: 512 });
+    isolatedCommand({ op: 'rectangle', horizontal: 0, vertical: 0, right: 512, bottom: 512, filled: true, color: '#3677c8' });
+  };
+  prepare();
+  isolatedCommand(effect);
+  prepare();
+
+  const values = [];
+  for (let index = 0; index < iterations; index += 1) {
+    if (index > 0) prepare();
+    const start = performance.now();
+    isolatedCommand(effect);
+    values.push(performance.now() - start);
+  }
+  values.sort((left, right) => left - right);
+  console.log(`${name}: median=${values[Math.floor(values.length / 2)].toFixed(4)}ms min=${values[0].toFixed(4)}ms n=${iterations}`);
+}
+
 async function measureFreshFill(name, side, operation, iterations, lateDifference = false) {
   const isolated = await WebAssembly.instantiate(wasmModule, {});
   const isolatedWasm = isolated.exports;
@@ -307,7 +343,7 @@ for (const side of [2048, 4096]) {
 }
 command({ op: 'new', width: 512, height: 512 });
 command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 512, bottom: 512, filled: true, color: '#3677c8' });
-measure('vignette effect 512x512', () => { command({ op: 'effect', effect: 'vignette', amount: 0.75 }); command({ op: 'undo' }); }, 10);
+await measureFreshEffect('vignette effect 512x512', { op: 'effect', effect: 'vignette', amount: 0.75 }, 10);
 measure('brightness effect 512x512', () => { command({ op: 'effect', effect: 'brightness', amount: 20 }); command({ op: 'undo' }); }, 10);
 measure('contrast effect 512x512', () => { command({ op: 'effect', effect: 'contrast', amount: 25 }); command({ op: 'undo' }); }, 10);
 measure('gamma effect 512x512', () => { command({ op: 'effect', effect: 'gamma', amount: 2 }); command({ op: 'undo' }); }, 10);

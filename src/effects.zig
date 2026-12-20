@@ -526,6 +526,11 @@ fn applyVignette(source: Surface, options: Options, selection: ?*const Selection
         const top = tile_row * tile_side;
         const width = @min(tile_side, @as(usize, source.width) - left);
         const height = @min(tile_side, @as(usize, source.height) - top);
+        var horizontal_squared: [tile_side]f64 = undefined;
+        for (horizontal_squared[0..width], 0..) |*value, column| {
+            const normalized_horizontal = (@as(f64, @floatFromInt(left + column)) + 0.5) / @as(f64, @floatFromInt(source.width)) * 2 - 1;
+            value.* = normalized_horizontal * normalized_horizontal;
+        }
         for (0..height) |row| {
             const normalized_vertical = (@as(f64, @floatFromInt(top + row)) + 0.5) / @as(f64, @floatFromInt(source.height)) * 2 - 1;
             const vertical_squared = normalized_vertical * normalized_vertical;
@@ -534,8 +539,7 @@ fn applyVignette(source: Surface, options: Options, selection: ?*const Selection
             for (source_row, output_row, 0..) |original, *output, column| {
                 const coverage = if (mask_tile) |mask| mask.pixels[row * tile_side + column].alpha else 255;
                 if (coverage == 0) continue;
-                const normalized_horizontal = (@as(f64, @floatFromInt(left + column)) + 0.5) / @as(f64, @floatFromInt(source.width)) * 2 - 1;
-                const factor = @max(0, 1 - options.amount * (normalized_horizontal * normalized_horizontal + vertical_squared));
+                const factor = @max(0, 1 - options.amount * (horizontal_squared[column] + vertical_squared));
                 const value = Color.rgba(
                     byte(@as(f64, @floatFromInt(original.red)) * factor),
                     byte(@as(f64, @floatFromInt(original.green)) * factor),
