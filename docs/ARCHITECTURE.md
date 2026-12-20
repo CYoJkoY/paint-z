@@ -637,10 +637,14 @@ child layers are no longer separately editable in Paint.NET.
   fills even-odd spans in tile-sized segments, using the same pixel-center rule.
   Canvas rulers are redrawn only when document dimensions or zoom changes;
   ordinary edits skip their unchanged layout and tick rendering.
-  `pz_render_refresh` composites once and caches the matching histogram for
-  the next `pz_histogram` call; `pz_render_refresh_mode(0)` requests the
-  composite-only variant. The cache is dropped on edits, document switches
-  and dispose. Copy and layer selection, rename, or lock updates reuse the
+  Each refresh composites once and clears both histogram caches.
+  `pz_render_refresh()` and `pz_render_refresh_mode(nonzero)` populate the
+  full cache for `pz_histogram()`. `pz_render_refresh_rgb()` populates only
+  the RGB cache for `pz_histogram_rgb()` (zero-filled luminance bins).
+  `pz_render_refresh_mode(0)` returns just the composite. Either histogram
+  reader computes missing bins on demand without evicting the other result.
+  Edits, document switches and disposal invalidate both caches.
+  Copy and layer selection, rename, or lock updates reuse the
   committed canvas and selection outline while refreshing editor state.
   `pz_mask` exports only the
   selection surface's allocated tiles, and

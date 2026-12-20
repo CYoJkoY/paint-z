@@ -164,19 +164,37 @@ assert.equal(state().undo, history);
 assert.deepEqual(render(), before);
 check(wasm.pz_render_refresh());
 const refreshPixels = result();
-check(wasm.pz_histogram(1));
+check(wasm.pz_histogram());
 const bins = JSON.parse(new TextDecoder().decode(result()));
 assert.ok(bins.red[255] > 0);
 assert.equal(bins.total_weight, 32 * 24 * 255);
 check(wasm.pz_render_refresh_mode(1));
-check(wasm.pz_histogram(0));
+check(wasm.pz_histogram());
+assert.deepEqual(JSON.parse(new TextDecoder().decode(result())), bins);
+check(wasm.pz_render_refresh_rgb());
+assert.deepEqual(result(), refreshPixels);
+check(wasm.pz_histogram_rgb());
 const rgbBins = JSON.parse(new TextDecoder().decode(result()));
-assert.equal(rgbBins.red[255], bins.red[255]);
+for (const channel of ['red', 'green', 'blue']) {
+  assert.equal(rgbBins[channel].length, 256);
+  assert.deepEqual(rgbBins[channel], bins[channel]);
+  assert.equal(rgbBins[channel].reduce((sum, count) => sum + count, 0), bins.total_weight);
+}
 assert.equal(rgbBins.total_weight, bins.total_weight);
-assert.equal(rgbBins.luminance.reduce((sum, count) => sum + count, 0), 0, 'RGB refresh skips luminance work');
-check(wasm.pz_histogram(1));
-assert.equal(JSON.parse(new TextDecoder().decode(result())).luminance.reduce((sum, count) => sum + count, 0), bins.total_weight, 'full bins remain available after RGB refresh');
+assert.deepEqual(rgbBins.luminance, Array(256).fill(0));
+assert.equal(bins.luminance.reduce((sum, count) => sum + count, 0), bins.total_weight);
+check(wasm.pz_histogram());
+assert.deepEqual(JSON.parse(new TextDecoder().decode(result())), bins, 'recompute full bins after RGB refresh');
 assert.deepEqual(render(), refreshPixels, 'combined refresh produces the same pixels as a normal render');
+command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 32, bottom: 24, filled: true, color: '#000e4c' });
+for (const read of [wasm.pz_histogram_rgb, wasm.pz_histogram]) {
+  check(read());
+  const edited = JSON.parse(new TextDecoder().decode(result()));
+  assert.equal(edited.red[0], bins.total_weight);
+  assert.equal(edited.green[14], bins.total_weight);
+  assert.equal(edited.blue[76], bins.total_weight);
+  assert.equal(edited.luminance[15], read === wasm.pz_histogram ? bins.total_weight : 0);
+}
 const curvePoints = new Uint8Array([0, 0, 128, 192, 255, 255]);
 input(curvePoints, (pointer, length) => check(wasm.pz_curve_table(pointer, length)));
 const curveLookup = result();
@@ -188,7 +206,7 @@ input(new Uint8Array([0, 0, 128, 192, 128, 200]), (pointer, length) => {
 });
 command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 32, bottom: 24, filled: true, color: '#808080' });
 check(wasm.pz_render_refresh_mode(0));
-check(wasm.pz_histogram(1));
+check(wasm.pz_histogram());
 const uncachedBins = JSON.parse(new TextDecoder().decode(result()));
 assert.equal(uncachedBins.red[128], 32 * 24 * 255, 'histogram after composite-only refresh is not stale');
 check(wasm.pz_levels_table(64, 192, 2));

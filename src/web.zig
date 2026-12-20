@@ -291,16 +291,21 @@ export fn pz_state() u32 {
     return 1;
 }
 
-export fn pz_histogram(include_luminance: u32) u32 {
-    const cached = if (include_luminance == 0) histogram_rgb_cache else histogram_full_cache;
-    if (cached) |bytes| {
-        replaceOutput(allocator.dupe(u8, bytes) catch |err| return failure(err));
-        return 1;
+export fn pz_histogram() u32 {
+    return readHistogram(true);
+}
+
+export fn pz_histogram_rgb() u32 {
+    return readHistogram(false);
+}
+
+fn readHistogram(include_luminance: bool) u32 {
+    const cache = if (include_luminance) &histogram_full_cache else &histogram_rgb_cache;
+    if (cache.* == null) {
+        const active = current() catch |err| return failure(err);
+        cache.* = active.histogramWithLuminance(allocator, include_luminance) catch |err| return failure(err);
     }
-    const active = current() catch |err| return failure(err);
-    const bytes = active.histogram(allocator, include_luminance != 0) catch |err| return failure(err);
-    if (include_luminance == 0) histogram_rgb_cache = bytes else histogram_full_cache = bytes;
-    replaceOutput(allocator.dupe(u8, bytes) catch |err| return failure(err));
+    replaceOutput(allocator.dupe(u8, cache.*.?) catch |err| return failure(err));
     return 1;
 }
 
@@ -330,18 +335,18 @@ export fn pz_render() u32 {
     return 1;
 }
 
-fn renderRefresh(histogram_mode: u32) u32 {
+fn renderRefresh(histogram_mode: enum { none, rgb, full }) u32 {
     const active = current() catch |err| return failure(err);
     var pixels = active.editor.document.composite() catch |err| return failure(err);
     defer pixels.deinit();
     const rgba = frontend.surfaceToRgba(allocator, pixels) catch |err| return failure(err);
     invalidateHistogram();
-    if (histogram_mode == 0) {
+    if (histogram_mode == .none) {
         replaceOutput(rgba);
         return 1;
     }
     const selection: ?*const core.Selection = if (active.editor.document.selection) |*mask| mask else null;
-    const include_luminance = histogram_mode > 1;
+    const include_luminance = histogram_mode == .full;
     const bins = core.effects.histogramWithLuminance(pixels, selection, include_luminance) catch |err| {
         allocator.free(rgba);
         return failure(err);
@@ -356,11 +361,15 @@ fn renderRefresh(histogram_mode: u32) u32 {
 }
 
 export fn pz_render_refresh() u32 {
-    return renderRefresh(2);
+    return renderRefresh(.full);
 }
 
-export fn pz_render_refresh_mode(histogram_mode: u32) u32 {
-    return renderRefresh(histogram_mode);
+export fn pz_render_refresh_rgb() u32 {
+    return renderRefresh(.rgb);
+}
+
+export fn pz_render_refresh_mode(with_histogram: u32) u32 {
+    return renderRefresh(if (with_histogram == 0) .none else .full);
 }
 
 export fn pz_mask() u32 {

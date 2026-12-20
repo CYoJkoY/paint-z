@@ -573,7 +573,11 @@ pub const Session = struct {
         return surfaceToRgba(allocator, pixels);
     }
 
-    pub fn histogram(self: Session, allocator: Allocator, include_luminance: bool) ![]u8 {
+    pub fn histogram(self: Session, allocator: Allocator) ![]u8 {
+        return self.histogramWithLuminance(allocator, true);
+    }
+
+    pub fn histogramWithLuminance(self: Session, allocator: Allocator, include_luminance: bool) ![]u8 {
         var pixels = try self.editor.document.composite();
         defer pixels.deinit();
         const mask: ?*const core.Selection = if (self.editor.document.selection) |*selection| selection else null;

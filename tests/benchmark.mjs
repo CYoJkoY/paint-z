@@ -66,6 +66,10 @@ function measure(name, run, iterations = 15) {
     run();
     values.push(performance.now() - start);
   }
+  report(name, values);
+}
+function report(name, values) {
+  const iterations = values.length;
   values.sort((left, right) => left - right);
   const median = values[Math.floor(values.length / 2)];
   const p95 = values[Math.min(values.length - 1, Math.ceil(values.length * 0.95) - 1)];
@@ -164,21 +168,23 @@ function layeredDocument(side) {
 if (process.argv.includes('--histogram-refresh')) {
   command({ op: 'new', width: 2048, height: 2048 });
   command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 2048, bottom: 2048, filled: true, color: '#3677c8' });
-  const runs = [[], []];
+  const modes = [
+    { label: 'RGB', run: wasm.pz_render_refresh_rgb, samples: [] },
+    { label: 'full', run: wasm.pz_render_refresh, samples: [] },
+  ];
   for (let index = 0; index < 3; index += 1) {
-    check(wasm.pz_render_refresh_mode(1));
-    check(wasm.pz_render_refresh_mode(2));
+    for (const mode of modes) check(mode.run());
   }
   for (let index = 0; index < 20; index += 1) {
-    for (const [slot, mode] of (index % 2 === 0 ? [[0, 1], [1, 2]] : [[1, 2], [0, 1]])) {
+    for (const mode of modes) {
       const start = performance.now();
-      check(wasm.pz_render_refresh_mode(mode));
-      runs[slot].push(performance.now() - start);
+      check(mode.run());
+      mode.samples.push(performance.now() - start);
     }
+    modes.reverse();
   }
-  for (const [slot, label] of ['RGB', 'full'].entries()) {
-    runs[slot].sort((left, right) => left - right);
-    console.log(`refresh composite + ${label} histogram 2048x2048 dense: median=${runs[slot][Math.floor(runs[slot].length / 2)].toFixed(4)}ms p95=${runs[slot][Math.ceil(runs[slot].length * 0.95) - 1].toFixed(4)}ms n=${runs[slot].length}`);
+  for (const mode of modes) {
+    report(`refresh composite + ${mode.label} histogram 2048x2048 dense`, mode.samples);
   }
   wasm.pz_dispose();
   process.exit(0);
@@ -235,8 +241,8 @@ function measureEditing() {
   measure('preview histogram RGB-only 2048x2048 translucent RGBA', () => histogram(translucentPixels, false), 10);
   measure('sparse render 2048x2048 4 layers', () => check(wasm.pz_render()), 20);
   measure('refresh composite only 2048x2048 4 layers', () => check(wasm.pz_render_refresh_mode(0)), 20);
-  measure('refresh composite + RGB histogram 2048x2048 4 layers', () => check(wasm.pz_render_refresh_mode(1)), 20);
-  measure('refresh composite + full histogram 2048x2048 4 layers', () => check(wasm.pz_render_refresh_mode(2)), 20);
+  measure('refresh composite + RGB histogram 2048x2048 4 layers', () => check(wasm.pz_render_refresh_rgb()), 20);
+  measure('refresh composite + full histogram 2048x2048 4 layers', () => check(wasm.pz_render_refresh()), 20);
   const dab = { op: 'stroke', diameter: 8, points: [{ horizontal: 80, vertical: 80 }], color: '#ffffff' };
   measure('stroke + undo 2048x2048', () => {
     command(dab);
@@ -259,11 +265,11 @@ command({ op: 'new', width: 512, height: 512 });
 command({ op: 'rectangle', horizontal: 32, vertical: 32, right: 480, bottom: 480, filled: true, color: '#3677c8' });
 measure('composite 512x512', () => check(wasm.pz_render()));
 measure('refresh composite only 512x512', () => check(wasm.pz_render_refresh_mode(0)));
-measure('refresh composite + RGB histogram 512x512', () => check(wasm.pz_render_refresh_mode(1)));
-measure('refresh composite + full histogram 512x512', () => check(wasm.pz_render_refresh_mode(2)));
+measure('refresh composite + RGB histogram 512x512', () => check(wasm.pz_render_refresh_rgb()));
+measure('refresh composite + full histogram 512x512', () => check(wasm.pz_render_refresh()));
 command({ op: 'select_rectangle', horizontal: 16, vertical: 16, right: 300, bottom: 200 });
 measure('selection mask 512x512', () => check(wasm.pz_mask()));
-measure('histogram with selection 512x512', () => check(wasm.pz_histogram(1)));
+measure('histogram with selection 512x512', () => check(wasm.pz_histogram()));
 measure('editor state 512x512', () => check(wasm.pz_state()));
 command({ op: 'select_none' });
 measure('selection mask without selection 512x512', () => check(wasm.pz_mask()));
