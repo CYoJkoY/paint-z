@@ -121,6 +121,12 @@ candidate 6.40/4.95ms; 4096x4096 baseline 24.97/21.87ms, candidate
 22.38/21.21ms. These are directional host-specific measurements, not CI
 thresholds.
 
+A fully opaque selection is inverted by clearing the mask instead: whole tiles
+are released and partial edge tiles keep their padding with transparent valid
+rows. Three alternating rounds measured 4096x4096 full-selection medians of
+22.13/23.81/27.21ms before and 13.86/12.85/13.02ms after; sparse selections were
+unchanged within noise. These are directional measurements, not CI thresholds.
+
 Contiguous wand and bucket fills traverse connected regions as horizontal spans.
 Each discovered span is marked in a per-pixel visited bitmap, while adjacent
 rows are scanned only across the span's horizontal extent. Wand spans write
