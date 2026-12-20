@@ -266,6 +266,8 @@ try {
   ]) {
     const toolButton = page.locator(`[data-tool="${tool}"]`);
     await toolButton.click();
+    const historyId = (await state()).history_id;
+    const previewCount = await page.evaluate(() => window.previewCommands.length);
     await page.keyboard.down('Space');
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
@@ -279,12 +281,14 @@ try {
     }
     // Force an overlay redraw while the pan gesture has no drawing points.
     await page.locator('#grid').dispatchEvent('change');
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.equal(await page.evaluate(() => window.previewCommands.length), previewCount, 'Space-drag does not send a transform preview');
     await page.mouse.up();
     if (!releaseDuringDrag) await page.keyboard.up('Space');
     const afterPan = await viewportScroll();
     assert.ok(afterPan[0] > beforePan[0] && afterPan[1] > beforePan[1], `Space-drag pans with ${tool} active`);
     assert.equal(await toolButton.getAttribute('aria-pressed'), 'true', 'Space-drag preserves the active transform tool');
-    assert.equal((await state()).undo, 0, 'Space-drag does not commit a transform');
+    assert.equal((await state()).history_id, historyId, 'Space-drag does not commit a transform');
     await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
   }
   await page.locator('[data-tool="perspective"]').click();
