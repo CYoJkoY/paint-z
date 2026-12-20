@@ -501,6 +501,12 @@ command({ op: 'gradient', horizontal: 8, vertical: 8, right: 16, bottom: 8, colo
 const radial = render();
 assert.ok(radial[(8 * 17 + 8) * 4] > radial[(8 * 17 + 12) * 4], 'radial gradient brightens toward its start point');
 assert.ok(radial[(8 * 17 + 12) * 4] > radial[(8 * 17 + 16) * 4], 'radial gradient keeps falling outward');
+command({ op: 'new', width: 16, height: 1 });
+command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 16, bottom: 1, filled: true, color: '#3677c8' });
+command({ op: 'gradient', horizontal: 0, vertical: 0, right: 16, bottom: 0, color: '#ffffff', secondary: '#000000' });
+const opaqueGradient = render();
+assert.deepEqual([...opaqueGradient.slice(0, 4)], [247, 247, 247, 255], 'opaque gradient writes the interpolated colour at the first pixel centre');
+assert.deepEqual([...opaqueGradient.slice(15 * 4, 16 * 4)], [8, 8, 8, 255], 'opaque gradient writes the interpolated colour at the last pixel centre');
 command({ op: 'new', width: 17, height: 17 });
 command({ op: 'gradient', horizontal: 8, vertical: 8, right: 16, bottom: 8, color: '#ffffff', secondary: '#000000', gradient_kind: 'reflected' });
 const reflected = render();
