@@ -51,6 +51,7 @@ let gridSubdivision = 2;
 let gradientHandles = null;
 let curveEditor = null;
 let histogramBins = null;
+let histogramHasLuminance = false;
 let histogramDirty = true;
 
 const tools = [
@@ -201,8 +202,12 @@ function refresh(renderImage = true) {
 }
 
 function drawHistogram() {
-  if (!(histogramNeedsLuminance() ? wasm.pz_histogram() : wasm.pz_histogram_rgb())) return;
-  histogramBins = JSON.parse(decoder.decode(resultBytes()));
+  const needsLuminance = histogramNeedsLuminance();
+  if (histogramDirty || !histogramBins || (needsLuminance && !histogramHasLuminance)) {
+    check(needsLuminance ? wasm.pz_histogram() : wasm.pz_histogram_rgb());
+    histogramBins = JSON.parse(decoder.decode(resultBytes()));
+    histogramHasLuminance = needsLuminance;
+  }
   paintHistogram(element('histogram'), histogramBins, element('histogram-channel').value);
 }
 

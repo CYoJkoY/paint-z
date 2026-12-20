@@ -58,10 +58,14 @@ function appendStrokePreview(value, start) {
     wasm.pz_free(pointer, bytes.length);
   }
 }
-function measure(name, run, iterations = 15) {
-  for (let index = 0; index < 3; index += 1) run();
+function measure(name, run, iterations = 15, prepare) {
+  for (let index = 0; index < 3; index += 1) {
+    prepare?.();
+    run();
+  }
   const values = [];
   for (let index = 0; index < iterations; index += 1) {
+    prepare?.();
     const start = performance.now();
     run();
     values.push(performance.now() - start);
@@ -71,7 +75,8 @@ function measure(name, run, iterations = 15) {
 function report(name, values) {
   const iterations = values.length;
   values.sort((left, right) => left - right);
-  const median = values[Math.floor(values.length / 2)];
+  const middle = Math.floor(iterations / 2);
+  const median = iterations % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
   const p95 = values[Math.min(values.length - 1, Math.ceil(values.length * 0.95) - 1)];
   console.log(`${name}: median=${median.toFixed(4)}ms p95=${p95.toFixed(4)}ms n=${iterations}`);
 }
@@ -269,7 +274,8 @@ measure('refresh composite + RGB histogram 512x512', () => check(wasm.pz_render_
 measure('refresh composite + full histogram 512x512', () => check(wasm.pz_render_refresh()));
 command({ op: 'select_rectangle', horizontal: 16, vertical: 16, right: 300, bottom: 200 });
 measure('selection mask 512x512', () => check(wasm.pz_mask()));
-measure('histogram with selection 512x512', () => check(wasm.pz_histogram()));
+measure('histogram with selection 512x512', () => check(wasm.pz_histogram()), 15, () => check(wasm.pz_render_refresh_mode(0)));
+measure('cached histogram with selection 512x512', () => check(wasm.pz_histogram()));
 measure('editor state 512x512', () => check(wasm.pz_state()));
 command({ op: 'select_none' });
 measure('selection mask without selection 512x512', () => check(wasm.pz_mask()));
