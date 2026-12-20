@@ -117,6 +117,8 @@ jobs:
         run: node tests/wasm.mjs
       - name: Build optimized browser editor
         run: zig build web -Dwasm-optimize=fast
+      - name: Optimized Wasm tests
+        run: node tests/wasm.mjs
       - name: Preview histogram tests
         run: node tests/histogram.mjs
       - name: Selection outline tests
