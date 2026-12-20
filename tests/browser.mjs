@@ -256,9 +256,9 @@ try {
     return [viewport.scrollLeft, viewport.scrollTop];
   });
   await page.keyboard.down('Space');
-  await page.mouse.move(panBounds.x + panBounds.width / 2, panBounds.y + panBounds.height / 2);
+  await page.mouse.move(panBounds.x + 100, panBounds.y + 100);
   await page.mouse.down();
-  await page.mouse.move(panBounds.x + panBounds.width / 2 - 80, panBounds.y + panBounds.height / 2 - 60, { steps: 4 });
+  await page.mouse.move(panBounds.x + 20, panBounds.y + 40, { steps: 4 });
   await page.mouse.up();
   await page.keyboard.up('Space');
   const afterPan = await page.evaluate(() => {
