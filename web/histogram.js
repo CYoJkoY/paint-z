@@ -1,5 +1,5 @@
 function luminance(red, green, blue) {
-  // BT.709 luma scaled by 10000; exact half-way values keep the float rounding.
+  // Keep Math.round behavior when the exact weighted sum falls halfway between bins.
   const scale = 10000;
   const weighted = 2126 * red + 7152 * green + 722 * blue;
   if (weighted % scale === scale / 2) return Math.round(0.2126 * red + 0.7152 * green + 0.0722 * blue);
