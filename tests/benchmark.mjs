@@ -58,16 +58,25 @@ function appendStrokePreview(value, start) {
     wasm.pz_free(pointer, bytes.length);
   }
 }
-function measure(name, run, iterations = 15) {
-  for (let index = 0; index < 3; index += 1) run();
+function measure(name, run, iterations = 15, prepare) {
+  for (let index = 0; index < 3; index += 1) {
+    prepare?.();
+    run();
+  }
   const values = [];
   for (let index = 0; index < iterations; index += 1) {
+    prepare?.();
     const start = performance.now();
     run();
     values.push(performance.now() - start);
   }
+  report(name, values);
+}
+function report(name, values) {
+  const iterations = values.length;
   values.sort((left, right) => left - right);
-  const median = values[Math.floor(values.length / 2)];
+  const middle = Math.floor(iterations / 2);
+  const median = iterations % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
   const p95 = values[Math.min(values.length - 1, Math.ceil(values.length * 0.95) - 1)];
   console.log(`${name}: median=${median.toFixed(4)}ms p95=${p95.toFixed(4)}ms n=${iterations}`);
 }
@@ -141,8 +150,10 @@ function referenceHistogram(pixels) {
   return bins;
 }
 
-const historyNodes = Array.from({ length: 20_000 }, (_, id) => ({ id, parent: id ? id - 1 : null }));
-measure('history layout 20000 nodes', () => deriveHistoryLayout(historyNodes, historyNodes.length - 1), 10);
+if (!process.argv.includes('--histogram-refresh')) {
+  const historyNodes = Array.from({ length: 20_000 }, (_, id) => ({ id, parent: id ? id - 1 : null }));
+  measure('history layout 20000 nodes', () => deriveHistoryLayout(historyNodes, historyNodes.length - 1), 10);
+}
 
 function layeredDocument(side) {
   command({ op: 'new', width: side, height: side });
@@ -159,6 +170,31 @@ function layeredDocument(side) {
   const lastPatch = (side * 3 / 4 + 1) * (side + 1) * 4;
   assert.deepEqual([...pixels.slice(lastPatch, lastPatch + 4)], [34, 170, 136, 255]);
   return pixels;
+}
+
+if (process.argv.includes('--histogram-refresh')) {
+  command({ op: 'new', width: 2048, height: 2048 });
+  command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 2048, bottom: 2048, filled: true, color: '#3677c8' });
+  const modes = [
+    { label: 'RGB', run: wasm.pz_render_refresh_rgb, samples: [] },
+    { label: 'full', run: wasm.pz_render_refresh, samples: [] },
+  ];
+  for (let index = 0; index < 3; index += 1) {
+    for (const mode of modes) check(mode.run());
+  }
+  for (let index = 0; index < 20; index += 1) {
+    for (const mode of modes) {
+      const start = performance.now();
+      check(mode.run());
+      mode.samples.push(performance.now() - start);
+    }
+    modes.reverse();
+  }
+  for (const mode of modes) {
+    report(`refresh composite + ${mode.label} histogram 2048x2048 dense`, mode.samples);
+  }
+  wasm.pz_dispose();
+  process.exit(0);
 }
 
 function measureEditing() {
@@ -212,7 +248,8 @@ function measureEditing() {
   measure('preview histogram RGB-only 2048x2048 translucent RGBA', () => histogram(translucentPixels, false), 10);
   measure('sparse render 2048x2048 4 layers', () => check(wasm.pz_render()), 20);
   measure('refresh composite only 2048x2048 4 layers', () => check(wasm.pz_render_refresh_mode(0)), 20);
-  measure('refresh composite + histogram 2048x2048 4 layers', () => check(wasm.pz_render_refresh_mode(1)), 20);
+  measure('refresh composite + RGB histogram 2048x2048 4 layers', () => check(wasm.pz_render_refresh_rgb()), 20);
+  measure('refresh composite + full histogram 2048x2048 4 layers', () => check(wasm.pz_render_refresh()), 20);
   const dab = { op: 'stroke', diameter: 8, points: [{ horizontal: 80, vertical: 80 }], color: '#ffffff' };
   measure('stroke + undo 2048x2048', () => {
     command(dab);
@@ -235,10 +272,12 @@ command({ op: 'new', width: 512, height: 512 });
 command({ op: 'rectangle', horizontal: 32, vertical: 32, right: 480, bottom: 480, filled: true, color: '#3677c8' });
 measure('composite 512x512', () => check(wasm.pz_render()));
 measure('refresh composite only 512x512', () => check(wasm.pz_render_refresh_mode(0)));
-measure('refresh composite + histogram 512x512', () => check(wasm.pz_render_refresh_mode(1)));
+measure('refresh composite + RGB histogram 512x512', () => check(wasm.pz_render_refresh_rgb()));
+measure('refresh composite + full histogram 512x512', () => check(wasm.pz_render_refresh()));
 command({ op: 'select_rectangle', horizontal: 16, vertical: 16, right: 300, bottom: 200 });
 measure('selection mask 512x512', () => check(wasm.pz_mask()));
-measure('histogram with selection 512x512', () => check(wasm.pz_histogram()));
+measure('histogram with selection 512x512', () => check(wasm.pz_histogram()), 15, () => check(wasm.pz_render_refresh_mode(0)));
+measure('cached histogram with selection 512x512', () => check(wasm.pz_histogram()));
 measure('editor state 512x512', () => check(wasm.pz_state()));
 command({ op: 'select_none' });
 measure('selection mask without selection 512x512', () => check(wasm.pz_mask()));

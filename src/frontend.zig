@@ -574,10 +574,14 @@ pub const Session = struct {
     }
 
     pub fn histogram(self: Session, allocator: Allocator) ![]u8 {
+        return self.histogramWithLuminance(allocator, true);
+    }
+
+    pub fn histogramWithLuminance(self: Session, allocator: Allocator, include_luminance: bool) ![]u8 {
         var pixels = try self.editor.document.composite();
         defer pixels.deinit();
         const mask: ?*const core.Selection = if (self.editor.document.selection) |*selection| selection else null;
-        const bins = try core.effects.histogram(pixels, mask);
+        const bins = try core.effects.histogramWithLuminance(pixels, mask, include_luminance);
         return std.json.Stringify.valueAlloc(allocator, bins, .{});
     }
 };

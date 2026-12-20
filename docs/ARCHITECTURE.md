@@ -385,7 +385,10 @@ chains up to 64 in a single transaction, each stage honouring the selection and
 preserving alpha and the source surface. `levels` maps the input black/white
 points to the full range and then applies gamma. `histogram` accumulates
 alpha-weighted RGB and luminance bins (multiplied by selection coverage) for
-the UI, and is exposed through the read-only `pz_histogram` Wasm entry point.
+the UI. The read-only `pz_histogram` Wasm entry point returns full bins, while
+`pz_histogram_rgb` returns RGB bins with zero-filled luminance bins. RGB views
+skip luminance calculation; the UI requests luminance bins only for the
+luminance and all-channel views, with separate cached results.
 Vignette uses a dedicated path that calculates radial attenuation once per
 pixel, reusing the row's vertical square across pixels and applying the factor
 to all three channels; other effects do not pay for this specialized work.
@@ -635,10 +638,14 @@ child layers are no longer separately editable in Paint.NET.
   fills even-odd spans in tile-sized segments, using the same pixel-center rule.
   Canvas rulers are redrawn only when document dimensions or zoom changes;
   ordinary edits skip their unchanged layout and tick rendering.
-  `pz_render_refresh` composites once and caches the matching histogram for
-  the next `pz_histogram` call; `pz_render_refresh_mode(0)` requests the
-  composite-only variant. The cache is dropped on edits, document switches
-  and dispose. Copy and layer selection, rename, or lock updates reuse the
+  Each refresh composites once and clears both histogram caches.
+  `pz_render_refresh()` and `pz_render_refresh_mode(nonzero)` populate the
+  full cache for `pz_histogram()`. `pz_render_refresh_rgb()` populates only
+  the RGB cache for `pz_histogram_rgb()` (zero-filled luminance bins).
+  `pz_render_refresh_mode(0)` returns just the composite. Either histogram
+  reader computes missing bins on demand without evicting the other result.
+  Edits, document switches and disposal invalidate both caches.
+  Copy and layer selection, rename, or lock updates reuse the
   committed canvas and selection outline while refreshing editor state.
   `pz_mask` exports only the
   selection surface's allocated tiles, and

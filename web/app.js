@@ -51,6 +51,7 @@ let gridSubdivision = 2;
 let gradientHandles = null;
 let curveEditor = null;
 let histogramBins = null;
+let histogramHasLuminance = false;
 let histogramDirty = true;
 
 const tools = [
@@ -158,7 +159,8 @@ function refresh(renderImage = true) {
   check(wasm.pz_state());
   state = JSON.parse(decoder.decode(resultBytes()));
   if (renderImage || histogramDirty || !committedImage) {
-    check(wasm.pz_render_refresh_mode(histogramDirty ? 1 : 0));
+    if (!histogramDirty) check(wasm.pz_render_refresh_mode(0));
+    else check(histogramNeedsLuminance() ? wasm.pz_render_refresh() : wasm.pz_render_refresh_rgb());
     if (!committedImage || committedImage.width !== state.width || committedImage.height !== state.height) {
       committedImage = new ImageData(state.width, state.height);
     }
@@ -200,9 +202,17 @@ function refresh(renderImage = true) {
 }
 
 function drawHistogram() {
-  if (!wasm.pz_histogram()) return;
-  histogramBins = JSON.parse(decoder.decode(resultBytes()));
+  const needsLuminance = histogramNeedsLuminance();
+  if (histogramDirty || !histogramBins || (needsLuminance && !histogramHasLuminance)) {
+    check(needsLuminance ? wasm.pz_histogram() : wasm.pz_histogram_rgb());
+    histogramBins = JSON.parse(decoder.decode(resultBytes()));
+    histogramHasLuminance = needsLuminance;
+  }
   paintHistogram(element('histogram'), histogramBins, element('histogram-channel').value);
+}
+
+function histogramNeedsLuminance() {
+  return ['all', 'luminance'].includes(element('histogram-channel').value);
 }
 
 function paintHistogram(target, bins, selected = 'rgb') {
