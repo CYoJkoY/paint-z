@@ -248,7 +248,7 @@ try {
   assert.equal((await state()).undo, 1, 'dragging a perspective corner commits one undoable transform');
   await command({ op: 'undo' });
   assert.equal((await state()).undo, 0);
-  await page.locator('#zoom').selectOption('2');
+  await page.locator('#zoom').selectOption('4');
   await page.locator('[data-tool="perspective"]').click();
   const panBounds = await page.locator('#overlay').boundingBox();
   const beforePan = await page.evaluate(() => {
