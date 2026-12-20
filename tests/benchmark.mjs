@@ -259,9 +259,9 @@ async function benchmarkSelectionGrowModules(baselineModule, candidateModule) {
     const candidateIndex = round % 2 === 0 ? 1 : 0;
     if (roundMedians[candidateIndex] < roundMedians[1 - candidateIndex]) candidateWins += 1;
   }
-  console.log(`selection grow baseline rounds(ms): ${baselineSamples.map((value) => value.toFixed(4)).join(', ')}`);
-  console.log(`selection grow candidate rounds(ms): ${candidateSamples.map((value) => value.toFixed(4)).join(', ')}`);
-  console.log(`selection grow candidateWins=${candidateWins}/8; baselineMedian=${median(baselineSamples).toFixed(4)}ms candidateMedian=${median(candidateSamples).toFixed(4)}ms`);
+  process.stdout.write(`selection grow baseline rounds(ms): ${baselineSamples.map((value) => value.toFixed(4)).join(', ')}\n`);
+  process.stdout.write(`selection grow candidate rounds(ms): ${candidateSamples.map((value) => value.toFixed(4)).join(', ')}\n`);
+  process.stdout.write(`selection grow candidateWins=${candidateWins}/8; baselineMedian=${median(baselineSamples).toFixed(4)}ms candidateMedian=${median(candidateSamples).toFixed(4)}ms\n`);
   return candidateWins;
 }
 
