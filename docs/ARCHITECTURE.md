@@ -429,11 +429,11 @@ is applied per stage. Neutral stages are skipped.
 
 ## Release builds
 
-The browser WebAssembly core defaults to `fast` optimization, which disables
-runtime safety checks. Use `zig build web -Dwasm-optimize=safe` to build a
-safety-enabled artifact for regression testing; CI runs `tests/wasm.mjs` against
-that build before rebuilding the optimized browser artifact. Native builds keep
-their standard optimization mode.
+The browser WebAssembly module graph defaults to `fast` optimization, which
+disables runtime safety checks. Use `zig build web -Dwasm-optimize=safe` to
+build a safety-enabled artifact for regression testing; CI runs
+`tests/wasm.mjs` against that build before rebuilding the optimized browser
+artifact. Native builds keep their standard optimization mode.
 
 `.github/workflows/release.yml` requires a `vMAJOR.MINOR.PATCH` tag matching
 `build.zig.zon` on push. PRs changing the build or release workflow rehearse
