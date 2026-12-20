@@ -37,7 +37,7 @@ pub fn build(builder: *std.Build) void {
     test_step.dependOn(&cli_tests.step);
     const frontend_tests = builder.addRunArtifact(builder.addTest(.{ .root_module = frontend_module }));
     test_step.dependOn(&frontend_tests.step);
-    const wasm_optimize = builder.option(std.builtin.Optimize, "wasm-optimize", "Optimization mode for the browser WebAssembly module graph") orelse .fast;
+    const wasm_optimize = builder.option(std.builtin.Optimize, "wasm-optimize", "Browser WebAssembly optimization mode; fast disables runtime safety checks") orelse .fast;
     const wasm_target = builder.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
     const wasm_core = builder.createModule(.{
         .root_source_file = builder.path("src/root.zig"),
