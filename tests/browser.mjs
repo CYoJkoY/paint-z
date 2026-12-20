@@ -250,36 +250,44 @@ try {
   assert.equal((await state()).undo, 0);
   const scrollableZoom = '4';
   await page.locator('#zoom').selectOption(scrollableZoom);
-  await page.locator('[data-tool="perspective"]').click();
   const panBounds = await page.locator('#overlay').boundingBox();
-  const beforePan = await page.evaluate(() => {
+  const viewportScroll = () => page.evaluate(() => {
     const viewport = document.getElementById('viewport');
     return [viewport.scrollLeft, viewport.scrollTop];
   });
+  const beforePan = await viewportScroll();
+  // Start inside the overlay, either in the corner's hit area or clear of handles.
   const corner = { x: panBounds.x + 1, y: panBounds.y + 1 };
   const interior = { x: panBounds.x + 100, y: panBounds.y + 100 };
-  for (const [start, target] of [[interior, 'away from a handle'], [corner, 'on the corner handle']]) {
+  for (const { tool, start, releaseDuringDrag } of [
+    { tool: 'perspective', start: interior },
+    { tool: 'perspective', start: corner, releaseDuringDrag: true },
+    { tool: 'grid_warp', start: interior },
+  ]) {
+    const toolButton = page.locator(`[data-tool="${tool}"]`);
+    await toolButton.click();
     await page.keyboard.down('Space');
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
     await page.mouse.move(start.x - 20, start.y - 20, { steps: 4 });
-    if (target === 'on the corner handle') {
+    if (releaseDuringDrag) {
+      const beforeRelease = await viewportScroll();
       await page.keyboard.up('Space');
       await page.mouse.move(start.x - 40, start.y - 40, { steps: 4 });
+      const afterRelease = await viewportScroll();
+      assert.ok(afterRelease[0] > beforeRelease[0] && afterRelease[1] > beforeRelease[1], 'Panning continues after Space is released mid-drag');
     }
     // Force an overlay redraw while the pan gesture has no drawing points.
     await page.locator('#grid').dispatchEvent('change');
     await page.mouse.up();
-    await page.keyboard.up('Space');
-    const afterPan = await page.evaluate(() => {
-      const viewport = document.getElementById('viewport');
-      return [viewport.scrollLeft, viewport.scrollTop];
-    });
-    assert.ok(afterPan[0] > beforePan[0] && afterPan[1] > beforePan[1], `Space-drag pans ${target}`);
-    assert.equal(await page.locator('[data-tool="perspective"]').getAttribute('aria-pressed'), 'true', 'Space-drag preserves the active transform tool');
+    if (!releaseDuringDrag) await page.keyboard.up('Space');
+    const afterPan = await viewportScroll();
+    assert.ok(afterPan[0] > beforePan[0] && afterPan[1] > beforePan[1], `Space-drag pans with ${tool} active`);
+    assert.equal(await toolButton.getAttribute('aria-pressed'), 'true', 'Space-drag preserves the active transform tool');
     assert.equal((await state()).undo, 0, 'Space-drag does not commit a transform');
     await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
   }
+  await page.locator('[data-tool="perspective"]').click();
   await page.mouse.move(corner.x, corner.y);
   await page.mouse.down();
   await page.mouse.move(corner.x + 17, corner.y + 11, { steps: 4 });
