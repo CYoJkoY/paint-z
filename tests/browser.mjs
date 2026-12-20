@@ -23,6 +23,24 @@ try {
     window.holdPreviewDispatch = false;
     window.previewResults = 0;
     window.previewMessages = [];
+    window.histogramCalls = { full: 0, rgb: 0 };
+    const instantiate = WebAssembly.instantiate.bind(WebAssembly);
+    WebAssembly.instantiate = async (...args) => {
+      const result = await instantiate(...args);
+      const exports = new Proxy(result.instance.exports, {
+        get(target, property) {
+          const value = Reflect.get(target, property);
+          if (property === 'pz_histogram' || property === 'pz_histogram_rgb') {
+            return (...callArgs) => {
+              window.histogramCalls[property === 'pz_histogram' ? 'full' : 'rgb']++;
+              return Reflect.apply(value, target, callArgs);
+            };
+          }
+          return value;
+        },
+      });
+      return { ...result, instance: { exports } };
+    };
     window.Worker = class extends NativeWorker {
       constructor(...args) {
         super(...args);
@@ -781,6 +799,24 @@ try {
   });
   assert.ok(histogram, 'histogram canvas shows channel data');
   await page.locator('#effects-dialog button[value="cancel"]').click();
+  await page.locator('#histogram-channel').selectOption('red');
+  const histogramCallsBeforeEdit = await page.evaluate(() => ({ ...window.histogramCalls }));
+  await command({ op: 'rectangle', horizontal: 2, vertical: 2, right: 18, bottom: 18, filled: true, color: '#d04020' });
+  assert.deepEqual(await page.evaluate(() => window.histogramCalls), {
+    full: histogramCallsBeforeEdit.full,
+    rgb: histogramCallsBeforeEdit.rgb + 1,
+  }, 'editing in an RGB view refreshes RGB bins without luminance work');
+  await page.locator('#histogram-channel').selectOption('luminance');
+  assert.deepEqual(await page.evaluate(() => window.histogramCalls), {
+    full: histogramCallsBeforeEdit.full + 1,
+    rgb: histogramCallsBeforeEdit.rgb + 1,
+  }, 'switching to luminance computes full bins on demand');
+  await page.locator('#histogram-channel').selectOption('blue');
+  await page.locator('#histogram-channel').selectOption('all');
+  assert.deepEqual(await page.evaluate(() => window.histogramCalls), {
+    full: histogramCallsBeforeEdit.full + 1,
+    rgb: histogramCallsBeforeEdit.rgb + 1,
+  }, 'channel switches reuse the computed histogram bins');
   await page.locator('#effects').click();
   await page.locator('#effect-kind').selectOption('curves');
   assert.ok(await page.locator('#curve-editor').isVisible(), 'curve graph shows for the curves effect');
