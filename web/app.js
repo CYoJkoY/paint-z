@@ -1030,7 +1030,7 @@ function endGesture(event, cancel = false) {
     };
     command(operation);
   }
-  else { restoreImage(); drawOverlay(); }
+  else { if (!completedGesture.pan || displayedPreviewRegion) restoreImage(); drawOverlay(); }
 }
 overlay.addEventListener('pointerup', (event) => endGesture(event));
 overlay.addEventListener('pointercancel', (event) => endGesture(event, true));
