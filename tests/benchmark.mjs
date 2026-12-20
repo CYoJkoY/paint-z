@@ -144,17 +144,28 @@ async function benchmarkPointwiseModules(baselineModule, candidateModule, effect
       run({ op: 'effect', effect, amount });
       return performance.now() - start;
     };
+    const renderEffect = () => {
+      prepare();
+      run({ op: 'effect', effect, amount });
+      if (!isolatedWasm.pz_render()) {
+        throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+      }
+      return new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length()).slice();
+    };
     measure();
     measure();
-    return measure;
+    return { measure, renderEffect };
   };
   const baseline = await createRunner(baselineModule);
   const candidate = await createRunner(candidateModule);
+  assert.deepEqual(candidate.renderEffect(), baseline.renderEffect(), `${effect} output differs between baseline and candidate`);
   const baselineSamples = [];
   const candidateSamples = [];
   let candidateWins = 0;
   for (let round = 0; round < 8; round += 1) {
-    const order = round % 2 === 0 ? [[baseline, baselineSamples], [candidate, candidateSamples]] : [[candidate, candidateSamples], [baseline, baselineSamples]];
+    const order = round % 2 === 0
+      ? [[baseline.measure, baselineSamples], [candidate.measure, candidateSamples]]
+      : [[candidate.measure, candidateSamples], [baseline.measure, baselineSamples]];
     const roundMedians = [];
     for (const [measure, samples] of order) {
       const values = Array.from({ length: 7 }, measure);
