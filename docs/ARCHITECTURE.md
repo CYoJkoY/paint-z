@@ -634,7 +634,8 @@ child layers are no longer separately editable in Paint.NET.
   empty patch. Any applied edit, selection change, document switch or import
   discards the draft. Other preview operations retain the full-canvas
   `pz_preview` response because their changed area is not cheaply known in
-  advance.
+  advance. A clean pan has no preview to restore, so ending it avoids an
+  unnecessary write of the committed canvas pixels.
   The selection marching-ants
   boundary is built as a cached `Path2D` when document state refreshes, scanning
   only the selection bounds and checking neighboring pixels, so pointer-driven

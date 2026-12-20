@@ -256,6 +256,12 @@ try {
     return [viewport.scrollLeft, viewport.scrollTop];
   });
   const beforePan = await viewportScroll();
+  await page.evaluate(() => {
+    const context = document.getElementById('canvas').getContext('2d');
+    const putImageData = context.putImageData.bind(context);
+    window.panCanvasWrites = 0;
+    context.putImageData = (...args) => { window.panCanvasWrites++; return putImageData(...args); };
+  });
   // Start inside the overlay, either in the corner's hit area or clear of handles.
   const corner = { x: panBounds.x + 1, y: panBounds.y + 1 };
   const interior = { x: panBounds.x + 100, y: panBounds.y + 100 };
@@ -289,8 +295,10 @@ try {
     assert.ok(afterPan[0] > beforePan[0] && afterPan[1] > beforePan[1], `Space-drag pans with ${tool} active`);
     assert.equal(await toolButton.getAttribute('aria-pressed'), 'true', 'Space-drag preserves the active transform tool');
     assert.equal((await state()).history_id, historyId, 'Space-drag does not commit a transform');
+    assert.equal(await page.evaluate(() => window.panCanvasWrites), 0, 'A clean Space-drag does not rewrite committed canvas pixels');
     await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
   }
+  await page.evaluate(() => { delete document.getElementById('canvas').getContext('2d').putImageData; });
   await page.locator('[data-tool="perspective"]').click();
   await page.mouse.move(corner.x, corner.y);
   await page.mouse.down();
@@ -301,6 +309,20 @@ try {
   await page.locator('#zoom').selectOption('1');
   await page.locator('[data-tool="stroke"]').click();
   await page.locator('#diameter').fill('18');
+  await page.evaluate(() => {
+    const context = document.getElementById('canvas').getContext('2d');
+    const putImageData = context.putImageData.bind(context);
+    window.cancelledPreviewWrites = 0;
+    context.putImageData = (...args) => { window.cancelledPreviewWrites++; return putImageData(...args); };
+  });
+  const previewResultsBeforeCancel = await page.evaluate(() => window.previewResults);
+  await page.mouse.move(bounds.x + 80, bounds.y + 80);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 120, bounds.y + 110, { steps: 3 });
+  await page.waitForFunction((previous) => window.previewResults > previous, previewResultsBeforeCancel);
+  await page.locator('#overlay').dispatchEvent('pointercancel', { pointerId: 1, bubbles: true });
+  assert.ok(await page.evaluate(() => window.cancelledPreviewWrites > 0), 'Cancelling a drawing restores the committed canvas after its preview');
+  await page.evaluate(() => { delete document.getElementById('canvas').getContext('2d').putImageData; });
   await page.evaluate(() => {
     const NativePath = window.Path2D;
     window.liveOverlayPaths = [];
