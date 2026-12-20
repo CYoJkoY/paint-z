@@ -159,6 +159,98 @@ function referenceHistogram(pixels) {
   return bins;
 }
 
+function baselineHistogram(pixels) {
+  const bins = { red: Array(256).fill(0), green: Array(256).fill(0), blue: Array(256).fill(0), luminance: Array(256).fill(0), total_weight: 0 };
+  const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+  const aligned = littleEndian && (pixels.byteOffset & 3) === 0 && (pixels.length & 3) === 0;
+  if (aligned) {
+    const words = new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.length >>> 2);
+    for (let index = 0; index < words.length; index += 1) {
+      const word = words[index];
+      const red = word & 255;
+      const green = (word >>> 8) & 255;
+      const blue = (word >>> 16) & 255;
+      const alpha = word >>> 24;
+      const luminance = Math.round(0.2126 * red + 0.7152 * green + 0.0722 * blue);
+      bins.red[red] += alpha;
+      bins.green[green] += alpha;
+      bins.blue[blue] += alpha;
+      bins.luminance[luminance] += alpha;
+      bins.total_weight += alpha;
+    }
+  } else {
+    for (let offset = 0; offset + 3 < pixels.length; offset += 4) {
+      const red = pixels[offset];
+      const green = pixels[offset + 1];
+      const blue = pixels[offset + 2];
+      const alpha = pixels[offset + 3];
+      const luminance = Math.round(0.2126 * red + 0.7152 * green + 0.0722 * blue);
+      bins.red[red] += alpha;
+      bins.green[green] += alpha;
+      bins.blue[blue] += alpha;
+      bins.luminance[luminance] += alpha;
+      bins.total_weight += alpha;
+    }
+  }
+  return bins;
+}
+
+function median(values) {
+  const sorted = [...values].sort((left, right) => left - right);
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
+const luminanceRoundingTies = new Uint8Array([0, 14, 76, 255, 0, 41, 44, 255, 0, 42, 228, 255, 0, 68, 12, 255, 0, 69, 196, 255, 0, 96, 164, 255]);
+
+if (process.argv.includes('--histogram-ab')) {
+  const pixels = new Uint8Array(2048 * 2048 * 4);
+  let seed = 0x243f6a88;
+  for (let index = 0; index < pixels.length; index += 1) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    pixels[index] = seed >>> 24;
+  }
+  assert.deepEqual(histogram(pixels), baselineHistogram(pixels));
+  assert.deepEqual(histogram(luminanceRoundingTies), baselineHistogram(luminanceRoundingTies));
+  const unalignedTies = new Uint8Array(luminanceRoundingTies.length + 1);
+  unalignedTies.set(luminanceRoundingTies, 1);
+  assert.deepEqual(histogram(unalignedTies.subarray(1)), baselineHistogram(unalignedTies.subarray(1)));
+  const time = (run) => {
+    for (let index = 0; index < 2; index += 1) run(pixels);
+    const values = [];
+    for (let index = 0; index < 7; index += 1) {
+      const start = performance.now();
+      run(pixels);
+      values.push(performance.now() - start);
+    }
+    return median(values);
+  };
+  const rounds = [];
+  for (let round = 0; round < 8; round += 1) {
+    const first = round % 2 ? histogram : baselineHistogram;
+    const second = round % 2 ? baselineHistogram : histogram;
+    const firstTime = time(first);
+    const secondTime = time(second);
+    rounds.push(round % 2
+      ? { baseline: secondTime, candidate: firstTime }
+      : { baseline: firstTime, candidate: secondTime });
+  }
+  const wins = rounds.filter(({ baseline, candidate }) => candidate < baseline).length;
+  process.stdout.write(`histogram alternating A/B: baseline median=${median(rounds.map(({ baseline }) => baseline)).toFixed(4)}ms candidate median=${median(rounds.map(({ candidate }) => candidate)).toFixed(4)}ms candidateWins=${wins}/8\n`);
+  process.stdout.write(`${JSON.stringify(rounds)}\n`);
+  const allRgb = new Uint8Array(256 * 256 * 256 * 4);
+  for (let color = 0; color < 256 * 256 * 256; color += 1) {
+    const offset = color * 4;
+    allRgb[offset] = color >>> 16;
+    allRgb[offset + 1] = (color >>> 8) & 255;
+    allRgb[offset + 2] = color & 255;
+    allRgb[offset + 3] = 255;
+  }
+  assert.deepEqual(histogram(allRgb), baselineHistogram(allRgb));
+  process.stdout.write('PASS: histogram matches baseline for all 16,777,216 RGB triplets\n');
+  wasm.pz_dispose();
+  process.exit(0);
+}
+
 if (!process.argv.includes('--histogram-refresh')) {
   const historyNodes = Array.from({ length: 20_000 }, (_, id) => ({ id, parent: id ? id - 1 : null }));
   measure('history layout 20000 nodes', () => deriveHistoryLayout(historyNodes, historyNodes.length - 1), 10);
@@ -246,6 +338,10 @@ function measureEditing() {
     randomPixels[index] = randomSeed >>> 24;
   }
   assert.deepEqual(histogram(randomPixels), referenceHistogram(randomPixels));
+  assert.deepEqual(histogram(luminanceRoundingTies), referenceHistogram(luminanceRoundingTies));
+  const unalignedRoundingTies = new Uint8Array(luminanceRoundingTies.length + 1);
+  unalignedRoundingTies.set(luminanceRoundingTies, 1);
+  assert.deepEqual(histogram(unalignedRoundingTies.subarray(1)), referenceHistogram(luminanceRoundingTies));
   measure('preview histogram reference 2048x2048 random RGBA', () => referenceHistogram(randomPixels), 10);
   measure('preview histogram full 2048x2048 random RGBA', () => histogram(randomPixels), 10);
   measure('preview histogram RGB-only 2048x2048 random RGBA', () => histogram(randomPixels, false), 10);
