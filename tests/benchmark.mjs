@@ -246,6 +246,8 @@ function measureEditing() {
     randomPixels[index] = randomSeed >>> 24;
   }
   assert.deepEqual(histogram(randomPixels), referenceHistogram(randomPixels));
+  const luminanceRoundingBoundary = new Uint8Array([0, 14, 76, 255]);
+  assert.deepEqual(histogram(luminanceRoundingBoundary), referenceHistogram(luminanceRoundingBoundary));
   measure('preview histogram reference 2048x2048 random RGBA', () => referenceHistogram(randomPixels), 10);
   measure('preview histogram full 2048x2048 random RGBA', () => histogram(randomPixels), 10);
   measure('preview histogram RGB-only 2048x2048 random RGBA', () => histogram(randomPixels, false), 10);

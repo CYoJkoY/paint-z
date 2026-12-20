@@ -1,3 +1,9 @@
+function luminance(red, green, blue) {
+  const weighted = 2126 * red + 7152 * green + 722 * blue;
+  if (weighted % 10000 === 5000) return Math.round(0.2126 * red + 0.7152 * green + 0.0722 * blue);
+  return Math.floor((weighted + 5000) / 10000);
+}
+
 export function histogram(pixels, includeLuminance = true) {
   const bins = { red: Array(256).fill(0), green: Array(256).fill(0), blue: Array(256).fill(0), luminance: Array(256).fill(0), total_weight: 0 };
   const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
@@ -10,11 +16,11 @@ export function histogram(pixels, includeLuminance = true) {
       const green = (word >>> 8) & 255;
       const blue = (word >>> 16) & 255;
       const alpha = word >>> 24;
-      const luminance = includeLuminance ? Math.round(0.2126 * red + 0.7152 * green + 0.0722 * blue) : 0;
+      const lightness = includeLuminance ? luminance(red, green, blue) : 0;
       bins.red[red] += alpha;
       bins.green[green] += alpha;
       bins.blue[blue] += alpha;
-      if (includeLuminance) bins.luminance[luminance] += alpha;
+      if (includeLuminance) bins.luminance[lightness] += alpha;
       bins.total_weight += alpha;
     }
   } else {
@@ -23,11 +29,11 @@ export function histogram(pixels, includeLuminance = true) {
       const green = pixels[offset + 1];
       const blue = pixels[offset + 2];
       const alpha = pixels[offset + 3];
-      const luminance = includeLuminance ? Math.round(0.2126 * red + 0.7152 * green + 0.0722 * blue) : 0;
+      const lightness = includeLuminance ? luminance(red, green, blue) : 0;
       bins.red[red] += alpha;
       bins.green[green] += alpha;
       bins.blue[blue] += alpha;
-      if (includeLuminance) bins.luminance[luminance] += alpha;
+      if (includeLuminance) bins.luminance[lightness] += alpha;
       bins.total_weight += alpha;
     }
   }
