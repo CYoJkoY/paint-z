@@ -37,12 +37,13 @@ pub fn build(builder: *std.Build) void {
     test_step.dependOn(&cli_tests.step);
     const frontend_tests = builder.addRunArtifact(builder.addTest(.{ .root_module = frontend_module }));
     test_step.dependOn(&frontend_tests.step);
+    const wasm_optimize = builder.option(std.builtin.Optimize, "wasm-optimize", "Optimization mode for the browser WebAssembly core") orelse .fast;
     const wasm = builder.addExecutable(.{
         .name = "paint-z",
         .root_module = builder.createModule(.{
             .root_source_file = builder.path("src/web.zig"),
             .target = builder.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
-            .optimize = .safe,
+            .optimize = wasm_optimize,
             .imports = &.{ .{ .name = "paintz", .module = core }, .{ .name = "frontend", .module = frontend_module } },
         }),
     });
