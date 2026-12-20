@@ -109,11 +109,15 @@ jobs:
       - name: Build the browser editor
         shell: pwsh
         run: |
-          zig build web
+          zig build web -Dwasm-optimize=safe
           foreach ($file in 'index.html', 'app.js', 'curve-editor.js', 'histogram.js', 'selection-outline.js', 'style.css', 'preview-worker.js', 'paint-z.wasm') {
             if (!(Test-Path "zig-out/web/$file")) { throw "zig build web did not install $file" }
           }
-      - name: Wasm tests
+      - name: Safety-enabled Wasm tests
+        run: node tests/wasm.mjs
+      - name: Build optimized browser editor
+        run: zig build web -Dwasm-optimize=fast
+      - name: Optimized Wasm tests
         run: node tests/wasm.mjs
       - name: Preview histogram tests
         run: node tests/histogram.mjs

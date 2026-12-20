@@ -37,13 +37,26 @@ pub fn build(builder: *std.Build) void {
     test_step.dependOn(&cli_tests.step);
     const frontend_tests = builder.addRunArtifact(builder.addTest(.{ .root_module = frontend_module }));
     test_step.dependOn(&frontend_tests.step);
+    const wasm_optimize = builder.option(std.builtin.Optimize, "wasm-optimize", "Browser WebAssembly optimization mode; safe enables runtime safety checks") orelse .fast;
+    const wasm_target = builder.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
+    const wasm_core = builder.createModule(.{
+        .root_source_file = builder.path("src/root.zig"),
+        .target = wasm_target,
+        .optimize = wasm_optimize,
+    });
+    const wasm_frontend = builder.createModule(.{
+        .root_source_file = builder.path("src/frontend.zig"),
+        .target = wasm_target,
+        .optimize = wasm_optimize,
+        .imports = &.{.{ .name = "paintz", .module = wasm_core }},
+    });
     const wasm = builder.addExecutable(.{
         .name = "paint-z",
         .root_module = builder.createModule(.{
             .root_source_file = builder.path("src/web.zig"),
-            .target = builder.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
-            .optimize = .safe,
-            .imports = &.{ .{ .name = "paintz", .module = core }, .{ .name = "frontend", .module = frontend_module } },
+            .target = wasm_target,
+            .optimize = wasm_optimize,
+            .imports = &.{ .{ .name = "paintz", .module = wasm_core }, .{ .name = "frontend", .module = wasm_frontend } },
         }),
     });
     wasm.entry = .disabled;
