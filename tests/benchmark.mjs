@@ -246,8 +246,11 @@ function measureEditing() {
     randomPixels[index] = randomSeed >>> 24;
   }
   assert.deepEqual(histogram(randomPixels), referenceHistogram(randomPixels));
-  const luminanceRoundingBoundary = new Uint8Array([0, 14, 76, 255]);
-  assert.deepEqual(histogram(luminanceRoundingBoundary), referenceHistogram(luminanceRoundingBoundary));
+  const luminanceRoundingTies = new Uint8Array([0, 14, 76, 255, 0, 41, 44, 255, 0, 42, 228, 255, 0, 68, 12, 255, 0, 69, 196, 255, 0, 96, 164, 255]);
+  assert.deepEqual(histogram(luminanceRoundingTies), referenceHistogram(luminanceRoundingTies));
+  const unalignedRoundingTies = new Uint8Array(luminanceRoundingTies.length + 1);
+  unalignedRoundingTies.set(luminanceRoundingTies, 1);
+  assert.deepEqual(histogram(unalignedRoundingTies.subarray(1)), referenceHistogram(luminanceRoundingTies));
   measure('preview histogram reference 2048x2048 random RGBA', () => referenceHistogram(randomPixels), 10);
   measure('preview histogram full 2048x2048 random RGBA', () => histogram(randomPixels), 10);
   measure('preview histogram RGB-only 2048x2048 random RGBA', () => histogram(randomPixels, false), 10);
