@@ -16,11 +16,11 @@ export function histogram(pixels, includeLuminance = true) {
       const green = (word >>> 8) & 255;
       const blue = (word >>> 16) & 255;
       const alpha = word >>> 24;
-      const lightness = includeLuminance ? luminance(red, green, blue) : 0;
+      const luminanceValue = includeLuminance ? luminance(red, green, blue) : 0;
       bins.red[red] += alpha;
       bins.green[green] += alpha;
       bins.blue[blue] += alpha;
-      if (includeLuminance) bins.luminance[lightness] += alpha;
+      if (includeLuminance) bins.luminance[luminanceValue] += alpha;
       bins.total_weight += alpha;
     }
   } else {
@@ -29,11 +29,11 @@ export function histogram(pixels, includeLuminance = true) {
       const green = pixels[offset + 1];
       const blue = pixels[offset + 2];
       const alpha = pixels[offset + 3];
-      const lightness = includeLuminance ? luminance(red, green, blue) : 0;
+      const luminanceValue = includeLuminance ? luminance(red, green, blue) : 0;
       bins.red[red] += alpha;
       bins.green[green] += alpha;
       bins.blue[blue] += alpha;
-      if (includeLuminance) bins.luminance[lightness] += alpha;
+      if (includeLuminance) bins.luminance[luminanceValue] += alpha;
       bins.total_weight += alpha;
     }
   }
