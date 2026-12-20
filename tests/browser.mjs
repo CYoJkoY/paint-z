@@ -669,6 +669,7 @@ try {
   });
   await page.locator('#zoom').selectOption('4');
   const gradientPanBounds = await page.locator('#overlay').boundingBox();
+  await page.evaluate(() => { window.gradientHandleStrokes = 0; });
   await page.keyboard.down('Space');
   await page.mouse.move(gradientPanBounds.x + 100, gradientPanBounds.y + 100);
   await page.mouse.down();
