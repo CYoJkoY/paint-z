@@ -1022,8 +1022,9 @@ overlay.addEventListener('pointerleave', () => { hoverPosition = null; queueOver
 
 function endGesture(event, cancel = false) {
   if (!gesture || (event && event.pointerId !== gesture.pointer)) return;
-  if (event?.type === 'pointerup' && event.button !== gesture.button) return;
-  if (event?.type === 'lostpointercapture' && (event.buttons & (1 << gesture.button))) {
+  const initiatingButtonMask = [1, 4, 2, 8, 16, 32][gesture.button];
+  if (event?.type === 'pointerup' && event.button !== gesture.button && (event.buttons & initiatingButtonMask)) return;
+  if (event?.type === 'lostpointercapture' && (event.buttons & initiatingButtonMask)) {
     overlay.setPointerCapture(gesture.pointer);
     return;
   }
