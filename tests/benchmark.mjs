@@ -1,10 +1,12 @@
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import assert from 'node:assert/strict';
 import { histogram } from '../web/histogram.js';
 import { deriveHistoryLayout } from '../web/history-layout.js';
 
-const wasmModule = await WebAssembly.compile(await readFile(process.env.PAINTZ_BENCHMARK_WASM || 'zig-out/web/paint-z.wasm'));
+const defaultWasmPath = fileURLToPath(new URL('../zig-out/web/paint-z.wasm', import.meta.url));
+const wasmModule = await WebAssembly.compile(await readFile(process.env.PAINTZ_BENCHMARK_WASM || defaultWasmPath));
 const instance = await WebAssembly.instantiate(wasmModule, {});
 const wasm = instance.exports;
 const decoder = new TextDecoder();
