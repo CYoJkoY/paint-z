@@ -1022,7 +1022,7 @@ overlay.addEventListener('pointerleave', () => { hoverPosition = null; queueOver
 
 function endGesture(event, cancel = false) {
   if (!gesture || (event && event.pointerId !== gesture.pointer)) return;
-  const initiatingButtonMask = [1, 4, 2, 8, 16, 32][gesture.button];
+  const initiatingButtonMask = pointerButtonMask(gesture.button);
   if (event?.type === 'pointerup' && event.button !== gesture.button && (event.buttons & initiatingButtonMask)) return;
   if (event?.type === 'lostpointercapture' && (event.buttons & initiatingButtonMask)) {
     overlay.setPointerCapture(gesture.pointer);
@@ -1046,6 +1046,14 @@ function endGesture(event, cancel = false) {
   }
   else { if (!completedGesture.pan || displayedPreviewRegion) restoreImage(); drawOverlay(); }
 }
+
+function pointerButtonMask(button) {
+  if (button === 0) return 1;
+  if (button === 1) return 4;
+  if (button === 2) return 2;
+  return 1 << button;
+}
+
 overlay.addEventListener('pointerup', (event) => endGesture(event));
 overlay.addEventListener('pointercancel', (event) => endGesture(event, true));
 overlay.addEventListener('lostpointercapture', (event) => endGesture(event, true));
