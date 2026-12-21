@@ -826,7 +826,20 @@ function selectTool(tool) {
   const extension = toolExtensions.find((item) => item.id === tool);
   if (extension) {
     if (!applyingPreferences) pendingExtensionTool = null;
-    if (currentTool === tool) return;
+    if (currentTool === tool) {
+      activatingExtensionTool = true;
+      try { extension.select(); }
+      catch (error) {
+        status(`无法选择扩展工具：${extensionErrorMessage(error)}`, true);
+        return false;
+      }
+      finally { activatingExtensionTool = false; }
+      if (!toolExtensions.includes(extension)) {
+        selectTool('stroke');
+        return false;
+      }
+      return true;
+    }
     const changed = currentTool !== tool;
     let content;
     activatingExtensionTool = true;

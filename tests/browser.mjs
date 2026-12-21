@@ -540,7 +540,7 @@ try {
   assert.equal(await page.locator('#tool-extension-options').textContent(), '扩展强度', 'extension options mount as DOM content');
   assert.equal(await page.locator('#gradient-type-label').isHidden(), true, 'built-in options are hidden for extension tools');
   await page.locator('[data-tool="browser-test-tool"]').click();
-  assert.equal(await page.evaluate(() => window.extensionSelectionCount), 1, 'reselecting an active extension does not reinitialize or dispose its options');
+  assert.equal(await page.evaluate(() => window.extensionSelectionCount), 2, 'reselecting an active extension preserves its selection callback');
   assert.equal(await page.evaluate(() => window.extensionOptionDisposals), 0, 'reselecting an active extension keeps its mounted options alive');
   assert.deepEqual(await page.evaluate(() => window.extensionToolChanges), ['browser-test-tool'], 'tool-change fires only when the selected tool changes');
   assert.equal(await page.locator('#overlay').evaluate((canvas) => canvas.style.cursor), 'crosshair', 'extension cursor is applied');

@@ -322,8 +322,10 @@ the tool settings only while the extension tool is selected; built-in
 tool-specific controls are hidden at that time. `dispose` runs when mounted
 options are cleared. `paintZ.on` supports `tool-change`, `refresh`,
 `document-change`, and `blur`, and returns an unsubscribe function. A failing
-extension callback is reported in the status area without changing the
-selected tool. This is a same-origin JavaScript API, not a security sandbox.
+tool activation callback is reported in the status area without changing the
+selected tool. Event listener failures are reported but do not roll back the
+event's state change. This is a same-origin JavaScript API, not a security
+sandbox.
 
 ## Architecture
 
