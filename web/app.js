@@ -123,9 +123,10 @@ window.paintZ = {
 
 function clearExtensionOptions() {
   if (!mountedExtensionOptions) return;
-  try { mountedExtensionOptions.dispose?.(); }
-  catch (error) { queueMicrotask(() => status(`扩展清理出错：${extensionErrorMessage(error)}`, true)); }
+  const mounted = mountedExtensionOptions;
   mountedExtensionOptions = null;
+  try { mounted.dispose?.(); }
+  catch (error) { queueMicrotask(() => status(`扩展清理出错：${extensionErrorMessage(error)}`, true)); }
   const container = element('tool-extension-options');
   container.replaceChildren();
   container.hidden = true;
@@ -826,7 +827,7 @@ function selectTool(tool) {
       extension.select();
     } catch (error) {
       status(`无法选择扩展工具：${extensionErrorMessage(error)}`, true);
-      return;
+      return false;
     }
     clearExtensionOptions();
     attachExtensionOptions(extension, content);
@@ -843,7 +844,7 @@ function selectTool(tool) {
     drawOverlay();
     savePreferences();
     if (changed) emitExtensionEvent('tool-change', { tool });
-    return;
+    return true;
   }
   if (!applyingPreferences) pendingExtensionTool = null;
   const changed = currentTool !== tool;
@@ -862,6 +863,7 @@ function selectTool(tool) {
   drawOverlay();
   savePreferences();
   if (changed) emitExtensionEvent('tool-change', { tool });
+  return true;
 }
 
 const builtInOptionIds = ['sample-layer-label', 'clone-aligned-label', 'strength-label', 'tone-range-label', 'liquify-mode-label', 'gradient-type-label', 'gradient-repeat-label', 'gradient-stops-label', 'gradient-dither-label', 'gradient-transparency-label', 'gradient-reverse-label', 'grid-controls'];
@@ -1541,13 +1543,14 @@ function applyPreferences() {
     gridSubdivision = Math.max(2, Math.min(8, stored.gridSubdivision));
     element('grid-subdivision-value').textContent = `${gridSubdivision} × ${gridSubdivision}`;
   }
-  if (Number.isFinite(stored.zoom)) setZoom(stored.zoom);
   const tool = tools.find(([value]) => value === stored.tool);
   pendingExtensionTool = toolExtensions.some((extension) => extension.id === stored.tool) ? stored.tool : (tool ? null : stored.tool);
+  if (Number.isFinite(stored.zoom)) setZoom(stored.zoom);
   applyingPreferences = true;
   try {
-    selectTool(tool ? tool[0] : 'stroke');
+    const selected = selectTool(tool ? tool[0] : 'stroke');
     if (tool && currentTool === tool[0]) pendingExtensionTool = null;
+    return selected !== false;
   }
   finally { applyingPreferences = false; }
 }
@@ -1837,7 +1840,8 @@ try {
   sessionDatabase = await openSessionDatabase();
   const recovered = await restoreSession();
   Object.assign(window.paintZ, { command, getState: () => structuredClone(state), getTool: () => currentTool });
-  refresh(); renderTabs(); applyPreferences();
-  if (recovered) status('已恢复上次编辑会话');
+  refresh(); renderTabs();
+  const preferencesApplied = applyPreferences();
+  if (recovered && preferencesApplied) status('已恢复上次编辑会话');
   else scheduleSessionSave();
 } catch (error) { status(`${error.message} · 请通过 HTTP 打开，而不是双击 HTML`, true); }

@@ -15,7 +15,7 @@ try {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.addInitScript(() => {
-    if (!localStorage.getItem('paint-z.preferences')) localStorage.setItem('paint-z.preferences', JSON.stringify({ tool: 'late-browser-test-tool' }));
+    if (!localStorage.getItem('paint-z.preferences')) localStorage.setItem('paint-z.preferences', JSON.stringify({ tool: 'late-browser-test-tool', zoom: 1.25 }));
     const NativeWorker = window.Worker;
     window.NativeTestWorker = NativeWorker;
     window.previewCommands = [];
@@ -94,6 +94,7 @@ try {
   resumeWasmRequest();
   await page.waitForFunction(() => typeof window.paintZ?.getState === 'function');
   assert.deepEqual(await page.evaluate(() => window.initialRefreshStates), [800], 'pre-initialization refresh listeners can read editor state');
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('paint-z.preferences')).tool), 'late-browser-test-tool', 'applying saved zoom preserves an unregistered extension tool preference');
   await page.evaluate(() => window.removeInitialRefreshListener());
   const state = () => page.evaluate(() => window.paintZ.getState());
   const command = (operation) => page.evaluate((operation) => window.paintZ.command(operation), operation);
@@ -565,6 +566,17 @@ try {
   await page.locator('[data-tool="stroke"]').click();
   await page.waitForFunction(() => document.getElementById('status').textContent.includes('intentional dispose failure'));
   await page.evaluate(() => window.unregisterThrowingDisposeTool());
+  await page.evaluate(() => {
+    window.reentrantDisposeCount = 0;
+    window.unregisterReentrantDisposeTool = window.paintZ.registerTool({
+      id: 'reentrant-dispose-tool', label: '重入清理扩展', select() {}, options: document.createElement('span'),
+      dispose: () => { window.reentrantDisposeCount++; window.unregisterReentrantDisposeTool(); },
+    });
+  });
+  await page.locator('[data-tool="reentrant-dispose-tool"]').click();
+  await page.locator('[data-tool="stroke"]').click();
+  assert.equal(await page.evaluate(() => window.reentrantDisposeCount), 1, 'reentrant unregister during dispose invokes cleanup only once');
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'reentrant cleanup leaves the built-in fallback selected');
   await page.evaluate(() => window.removeThrowingRefresh = window.paintZ.on('refresh', () => { throw undefined; }));
   await command({ op: 'rectangle', horizontal: 2, vertical: 2, right: 3, bottom: 3, filled: true, color: '#000000' });
   await page.waitForFunction(() => document.getElementById('status').textContent.includes('undefined'));
