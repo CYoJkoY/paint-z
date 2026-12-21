@@ -204,6 +204,91 @@ async function benchmarkPointwiseModules(baselineModule, candidateModule, effect
   return candidateWins;
 }
 
+async function benchmarkRetouchModules(baselineModule, candidateModule) {
+  const side = 2048;
+  const pixels = new Uint8Array(side * side * 4);
+  for (let index = 0; index < pixels.length; index += 4) {
+    const pixel = index >>> 2;
+    pixels[index] = (Math.imul(pixel, 17) + 11) & 255;
+    pixels[index + 1] = (Math.imul(pixel, 73) + 29) & 255;
+    pixels[index + 2] = (Math.imul(pixel, 151) + 47) & 255;
+    pixels[index + 3] = 255;
+  }
+  const createRunner = async (module) => {
+    const { exports: isolatedWasm } = await WebAssembly.instantiate(module, {});
+    const run = (value, rgba = new Uint8Array()) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(value));
+      const pointer = isolatedWasm.pz_alloc(bytes.length);
+      if (!pointer) throw new Error('Wasm allocation failed');
+      const rgbaPointer = rgba.length ? isolatedWasm.pz_alloc(rgba.length) : 0;
+      if (rgba.length && !rgbaPointer) {
+        isolatedWasm.pz_free(pointer, bytes.length);
+        throw new Error('Wasm RGBA allocation failed');
+      }
+      try {
+        new Uint8Array(isolatedWasm.memory.buffer, pointer, bytes.length).set(bytes);
+        if (rgba.length) new Uint8Array(isolatedWasm.memory.buffer, rgbaPointer, rgba.length).set(rgba);
+        if (!isolatedWasm.pz_apply(pointer, bytes.length, rgbaPointer, rgba.length)) {
+          throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+        }
+      } finally {
+        isolatedWasm.pz_free(pointer, bytes.length);
+        if (rgba.length) isolatedWasm.pz_free(rgbaPointer, rgba.length);
+      }
+    };
+    const brush = {
+      points: Array.from({ length: 160 }, (_, index) => ({ horizontal: 384 + index * 0.7, vertical: 512 + Math.sin(index / 11) * 72 })),
+      horizontal: 8,
+      vertical: 0,
+      diameter: 12,
+    };
+    const prepare = () => {
+      run({ op: 'new', width: side, height: side });
+      run({ op: 'image', width: side, height: side }, pixels);
+    };
+    const output = (op) => {
+      prepare();
+      run({ ...brush, op });
+      if (!isolatedWasm.pz_render()) {
+        throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+      }
+      return new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length()).slice();
+    };
+    const measure = (op) => {
+      prepare();
+      const start = performance.now();
+      run({ ...brush, op });
+      return performance.now() - start;
+    };
+    return { output, measure };
+  };
+  const baseline = await createRunner(baselineModule);
+  const candidate = await createRunner(candidateModule);
+  for (const op of ['heal', 'smudge']) {
+    assert.deepEqual(candidate.output(op), baseline.output(op), `${op} rendered pixels differ`);
+    const baselineSamples = [];
+    const candidateSamples = [];
+    let candidateWins = 0;
+    for (let round = 0; round < 8; round += 1) {
+      const order = round % 2 === 0
+        ? [[baseline.measure, baselineSamples], [candidate.measure, candidateSamples]]
+        : [[candidate.measure, candidateSamples], [baseline.measure, baselineSamples]];
+      const values = [];
+      for (const [measure, samples] of order) {
+        const value = median(Array.from({ length: 5 }, () => measure(op)));
+        samples.push(value);
+        values.push(value);
+      }
+      const candidateIndex = round % 2 === 0 ? 1 : 0;
+      if (values[candidateIndex] < values[1 - candidateIndex]) candidateWins += 1;
+    }
+    process.stdout.write(`retouch ${op} baseline rounds(ms): ${baselineSamples.map((value) => value.toFixed(4)).join(', ')}\n`);
+    process.stdout.write(`retouch ${op} candidate rounds(ms): ${candidateSamples.map((value) => value.toFixed(4)).join(', ')}\n`);
+    process.stdout.write(`retouch ${op} candidateWins=${candidateWins}/8; baselineMedian=${median(baselineSamples).toFixed(4)}ms candidateMedian=${median(candidateSamples).toFixed(4)}ms\n`);
+    if (candidateWins < 7) process.exitCode = 1;
+  }
+}
+
 async function benchmarkPixelateModules(baselineModule, candidateModule) {
   const side = 512;
   const pixels = new Uint8Array(side * side * 4);
@@ -573,6 +658,14 @@ function median(values) {
 }
 
 const luminanceRoundingTies = new Uint8Array([0, 14, 76, 255, 0, 41, 44, 255, 0, 42, 228, 255, 0, 68, 12, 255, 0, 69, 196, 255, 0, 96, 164, 255]);
+
+if (process.argv.includes('--retouch-ab')) {
+  const baselinePath = process.env.PAINTZ_RETOUCH_BASELINE_WASM;
+  if (!baselinePath) throw new Error('PAINTZ_RETOUCH_BASELINE_WASM is required');
+  await benchmarkRetouchModules(await WebAssembly.compile(await readFile(baselinePath)), wasmModule);
+  wasm.pz_dispose();
+  process.exit(process.exitCode || 0);
+}
 
 if (process.argv.includes('--histogram-ab')) {
   const pixels = new Uint8Array(2048 * 2048 * 4);
