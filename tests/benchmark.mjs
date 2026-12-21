@@ -323,9 +323,10 @@ async function benchmarkSolidRectModules(baselineModule, candidateModule) {
   const opaque = { op: 'rectangle', horizontal: 24, vertical: 40, right: 456, bottom: 480, filled: true, color: '#ffffff' };
   const translucent = { ...opaque, color: '#3677c880' };
   const partial = { ...opaque, opacity: 128 };
-  const erasing = { ...opaque, op: 'erase' };
   const clipped = { ...opaque, horizontal: -40, vertical: -20, right: 540, bottom: 560 };
-  for (const brush of [opaque, translucent, partial, erasing, clipped]) {
+  // Rectangle erase is not reachable through this command: `erase` dispatches to
+  // tools.stroke with no points. The shape regression covers brush.erase directly.
+  for (const brush of [opaque, translucent, partial, clipped]) {
     assert.deepEqual(candidate.output(brush), baseline.output(brush), `solid rectangle output differs for ${JSON.stringify(brush)}`);
   }
   const baselineSamples = [];
