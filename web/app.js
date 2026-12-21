@@ -145,11 +145,18 @@ function extensionOptionsContent(extension) {
 }
 
 function attachExtensionOptions(extension, content) {
-  if (!content) return;
+  if (!content) return true;
   const container = element('tool-extension-options');
-  container.replaceChildren(content);
+  const mounted = { definition: extension, dispose: typeof extension.dispose === 'function' ? extension.dispose : null };
+  mountedExtensionOptions = mounted;
+  try { container.replaceChildren(content); }
+  catch (error) {
+    if (mountedExtensionOptions === mounted) mountedExtensionOptions = null;
+    throw error;
+  }
+  if (mountedExtensionOptions !== mounted) return false;
   container.hidden = false;
-  mountedExtensionOptions = { definition: extension, dispose: typeof extension.dispose === 'function' ? extension.dispose : null };
+  return true;
 }
 
 function status(message, error = false) {
@@ -847,26 +854,29 @@ function selectTool(tool) {
     let content;
     let selectionError;
     let selectionFailed = false;
+    let errorCaptured = false;
+    let previousOptionsCleared = false;
     activatingExtensionTool = true;
     try {
-      if (!toolExtensions.includes(extension)) return false;
-      content = extensionOptionsContent(extension);
-      if (!toolExtensions.includes(extension)) return false;
-      extension.select();
-      if (!toolExtensions.includes(extension)) return false;
-    } catch (error) { selectionError = error; selectionFailed = true; }
+      if (!toolExtensions.includes(extension)) selectionFailed = true;
+      if (!selectionFailed) content = extensionOptionsContent(extension);
+      if (!selectionFailed && !toolExtensions.includes(extension)) selectionFailed = true;
+      if (!selectionFailed) extension.select();
+      if (!selectionFailed && !toolExtensions.includes(extension)) selectionFailed = true;
+      if (!selectionFailed) {
+        clearExtensionOptions();
+        previousOptionsCleared = true;
+        if (!toolExtensions.includes(extension)) selectionFailed = true;
+      }
+      if (!selectionFailed && !attachExtensionOptions(extension, content)) selectionFailed = true;
+      if (!selectionFailed && !toolExtensions.includes(extension)) selectionFailed = true;
+    } catch (error) { selectionError = error; selectionFailed = true; errorCaptured = true; }
     finally { activatingExtensionTool = false; }
-    clearExtensionOptions();
-    if (!toolExtensions.includes(extension)) {
-      selectTool('stroke');
-      if (selectionFailed) status(`无法选择扩展工具：${extensionErrorMessage(selectionError)}`, true);
-      return false;
-    }
     if (selectionFailed) {
-      status(`无法选择扩展工具：${extensionErrorMessage(selectionError)}`, true);
+      if (previousOptionsCleared) selectTool('stroke');
+      if (errorCaptured) status(`无法选择扩展工具：${extensionErrorMessage(selectionError)}`, true);
       return false;
     }
-    attachExtensionOptions(extension, content);
     currentTool = tool;
     for (const button of element('tools').querySelectorAll('[data-tool]')) {
       const selected = button.dataset.tool === tool;

@@ -631,6 +631,52 @@ try {
   assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'an options factory failure preserves the current tool');
   await page.evaluate(() => window.unregisterThrowingOptionsTool());
   await page.evaluate(() => {
+    window.stableActivationDisposals = 0;
+    window.unregisterStableActivationTool = window.paintZ.registerTool({
+      id: 'stable-activation-tool', label: '稳定激活扩展', select() {},
+      options: () => { const label = document.createElement('label'); label.textContent = '稳定设置'; return label; },
+      dispose: () => window.stableActivationDisposals++,
+    });
+    window.unregisterActiveThrowingOptionsTool = window.paintZ.registerTool({ id: 'active-throwing-options-tool', label: '活动异常选项扩展', select() {}, options: () => { throw new Error('active options failure'); } });
+    window.unregisterActiveThrowingSelectTool = window.paintZ.registerTool({ id: 'active-throwing-select-tool', label: '活动异常选择扩展', select: () => { throw new Error('active select failure'); }, options: document.createElement('span') });
+  });
+  await page.locator('[data-tool="stable-activation-tool"]').click();
+  await page.locator('[data-tool="active-throwing-options-tool"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stable-activation-tool', 'a failed options factory preserves the active extension');
+  assert.equal(await page.locator('#tool-extension-options').textContent(), '稳定设置', 'a failed options factory preserves active extension options');
+  assert.equal(await page.evaluate(() => window.stableActivationDisposals), 0, 'a failed options factory does not dispose active extension options');
+  await page.locator('[data-tool="active-throwing-select-tool"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stable-activation-tool', 'a failed select callback preserves the active extension');
+  assert.equal(await page.locator('#tool-extension-options').textContent(), '稳定设置', 'a failed select callback preserves active extension options');
+  assert.equal(await page.evaluate(() => window.stableActivationDisposals), 0, 'a failed select callback does not dispose active extension options');
+  await page.evaluate(() => { window.unregisterActiveThrowingOptionsTool(); window.unregisterActiveThrowingSelectTool(); window.unregisterStableActivationTool(); });
+  await page.evaluate(() => {
+    window.disposeTargetSelections = 0;
+    window.unregisterDisposeIncomingTarget = window.paintZ.registerTool({ id: 'dispose-incoming-target', label: '清理注销输入目标', select: () => window.disposeTargetSelections++, options: document.createElement('span') });
+    window.unregisterDisposeIncomingSource = window.paintZ.registerTool({
+      id: 'dispose-incoming-source', label: '清理注销输入源', select() {}, options: document.createElement('span'),
+      dispose: () => window.unregisterDisposeIncomingTarget(),
+    });
+  });
+  await page.locator('[data-tool="dispose-incoming-source"]').click();
+  await page.locator('[data-tool="dispose-incoming-target"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'disposing the prior tool can invalidate the incoming extension safely');
+  assert.equal(await page.locator('[data-tool="dispose-incoming-target"]').count(), 0, 'a target removed during disposal is not mounted');
+  assert.equal(await page.locator('#tool-extension-options').isHidden(), true, 'invalidated incoming options remain hidden');
+  await page.evaluate(() => window.unregisterDisposeIncomingSource());
+  await page.evaluate(() => {
+    customElements.define('self-removing-options', class extends HTMLElement {
+      connectedCallback() { window.unregisterMountReentryTool(); }
+    });
+    window.unregisterMountReentryTool = window.paintZ.registerTool({
+      id: 'mount-reentry-tool', label: '挂载重入扩展', select() {}, options: document.createElement('self-removing-options'),
+    });
+  });
+  await page.locator('[data-tool="mount-reentry-tool"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'options mount reentry cannot activate a removed extension');
+  assert.equal(await page.locator('[data-tool="mount-reentry-tool"]').count(), 0, 'options mount reentry removes the extension button');
+  assert.equal(await page.locator('#tool-extension-options').isHidden(), true, 'options mount reentry leaves the options area hidden');
+  await page.evaluate(() => {
     window.unregisterThrowingDisposeTool = window.paintZ.registerTool({ id: 'throwing-dispose-tool', label: '清理异常扩展', select() {}, options: document.createElement('span'), dispose: () => { throw new Error('intentional dispose failure'); } });
   });
   await page.locator('[data-tool="throwing-dispose-tool"]').click();
