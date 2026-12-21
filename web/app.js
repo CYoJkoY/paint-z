@@ -827,34 +827,43 @@ function selectTool(tool) {
   if (extension) {
     if (!applyingPreferences) pendingExtensionTool = null;
     if (currentTool === tool) {
+      let selectionError;
+      let selectionFailed = false;
       activatingExtensionTool = true;
-      try { extension.select(); }
-      catch (error) {
-        status(`无法选择扩展工具：${extensionErrorMessage(error)}`, true);
-        return false;
-      }
+      try { extension.select(); } catch (error) { selectionError = error; selectionFailed = true; }
       finally { activatingExtensionTool = false; }
       if (!toolExtensions.includes(extension)) {
         selectTool('stroke');
+        if (selectionFailed) status(`无法选择扩展工具：${extensionErrorMessage(selectionError)}`, true);
+        return false;
+      }
+      if (selectionFailed) {
+        status(`无法选择扩展工具：${extensionErrorMessage(selectionError)}`, true);
         return false;
       }
       return true;
     }
     const changed = currentTool !== tool;
     let content;
+    let selectionError;
+    let selectionFailed = false;
     activatingExtensionTool = true;
     try {
+      if (!toolExtensions.includes(extension)) return false;
       content = extensionOptionsContent(extension);
       if (!toolExtensions.includes(extension)) return false;
       extension.select();
       if (!toolExtensions.includes(extension)) return false;
-    } catch (error) {
-      status(`无法选择扩展工具：${extensionErrorMessage(error)}`, true);
-      return false;
-    } finally { activatingExtensionTool = false; }
+    } catch (error) { selectionError = error; selectionFailed = true; }
+    finally { activatingExtensionTool = false; }
     clearExtensionOptions();
     if (!toolExtensions.includes(extension)) {
       selectTool('stroke');
+      if (selectionFailed) status(`无法选择扩展工具：${extensionErrorMessage(selectionError)}`, true);
+      return false;
+    }
+    if (selectionFailed) {
+      status(`无法选择扩展工具：${extensionErrorMessage(selectionError)}`, true);
       return false;
     }
     attachExtensionOptions(extension, content);

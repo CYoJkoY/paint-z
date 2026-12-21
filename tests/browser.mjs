@@ -555,6 +555,63 @@ try {
   assert.equal(await page.locator('[data-tool="browser-test-tool"]').count(), 0, 'unregistered tool is removed from the toolbox');
   assert.equal(await page.locator('#tool-extension-options').isHidden(), true, 'unregistering clears the extension option area');
   assert.equal(await page.evaluate(() => window.extensionOptionDisposals), 2, 'unregistering a selected extension disposes its options exactly once');
+  await page.evaluate(() => {
+    window.repeatReentryCount = 0;
+    window.repeatReentryTargetCount = 0;
+    window.reenterOnRepeat = false;
+    window.unregisterRepeatReentryTarget = window.paintZ.registerTool({ id: 'repeat-reentry-target', label: '重复重入目标', select: () => window.repeatReentryTargetCount++ });
+    window.unregisterRepeatReentrySource = window.paintZ.registerTool({
+      id: 'repeat-reentry-source', label: '重复重入源',
+      select: () => {
+        window.repeatReentryCount++;
+        if (window.reenterOnRepeat) document.querySelector('[data-tool="repeat-reentry-target"]').click();
+      },
+    });
+  });
+  await page.locator('[data-tool="repeat-reentry-source"]').click();
+  await page.evaluate(() => { window.reenterOnRepeat = true; });
+  await page.locator('[data-tool="repeat-reentry-source"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'repeat-reentry-source', 'repeat-selection callbacks cannot replace the active extension through nested selection');
+  assert.deepEqual(await page.evaluate(() => [window.repeatReentryCount, window.repeatReentryTargetCount]), [2, 0], 'repeat-selection activation blocks nested extension callbacks');
+  await page.evaluate(() => { window.unregisterRepeatReentrySource(); window.unregisterRepeatReentryTarget(); });
+  await page.evaluate(() => {
+    window.repeatSelfRemovalCount = 0;
+    window.repeatSelfRemovalDisposals = 0;
+    window.unregisterRepeatSelfRemovalTool = window.paintZ.registerTool({
+      id: 'repeat-self-removal-tool', label: '重复自注销扩展', options: document.createElement('span'),
+      select: () => {
+        window.repeatSelfRemovalCount++;
+        if (window.repeatSelfRemovalCount === 2) window.unregisterRepeatSelfRemovalTool();
+      },
+      dispose: () => window.repeatSelfRemovalDisposals++,
+    });
+  });
+  await page.locator('[data-tool="repeat-self-removal-tool"]').click();
+  await page.locator('[data-tool="repeat-self-removal-tool"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'an active extension that unregisters during reselection falls back to the brush');
+  assert.equal(await page.locator('[data-tool="repeat-self-removal-tool"]').count(), 0, 'self-unregistration during reselection removes the extension button');
+  assert.equal(await page.evaluate(() => window.repeatSelfRemovalDisposals), 1, 'self-unregistration during reselection disposes mounted options exactly once');
+  await page.evaluate(() => {
+    window.repeatThrowingRemovalCount = 0;
+    window.repeatThrowingRemovalDisposals = 0;
+    window.unregisterRepeatThrowingRemovalTool = window.paintZ.registerTool({
+      id: 'repeat-throwing-removal-tool', label: '重复异常自注销扩展', options: document.createElement('span'),
+      select: () => {
+        window.repeatThrowingRemovalCount++;
+        if (window.repeatThrowingRemovalCount === 2) {
+          window.unregisterRepeatThrowingRemovalTool();
+          throw null;
+        }
+      },
+      dispose: () => window.repeatThrowingRemovalDisposals++,
+    });
+  });
+  await page.locator('[data-tool="repeat-throwing-removal-tool"]').click();
+  await page.locator('[data-tool="repeat-throwing-removal-tool"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'an extension that unregisters and throws during reselection falls back to the brush');
+  assert.equal(await page.locator('[data-tool="repeat-throwing-removal-tool"]').count(), 0, 'throwing self-unregistration removes the extension button');
+  assert.equal(await page.evaluate(() => window.repeatThrowingRemovalDisposals), 1, 'throwing self-unregistration disposes mounted options exactly once');
+  assert.match(await page.locator('#status').textContent(), /null/, 'throwing self-unregistration reports the callback failure');
   const extensionRefreshCount = await page.evaluate(() => window.extensionEvents.length);
   await page.evaluate(() => window.removeExtensionEventListener());
   await page.evaluate(() => window.removeToolChangeListener());
