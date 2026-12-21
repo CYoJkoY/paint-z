@@ -73,6 +73,7 @@ const effectNames = {
 const toolExtensions = [];
 const extensionListeners = new Map();
 let mountedExtensionOptions = null;
+let disposingExtensionOptions = false;
 let pendingExtensionTool = null;
 let applyingPreferences = false;
 
@@ -125,11 +126,13 @@ function clearExtensionOptions() {
   if (!mountedExtensionOptions) return;
   const mounted = mountedExtensionOptions;
   mountedExtensionOptions = null;
-  try { mounted.dispose?.(); }
-  catch (error) { queueMicrotask(() => status(`扩展清理出错：${extensionErrorMessage(error)}`, true)); }
   const container = element('tool-extension-options');
   container.replaceChildren();
   container.hidden = true;
+  disposingExtensionOptions = true;
+  try { mounted.dispose?.(); }
+  catch (error) { queueMicrotask(() => status(`扩展清理出错：${extensionErrorMessage(error)}`, true)); }
+  finally { disposingExtensionOptions = false; }
 }
 
 function extensionOptionsContent(extension) {
@@ -816,6 +819,7 @@ function layerDepth(id, layers) {
 }
 
 function selectTool(tool) {
+  if (disposingExtensionOptions) return false;
   const extension = toolExtensions.find((item) => item.id === tool);
   if (extension) {
     if (!applyingPreferences) pendingExtensionTool = null;
@@ -824,7 +828,9 @@ function selectTool(tool) {
     let content;
     try {
       content = extensionOptionsContent(extension);
+      if (!toolExtensions.includes(extension)) return false;
       extension.select();
+      if (!toolExtensions.includes(extension)) return false;
     } catch (error) {
       status(`无法选择扩展工具：${extensionErrorMessage(error)}`, true);
       return false;
