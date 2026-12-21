@@ -330,9 +330,11 @@ try {
   await page.mouse.up({ button: 'middle' });
   assert.equal((await state()).history_id, historyIdBeforeExtraButton, 'Releasing the middle button does not end an active stroke');
   assert.equal((await state()).undo, undoBeforeExtraButton, 'Releasing the middle button does not add an undo step');
+  await page.mouse.down({ button: 'middle' });
   await page.mouse.move(interior.x + 24, interior.y + 16, { steps: 2 });
   await page.mouse.up();
   assert.equal((await state()).undo, undoBeforeExtraButton + 1, 'The initiating left-button release commits the active stroke');
+  await page.mouse.up({ button: 'middle' });
   await command({ op: 'undo' });
   await page.evaluate(() => { delete document.getElementById('canvas').getContext('2d').putImageData; });
   await page.locator('[data-tool="perspective"]').click();
