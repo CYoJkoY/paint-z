@@ -384,8 +384,9 @@ if (process.argv.includes('--pointwise-ab') || process.argv.includes('--pointwis
   const baselinePath = process.env.PAINTZ_POINTWISE_BASELINE_WASM;
   if (!baselinePath) throw new Error('PAINTZ_POINTWISE_BASELINE_WASM is required');
   const baselineModule = await WebAssembly.compile(await readFile(baselinePath));
-  const pointwiseEffects = process.argv.includes('--pointwise-non-table-ab')
-    ? [['invert', 0], ['grayscale', 0], ['threshold', 128]]
+  const isNonTableBenchmark = process.argv.includes('--pointwise-non-table-ab');
+  const pointwiseEffects = isNonTableBenchmark
+    ? [['invert', 0], ['grayscale', 0], ['sepia', 0], ['hue', 45], ['saturation', 1], ['threshold', 128]]
     : [
     ['curves', 0],
     ['levels', 0],
@@ -397,7 +398,7 @@ if (process.argv.includes('--pointwise-ab') || process.argv.includes('--pointwis
   if (pointwiseEffects.length === 0) throw new Error(`Unknown pointwise effect: ${process.env.PAINTZ_POINTWISE_EFFECT}`);
   for (const [effect, amount] of pointwiseEffects) {
     const wins = await benchmarkPointwiseModules(baselineModule, wasmModule, effect, amount);
-    if (wins < 7) process.exitCode = 1;
+    if (wins < 7 && (!isNonTableBenchmark || ['invert', 'grayscale', 'threshold'].includes(effect))) process.exitCode = 1;
   }
   wasm.pz_dispose();
   process.exit(process.exitCode || 0);
