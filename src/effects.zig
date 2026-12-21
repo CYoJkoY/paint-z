@@ -476,16 +476,56 @@ fn applyTableEffect(source: Surface, kind: Kind, options: Options, selection: ?*
 }
 
 fn applyPointwise(source: Surface, kind: Kind, options: Options, selection: ?*const Selection, table: *const [256]u8) !Surface {
-    if (switch (kind) {
-        .curves, .levels, .brightness, .contrast, .gamma, .posterize => true,
-        else => false,
-    }) return applyTableEffect(source, kind, options, selection, table);
+    return switch (kind) {
+        .curves, .levels, .brightness, .contrast, .gamma, .posterize => applyTableEffect(source, kind, options, selection, table),
+        .invert => applyPointwiseKind(.invert, source, options, selection),
+        .grayscale => applyPointwiseKind(.grayscale, source, options, selection),
+        .sepia, .hue, .saturation => applyGenericPointwise(source, kind, options, selection),
+        .threshold => applyPointwiseKind(.threshold, source, options, selection),
+        else => unreachable,
+    };
+}
+
+const PointwiseSettings = struct {
+    amount: f64,
+};
+
+fn pointwiseSettings(options: Options) PointwiseSettings {
+    return .{ .amount = options.amount };
+}
+
+fn pointwisePixel(comptime kind: Kind, original: Color, settings: PointwiseSettings) Color {
+    var value = original;
+    switch (kind) {
+        .invert => {
+            value.red = 255 - original.red;
+            value.green = 255 - original.green;
+            value.blue = 255 - original.blue;
+        },
+        .grayscale => {
+            const luminance = 0.2126 * @as(f64, @floatFromInt(original.red)) + 0.7152 * @as(f64, @floatFromInt(original.green)) + 0.0722 * @as(f64, @floatFromInt(original.blue));
+            value.red = byte(luminance);
+            value.green = value.red;
+            value.blue = value.red;
+        },
+        .threshold => {
+            const luminance = 0.2126 * @as(f64, @floatFromInt(original.red)) + 0.7152 * @as(f64, @floatFromInt(original.green)) + 0.0722 * @as(f64, @floatFromInt(original.blue));
+            const channel: u8 = if (luminance >= settings.amount) 255 else 0;
+            value.red = channel;
+            value.green = channel;
+            value.blue = channel;
+        },
+        else => unreachable,
+    }
+    return value;
+}
+
+fn applyGenericPointwise(source: Surface, kind: Kind, options: Options, selection: ?*const Selection) !Surface {
     var result = try source.clone();
     errdefer result.deinit();
     const hue_angle = options.amount * std.math.pi / 180;
     const hue_cosine = @cos(hue_angle);
     const hue_sine = @sin(hue_angle);
-    const needs_luminance = kind == .grayscale or kind == .saturation or kind == .threshold;
     for (source.tiles, 0..) |source_tile, tile_index| {
         const present = source_tile orelse continue;
         const mask_tile = if (selection) |mask| mask.mask.tiles[tile_index] else null;
@@ -502,22 +542,11 @@ fn applyPointwise(source: Surface, kind: Kind, options: Options, selection: ?*co
             for (source_row, output_row, 0..) |original, *output, column| {
                 const coverage = if (mask_tile) |mask| mask.pixels[row * tile_side + column].alpha else 255;
                 if (coverage == 0) continue;
-                var value = original;
                 const red: f64 = @floatFromInt(original.red);
                 const green: f64 = @floatFromInt(original.green);
                 const blue: f64 = @floatFromInt(original.blue);
-                const luminance: f64 = if (needs_luminance) 0.2126 * red + 0.7152 * green + 0.0722 * blue else 0;
+                var value = original;
                 switch (kind) {
-                    .invert => {
-                        value.red = 255 - original.red;
-                        value.green = 255 - original.green;
-                        value.blue = 255 - original.blue;
-                    },
-                    .grayscale => {
-                        value.red = byte(luminance);
-                        value.green = value.red;
-                        value.blue = value.red;
-                    },
                     .sepia => {
                         value.red = byte(0.393 * red + 0.769 * green + 0.189 * blue);
                         value.green = byte(0.349 * red + 0.686 * green + 0.168 * blue);
@@ -528,16 +557,50 @@ fn applyPointwise(source: Surface, kind: Kind, options: Options, selection: ?*co
                         value.green = byte((0.213 - hue_cosine * 0.213 + hue_sine * 0.143) * red + (0.715 + hue_cosine * 0.285 + hue_sine * 0.140) * green + (0.072 - hue_cosine * 0.072 - hue_sine * 0.283) * blue);
                         value.blue = byte((0.213 - hue_cosine * 0.213 - hue_sine * 0.787) * red + (0.715 - hue_cosine * 0.715 + hue_sine * 0.715) * green + (0.072 + hue_cosine * 0.928 + hue_sine * 0.072) * blue);
                     },
-                    else => inline for (.{ "red", "green", "blue" }) |field| {
-                        const channel: f64 = @floatFromInt(@field(original, field));
-                        @field(value, field) = byte(switch (kind) {
-                            .saturation => luminance + (channel - luminance) * @max(0, options.amount),
-                            .threshold => if (luminance >= options.amount) @as(f64, 255) else 0,
-                            else => unreachable,
-                        });
+                    .saturation => {
+                        const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+                        const amount = @max(0, options.amount);
+                        value.red = byte(luminance + (red - luminance) * amount);
+                        value.green = byte(luminance + (green - luminance) * amount);
+                        value.blue = byte(luminance + (blue - luminance) * amount);
                     },
+                    else => unreachable,
                 }
                 output.* = if (coverage == 255) value else mix(original, value, coverage);
+            }
+        }
+    }
+    return result;
+}
+
+fn applyPointwiseKind(comptime kind: Kind, source: Surface, options: Options, selection: ?*const Selection) !Surface {
+    var result = try source.clone();
+    errdefer result.deinit();
+    const settings = pointwiseSettings(options);
+    for (source.tiles, 0..) |source_tile, tile_index| {
+        const present = source_tile orelse continue;
+        const mask_tile = if (selection) |mask| mask.mask.tiles[tile_index] else null;
+        if (selection != null and mask_tile == null) continue;
+        const tile_column = tile_index % source.columns;
+        const tile_row = tile_index / source.columns;
+        const left = tile_column * tile_side;
+        const top = tile_row * tile_side;
+        const width = @min(tile_side, @as(usize, source.width) - left);
+        const height = @min(tile_side, @as(usize, source.height) - top);
+        for (0..height) |row| {
+            const source_row = present.pixels[row * tile_side ..][0..width];
+            const output_row = try result.rowSlice(tile_index, row, 0, width);
+            if (mask_tile) |mask| {
+                for (source_row, output_row, 0..) |original, *output, column| {
+                    const coverage = mask.pixels[row * tile_side + column].alpha;
+                    if (coverage == 0) continue;
+                    const value = pointwisePixel(kind, original, settings);
+                    output.* = if (coverage == 255) value else mix(original, value, coverage);
+                }
+            } else {
+                for (source_row, output_row) |original, *output| {
+                    output.* = pointwisePixel(kind, original, settings);
+                }
             }
         }
     }
@@ -960,6 +1023,88 @@ test "pointwise lookup tables match scalar formulas" {
         try std.testing.expectEqual(byte((channel - 127.5) * 1.25 + 127.5), contrast[index]);
         try std.testing.expectEqual(byte(255 * std.math.pow(f64, channel / 255, 0.5)), gamma[index]);
         try std.testing.expectEqual(byte(@round(channel / 255 * 5) * 255 / 5), posterize[index]);
+    }
+}
+
+test "non-table pointwise effects match scalar formulas across tiles and partial coverage" {
+    const width = 65;
+    const height = 34;
+    var source = try Surface.init(std.testing.allocator, width, height);
+    defer source.deinit();
+    var selection = try Selection.init(std.testing.allocator, width, height);
+    defer selection.deinit();
+    for (0..height) |row| for (0..width) |column| {
+        try source.set(@intCast(column), @intCast(row), Color.rgba(@truncate(column * 7 + row), @truncate(row * 9 + 3), @truncate(column * 5 + row * 11), @truncate(40 + (column + row * 3) % 216)));
+        if ((column + row) % 11 != 0) {
+            try selection.mask.set(@intCast(column), @intCast(row), .{ .alpha = @truncate((column * 41 + row * 29) % 256) });
+        }
+    };
+    try selection.mask.set(0, 0, .{ .alpha = 255 });
+    try selection.mask.set(32, 0, .{ .alpha = 128 });
+    const degrees: f64 = 45;
+    const angle: f64 = degrees * std.math.pi / 180;
+    const cosine = @cos(angle);
+    const sine = @sin(angle);
+    const cases = [_]struct { kind: Kind, options: Options }{
+        .{ .kind = .invert, .options = .{} },
+        .{ .kind = .grayscale, .options = .{} },
+        .{ .kind = .sepia, .options = .{} },
+        .{ .kind = .hue, .options = .{ .amount = 45 } },
+        .{ .kind = .saturation, .options = .{ .amount = 1 } },
+        .{ .kind = .threshold, .options = .{ .amount = 128 } },
+    };
+    for (cases) |item| {
+        for ([_]?*const Selection{ null, &selection }) |mask| {
+            var adjusted = try apply(source, item.kind, item.options, mask);
+            defer adjusted.deinit();
+            for (0..height) |row| for (0..width) |column| {
+                const original = source.get(@intCast(column), @intCast(row));
+                const red: f64 = @floatFromInt(original.red);
+                const green: f64 = @floatFromInt(original.green);
+                const blue: f64 = @floatFromInt(original.blue);
+                const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+                var value = original;
+                switch (item.kind) {
+                    .invert => {
+                        value.red = 255 - original.red;
+                        value.green = 255 - original.green;
+                        value.blue = 255 - original.blue;
+                    },
+                    .grayscale => {
+                        value.red = byte(luminance);
+                        value.green = value.red;
+                        value.blue = value.red;
+                    },
+                    .sepia => {
+                        value.red = byte(0.393 * red + 0.769 * green + 0.189 * blue);
+                        value.green = byte(0.349 * red + 0.686 * green + 0.168 * blue);
+                        value.blue = byte(0.272 * red + 0.534 * green + 0.131 * blue);
+                    },
+                    .hue => {
+                        value.red = byte((0.213 + cosine * 0.787 - sine * 0.213) * red + (0.715 - cosine * 0.715 - sine * 0.715) * green + (0.072 - cosine * 0.072 + sine * 0.928) * blue);
+                        value.green = byte((0.213 - cosine * 0.213 + sine * 0.143) * red + (0.715 + cosine * 0.285 + sine * 0.140) * green + (0.072 - cosine * 0.072 - sine * 0.283) * blue);
+                        value.blue = byte((0.213 - cosine * 0.213 - sine * 0.787) * red + (0.715 - cosine * 0.715 + sine * 0.715) * green + (0.072 + cosine * 0.928 + sine * 0.072) * blue);
+                    },
+                    .saturation => {
+                        value.red = byte(luminance + (red - luminance) * 1);
+                        value.green = byte(luminance + (green - luminance) * 1);
+                        value.blue = byte(luminance + (blue - luminance) * 1);
+                    },
+                    .threshold => value = Color.rgba(if (luminance >= 128) 255 else 0, if (luminance >= 128) 255 else 0, if (luminance >= 128) 255 else 0, original.alpha),
+                    else => unreachable,
+                }
+                const coverage = if (mask) |active| active.coverage(@intCast(column), @intCast(row)) else 255;
+                try std.testing.expectEqual(mix(original, value, coverage), adjusted.get(@intCast(column), @intCast(row)));
+            };
+        }
+    }
+    var unchanged = try Surface.init(std.testing.allocator, 1, 1);
+    defer unchanged.deinit();
+    try unchanged.set(0, 0, Color.rgba(1, 2, 3, 255));
+    for (cases) |item| {
+        var adjusted = try apply(unchanged, item.kind, item.options, null);
+        defer adjusted.deinit();
+        try std.testing.expectEqual(Color.rgba(1, 2, 3, 255), unchanged.get(0, 0));
     }
 }
 
