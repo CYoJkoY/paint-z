@@ -655,7 +655,16 @@ try {
     });
     window.unregisterActiveThrowingOptionsTool = window.paintZ.registerTool({ id: 'active-throwing-options-tool', label: '活动异常选项扩展', select() {}, options: () => { throw new Error('active options failure'); } });
     window.unregisterActiveThrowingSelectTool = window.paintZ.registerTool({ id: 'active-throwing-select-tool', label: '活动异常选择扩展', select: () => { throw new Error('active select failure'); }, options: document.createElement('span') });
+    window.invalidPresentationRejected = false;
+    try { window.paintZ.registerTool({ id: 'invalid-presentation-tool', label: '无效显示定义', shortcut: Symbol('invalid'), select() {} }); }
+    catch (error) { window.invalidPresentationRejected = error instanceof TypeError; }
+    window.unregisterInvalidOptionsTarget = window.paintZ.registerTool({
+      id: 'invalid-options-target-tool', label: '无效节点目标扩展', select() {},
+      options: document.implementation.createDocumentType('invalid-options', '', ''),
+    });
   });
+  assert.equal(await page.evaluate(() => window.invalidPresentationRejected), true, 'invalid optional display fields are rejected before registration');
+  assert.equal(await page.locator('[data-tool="invalid-presentation-tool"]').count(), 0, 'a rejected display definition leaves no toolbox button behind');
   await page.locator('[data-tool="stable-activation-tool"]').click();
   await page.locator('[data-tool="active-throwing-options-tool"]').click();
   assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stable-activation-tool', 'a failed options factory preserves the active extension');
@@ -665,6 +674,11 @@ try {
   assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stable-activation-tool', 'a failed select callback preserves the active extension');
   assert.equal(await page.locator('#tool-extension-options').textContent(), '稳定设置', 'a failed select callback preserves active extension options');
   assert.equal(await page.evaluate(() => window.stableActivationDisposals), 0, 'a failed select callback does not dispose active extension options');
+  await page.locator('[data-tool="invalid-options-target-tool"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stable-activation-tool', 'a DOM insertion failure preserves the previously active extension');
+  assert.equal(await page.locator('#tool-extension-options').textContent(), '稳定设置', 'a DOM insertion failure preserves the previous options node');
+  assert.equal(await page.evaluate(() => window.stableActivationDisposals), 0, 'a DOM insertion failure does not dispose previous extension options');
+  await page.evaluate(() => window.unregisterInvalidOptionsTarget());
   await page.evaluate(() => { window.unregisterActiveThrowingOptionsTool(); window.unregisterActiveThrowingSelectTool(); window.unregisterStableActivationTool(); });
   await page.evaluate(() => {
     window.disposeTargetSelections = 0;
