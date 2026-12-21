@@ -592,6 +592,33 @@ try {
   assert.equal(await page.evaluate(() => window.reentrantActivationCount), 0, 'nested extension activation is blocked during the outer activation');
   await page.evaluate(() => { window.unregisterReentrantActivationSource(); window.unregisterReentrantActivationTarget(); });
   await page.evaluate(() => {
+    window.unregisterDisposeTarget = window.paintZ.registerTool({ id: 'dispose-unregistered-target', label: '清理注销目标', select() {}, options: document.createElement('span') });
+    window.unregisterDisposeSource = window.paintZ.registerTool({
+      id: 'dispose-unregister-source', label: '清理注销源', select() {}, options: document.createElement('span'),
+      dispose: () => window.unregisterDisposeTarget(),
+    });
+  });
+  await page.locator('[data-tool="dispose-unregister-source"]').click();
+  await page.locator('[data-tool="dispose-unregistered-target"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'a target unregistered during prior-tool disposal falls back to a built-in tool');
+  assert.equal(await page.locator('[data-tool="dispose-unregistered-target"]').count(), 0, 'dispose-time unregistration removes the target button');
+  await page.evaluate(() => window.unregisterDisposeSource());
+  await page.evaluate(() => {
+    window.reentrantDisconnectCount = 0;
+    customElements.define('reentrant-disconnect-options', class extends HTMLElement {
+      disconnectedCallback() { document.querySelector('[data-tool="disconnect-reentry-target"]').click(); }
+    });
+    window.unregisterDisconnectTarget = window.paintZ.registerTool({ id: 'disconnect-reentry-target', label: '断开重入目标', select: () => window.reentrantDisconnectCount++ });
+    window.unregisterDisconnectSource = window.paintZ.registerTool({
+      id: 'disconnect-reentry-source', label: '断开重入源', select() {}, options: document.createElement('reentrant-disconnect-options'),
+    });
+  });
+  await page.locator('[data-tool="disconnect-reentry-source"]').click();
+  await page.locator('[data-tool="stroke"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'custom option disconnection cannot reenter tool selection');
+  assert.equal(await page.evaluate(() => window.reentrantDisconnectCount), 0, 'disconnect callbacks cannot activate another extension during cleanup');
+  await page.evaluate(() => { window.unregisterDisconnectSource(); window.unregisterDisconnectTarget(); });
+  await page.evaluate(() => {
     window.reentrantSelectionCount = 0;
     window.unregisterReentrantTargetTool = window.paintZ.registerTool({ id: 'reentrant-target-tool', label: '重入目标扩展', select: () => window.reentrantSelectionCount++, options: document.createElement('span') });
     window.unregisterReentrantSelectorTool = window.paintZ.registerTool({

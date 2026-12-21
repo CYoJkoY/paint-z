@@ -127,11 +127,13 @@ function clearExtensionOptions() {
   if (!mountedExtensionOptions) return;
   const mounted = mountedExtensionOptions;
   mountedExtensionOptions = null;
-  const container = element('tool-extension-options');
-  container.replaceChildren();
-  container.hidden = true;
   disposingExtensionOptions = true;
-  try { mounted.dispose?.(); }
+  try {
+    const container = element('tool-extension-options');
+    container.replaceChildren();
+    container.hidden = true;
+    mounted.dispose?.();
+  }
   catch (error) { queueMicrotask(() => status(`扩展清理出错：${extensionErrorMessage(error)}`, true)); }
   finally { disposingExtensionOptions = false; }
 }
@@ -838,6 +840,10 @@ function selectTool(tool) {
       return false;
     } finally { activatingExtensionTool = false; }
     clearExtensionOptions();
+    if (!toolExtensions.includes(extension)) {
+      selectTool('stroke');
+      return false;
+    }
     attachExtensionOptions(extension, content);
     currentTool = tool;
     for (const button of element('tools').querySelectorAll('[data-tool]')) {
