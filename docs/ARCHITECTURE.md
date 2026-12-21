@@ -667,6 +667,16 @@ child layers are no longer separately editable in Paint.NET.
   `pz_render` exports the composite to RGBA by visiting only allocated
   Surface tiles over a pre-zeroed buffer, so sparse large canvases cost their
   real pixels rather than the full canvas.
+  Browser tools can be added with `window.paintZ.registerTool` before or after
+  Wasm initialization. Extensions provide a unique ID, label, `select()`
+  callback, optional icon/shortcut/status/cursor, and optional DOM `options`
+  (a node or node factory). The shared settings row mounts those options only
+  for the selected extension and hides built-in tool controls. An optional
+  `dispose()` callback runs when mounted options are cleared. `window.paintZ.on`
+  subscribes to `tool-change`, `refresh`, `document-change`, and `blur`, and
+  returns an unsubscribe function. Callback errors are contained and shown in
+  the status area. This API runs in the page's JavaScript context and does not
+  isolate extensions from the document or editor state.
 
 ## Error handling and testing
 

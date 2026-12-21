@@ -491,12 +491,39 @@ try {
   await page.evaluate(() => window.restoreLivePathCounter());
   await page.evaluate(() => {
     window.extensionSelectionCount = 0;
-    window.unregisterTestTool = window.paintZ.registerTool({ id: 'browser-test-tool', label: '测试扩展', select: () => window.extensionSelectionCount++ });
+    window.extensionEvents = [];
+    window.extensionOptionDisposals = 0;
+    window.removeExtensionEventListener = window.paintZ.on('refresh', () => window.extensionEvents.push('refresh'));
+    window.unregisterTestTool = window.paintZ.registerTool({
+      id: 'browser-test-tool', label: '测试扩展', select: () => window.extensionSelectionCount++,
+      options: () => { const label = document.createElement('label'); label.textContent = '扩展强度'; return label; },
+      dispose: () => window.extensionOptionDisposals++,
+    });
   });
   await page.locator('[data-tool="browser-test-tool"]').click();
   assert.equal(await page.evaluate(() => window.extensionSelectionCount), 1, 'registered tool runs its selection callback');
+  assert.equal(await page.locator('#tool-extension-options').isVisible(), true, 'extension options become visible with the selected tool');
+  assert.equal(await page.locator('#tool-extension-options').textContent(), '扩展强度', 'extension options mount as DOM content');
+  assert.equal(await page.locator('#gradient-type-label').isHidden(), true, 'built-in options are hidden for extension tools');
+  await command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 1, bottom: 1, filled: true, color: '#000000' });
+  assert.ok(await page.evaluate(() => window.extensionEvents.includes('refresh')), 'refresh lifecycle listeners receive editor refreshes');
+  await page.locator('[data-tool="gradient"]').click();
+  assert.equal(await page.locator('#tool-extension-options').isHidden(), true, 'extension options hide when switching to a built-in tool');
+  assert.equal(await page.locator('#gradient-type-label').isVisible(), true, 'built-in options return for their tool');
+  await page.locator('[data-tool="browser-test-tool"]').click();
   await page.evaluate(() => window.unregisterTestTool());
   assert.equal(await page.locator('[data-tool="browser-test-tool"]').count(), 0, 'unregistered tool is removed from the toolbox');
+  assert.equal(await page.locator('#tool-extension-options').isHidden(), true, 'unregistering clears the extension option area');
+  assert.ok(await page.evaluate(() => window.extensionOptionDisposals > 0), 'unregistering disposes mounted extension options');
+  const extensionRefreshCount = await page.evaluate(() => window.extensionEvents.length);
+  await page.evaluate(() => window.removeExtensionEventListener());
+  await command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 2, bottom: 2, filled: true, color: '#000000' });
+  assert.equal(await page.evaluate(() => window.extensionEvents.length), extensionRefreshCount, 'event unsubscribe stops future notifications');
+  await page.evaluate(() => { window.unregisterThrowingTool = window.paintZ.registerTool({ id: 'throwing-browser-tool', label: '异常扩展', select: () => { throw new Error('intentional test failure'); } }); });
+  await page.locator('[data-tool="throwing-browser-tool"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'a failed extension callback leaves the prior tool selected');
+  assert.match(await page.locator('#status').textContent(), /intentional test failure/, 'extension failures are reported in the status area');
+  await page.evaluate(() => window.unregisterThrowingTool());
   await command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 320, bottom: 240, filled: true, color: '#ff0000' });
   await page.waitForSelector('#history-list .history-preview');
   assert.ok(await page.locator('#history-list .history-preview').count() >= 2, 'History entries carry thumbnails');

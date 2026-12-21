@@ -71,10 +71,19 @@ const effectNames = {
   levels: '色阶', curves: '曲线', noise: '噪点', vignette: '暗角', box_blur: '方框模糊', gaussian_blur: '高斯模糊', sharpen: '锐化', emboss: '浮雕', edge: '边缘检测', pixelate: '像素化',
 };
 const toolExtensions = [];
+const extensionListeners = new Map();
+let mountedExtensionOptions = null;
+
+function emitExtensionEvent(name, detail) {
+  for (const listener of extensionListeners.get(name) ?? []) {
+    try { listener(detail); }
+    catch (error) { status(`扩展事件 ${name} 出错：${error.message}`, true); }
+  }
+}
 
 window.paintZ = {
   registerTool(definition) {
-    if (!definition?.id || typeof definition.select !== 'function') throw new TypeError('工具扩展需要 id 和 select()');
+    if (!definition?.id || typeof definition.select !== 'function' || (definition.options != null && typeof definition.options !== 'function' && !(definition.options instanceof Node))) throw new TypeError('工具扩展需要 id 和 select()；options 必须是 DOM 节点或创建函数');
     if (tools.some(([id]) => id === definition.id) || toolExtensions.some((item) => item.id === definition.id)) throw new Error(`工具 ${definition.id} 已存在`);
     toolExtensions.push(definition);
     const toolEntry = [definition.id, definition.label, definition.shortcut ?? '', definition.icon ?? '◆'];
@@ -87,10 +96,39 @@ window.paintZ = {
       const toolIndex = tools.findIndex(([id]) => id === definition.id);
       if (toolIndex >= 0) tools.splice(toolIndex, 1);
       toolsElement.querySelector(`[data-tool="${CSS.escape(definition.id)}"]`)?.remove();
+      if (mountedExtensionOptions?.definition === definition) clearExtensionOptions();
       if (currentTool === definition.id) selectTool('stroke');
     };
   },
+  on(name, listener) {
+    if (!['tool-change', 'refresh', 'document-change', 'blur'].includes(name) || typeof listener !== 'function') throw new TypeError('事件名无效或监听器不是函数');
+    const listeners = extensionListeners.get(name) ?? new Set();
+    listeners.add(listener);
+    extensionListeners.set(name, listeners);
+    return () => { listeners.delete(listener); if (!listeners.size) extensionListeners.delete(name); };
+  },
 };
+
+function clearExtensionOptions() {
+  if (!mountedExtensionOptions) return;
+  try { mountedExtensionOptions.dispose?.(); }
+  catch (error) { status(`扩展清理出错：${error.message}`, true); }
+  mountedExtensionOptions = null;
+  const container = element('tool-extension-options');
+  container.replaceChildren();
+  container.hidden = true;
+}
+
+function mountExtensionOptions(extension) {
+  const content = typeof extension.options === 'function' ? extension.options() : extension.options;
+  if (content != null && !(content instanceof Node)) throw new TypeError('工具扩展 options() 必须返回 DOM 节点');
+  clearExtensionOptions();
+  if (!content) return;
+  const container = element('tool-extension-options');
+  container.replaceChildren(content);
+  container.hidden = false;
+  mountedExtensionOptions = { definition: extension, dispose: typeof extension.dispose === 'function' ? extension.dispose : null };
+}
 
 function status(message, error = false) {
   element('status').textContent = message;
@@ -199,6 +237,7 @@ function refresh(renderImage = true) {
     : '无选区 · 所有像素可编辑';
   element('filename').textContent = `${dirty ? '● ' : ''}${documentName}.pzdoc`;
   drawOverlay();
+  emitExtensionEvent('refresh');
 }
 
 function drawHistogram() {
@@ -763,7 +802,13 @@ function layerDepth(id, layers) {
 function selectTool(tool) {
   const extension = toolExtensions.find((item) => item.id === tool);
   if (extension) {
-    extension.select();
+    try {
+      extension.select();
+      mountExtensionOptions(extension);
+    } catch (error) {
+      status(`无法选择扩展工具：${error.message}`, true);
+      return;
+    }
     currentTool = tool;
     for (const button of element('tools').querySelectorAll('[data-tool]')) {
       const selected = button.dataset.tool === tool;
@@ -771,11 +816,15 @@ function selectTool(tool) {
       button.setAttribute('aria-pressed', String(selected));
     }
     element('tool-name').textContent = extension.label;
+    for (const id of builtInOptionIds) element(id).hidden = true;
+    overlay.style.cursor = extension.cursor ?? 'crosshair';
     status(extension.status ?? `${extension.label} · 拖动画布使用工具`);
     drawOverlay();
     savePreferences();
+    emitExtensionEvent('tool-change', { tool });
     return;
   }
+  clearExtensionOptions();
   if (tool !== currentTool && tool !== 'gradient') gradientHandles = null;
   currentTool = tool;
   for (const button of element('tools').querySelectorAll('[data-tool]')) {
@@ -783,23 +832,23 @@ function selectTool(tool) {
     button.classList.toggle('active', selected);
     button.setAttribute('aria-pressed', String(selected));
   }
-  element('sample-layer-label').hidden = tool !== 'clone_stamp';
-  element('clone-aligned-label').hidden = tool !== 'clone_stamp';
-  element('strength-label').hidden = !['dodge', 'liquify'].includes(tool);
-  element('tone-range-label').hidden = tool !== 'dodge';
-  element('liquify-mode-label').hidden = tool !== 'liquify';
-  element('gradient-type-label').hidden = tool !== 'gradient';
-  element('gradient-repeat-label').hidden = tool !== 'gradient';
-  element('gradient-stops-label').hidden = tool !== 'gradient';
-  element('gradient-dither-label').hidden = tool !== 'gradient';
-  element('gradient-transparency-label').hidden = tool !== 'gradient';
-  element('gradient-reverse-label').hidden = tool !== 'gradient';
-  element('grid-controls').hidden = tool !== 'grid_warp';
+  for (const id of builtInOptionIds) element(id).hidden = builtInOptionVisibility(id, tool);
   element('tool-name').textContent = tools.find(([value]) => value === tool)?.[1] ?? tool;
   overlay.style.cursor = tool === 'hand' ? 'grab' : tool === 'text' ? 'text' : 'crosshair';
   status(tool === 'clone_stamp' ? 'Alt+点击设置图章采样源' : tool === 'dodge' ? '明暗 · 左键绘制高光，右键绘制暗部（触屏或手写笔可 Alt+左键压暗）' : tool === 'perspective' ? '拖动角点进行四点透视变形 · 释放应用' : tool === 'grid_warp' ? `拖动 ${gridSubdivision}×${gridSubdivision} 网格控制点变形 · 释放应用` : tool === 'liquify' ? '液化 · 拖动画布推挤像素，可切换收缩/膨胀/旋转/平滑' : `${element('tool-name').textContent} · 拖动画布使用工具`);
   drawOverlay();
   savePreferences();
+  emitExtensionEvent('tool-change', { tool });
+}
+
+const builtInOptionIds = ['sample-layer-label', 'clone-aligned-label', 'strength-label', 'tone-range-label', 'liquify-mode-label', 'gradient-type-label', 'gradient-repeat-label', 'gradient-stops-label', 'gradient-dither-label', 'gradient-transparency-label', 'gradient-reverse-label', 'grid-controls'];
+function builtInOptionVisibility(id, tool) {
+  if (id === 'sample-layer-label' || id === 'clone-aligned-label') return tool !== 'clone_stamp';
+  if (id === 'strength-label') return !['dodge', 'liquify'].includes(tool);
+  if (id === 'tone-range-label') return tool !== 'dodge';
+  if (id === 'liquify-mode-label') return tool !== 'liquify';
+  if (id.startsWith('gradient-')) return tool !== 'gradient';
+  return tool !== 'grid_warp';
 }
 
 function selectionHandles({ left, top, right, bottom }) {
@@ -1241,6 +1290,7 @@ function showDocument(index) {
   refresh();
   renderTabs();
   scheduleSessionSave();
+  emitExtensionEvent('document-change', { index, name: documentName });
 }
 
 function renderTabs() {
@@ -1726,7 +1776,7 @@ viewport.addEventListener('dragover', (event) => event.preventDefault());
 viewport.addEventListener('drop', (event) => { event.preventDefault(); importAsLayer = event.shiftKey; openFile(event.dataTransfer.files[0]); });
 window.addEventListener('beforeunload', (event) => { if (dirty || documents.some((item) => item.dirty)) { event.preventDefault(); event.returnValue = ''; } });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') persistSession(); });
-window.addEventListener('blur', () => { spaceDown = false; endGesture(null, true); });
+window.addEventListener('blur', () => { spaceDown = false; endGesture(null, true); emitExtensionEvent('blur'); });
 window.addEventListener('keydown', (event) => {
   if (!wasm || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName) || document.querySelector('dialog[open]')) return;
   if (event.target.isContentEditable || event.target.closest?.('[tabindex]')) return;
