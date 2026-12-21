@@ -905,6 +905,14 @@ function queuePreview() {
 }
 
 overlay.addEventListener('pointerdown', (event) => {
+  if (event.button === 1) {
+    event.preventDefault();
+    if (!wasm || gesture) return;
+    overlay.setPointerCapture(event.pointerId);
+    gesture = { pan: true, pointer: event.pointerId, pointerType: event.pointerType, button: event.button, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+    overlay.style.cursor = 'grabbing';
+    return;
+  }
   const tonalDirection = currentTool === 'dodge' && (event.button === 0 || event.button === 2 || event.button === 5);
   if (!wasm || (event.button !== 0 && !tonalDirection) || gesture) return;
   if (tonalDirection) event.preventDefault();
@@ -912,7 +920,7 @@ overlay.addEventListener('pointerdown', (event) => {
   const start = point(event);
   if (spaceDown || currentTool === 'hand') {
     overlay.setPointerCapture(event.pointerId);
-    gesture = { pan: true, pointer: event.pointerId, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+    gesture = { pan: true, pointer: event.pointerId, pointerType: event.pointerType, button: event.button, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
     overlay.style.cursor = 'grabbing';
     return;
   }
@@ -974,7 +982,7 @@ overlay.addEventListener('pointerdown', (event) => {
   if (gradientOptions) Object.assign(settings, { color: gradientOptions.color, secondary: gradientOptions.secondary, gradient_kind: gradientOptions.gradient_kind });
   const overlayPath = brushPathTools.has(currentTool) || currentTool === 'select_lasso' ? new Path2D() : null;
   overlayPath?.moveTo(start.horizontal, start.vertical);
-  gesture = { pointer: event.pointerId, tool: currentTool, operation: tonalBurn ? 'burn' : currentTool, points, overlayPath, settings, gradientHandle, gradientOptions, bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, gridColumns: gridSubdivision, gridRows: gridSubdivision, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey && !tonalDirection ? 'subtract' : event.shiftKey ? 'add' : element('combine').value, previewSession: ++previewSession, previewPointCount: 0 };
+  gesture = { pointer: event.pointerId, pointerType: event.pointerType, button: event.button, tool: currentTool, operation: tonalBurn ? 'burn' : currentTool, points, overlayPath, settings, gradientHandle, gradientOptions, bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, gridColumns: gridSubdivision, gridRows: gridSubdivision, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey && !tonalDirection ? 'subtract' : event.shiftKey ? 'add' : element('combine').value, previewSession: ++previewSession, previewPointCount: 0 };
   queuePreview();
 });
 
@@ -1014,6 +1022,12 @@ overlay.addEventListener('pointerleave', () => { hoverPosition = null; queueOver
 
 function endGesture(event, cancel = false) {
   if (!gesture || (event && event.pointerId !== gesture.pointer)) return;
+  const initiatingButtonMask = pointerButtonMask(gesture.button);
+  if (event?.type === 'pointerup' && event.button !== gesture.button && (event.buttons & initiatingButtonMask)) return;
+  if (event?.type === 'lostpointercapture' && (event.buttons & initiatingButtonMask)) {
+    overlay.setPointerCapture(gesture.pointer);
+    return;
+  }
   if (frame) { cancelAnimationFrame(frame); frame = 0; }
   const operation = gesture.pan ? null : gestureCommand();
   const completedGesture = gesture;
@@ -1032,9 +1046,22 @@ function endGesture(event, cancel = false) {
   }
   else { if (!completedGesture.pan || displayedPreviewRegion) restoreImage(); drawOverlay(); }
 }
+
+function pointerButtonMask(button) {
+  if (button === 0) return 1;
+  if (button === 1) return 4;
+  if (button === 2) return 2;
+  return 1 << button;
+}
+
 overlay.addEventListener('pointerup', (event) => endGesture(event));
+window.addEventListener('mouseup', (event) => {
+  if (!gesture || gesture.pointerType !== 'mouse' || event.button !== gesture.button) return;
+  endGesture({ pointerId: gesture.pointer, type: 'pointerup', button: event.button, buttons: event.buttons });
+});
 overlay.addEventListener('pointercancel', (event) => endGesture(event, true));
 overlay.addEventListener('lostpointercapture', (event) => endGesture(event, true));
+overlay.addEventListener('auxclick', (event) => { if (event.button === 1) event.preventDefault(); });
 overlay.addEventListener('contextmenu', (event) => { if (currentTool === 'dodge') event.preventDefault(); });
 
 function openSize(operation) {
