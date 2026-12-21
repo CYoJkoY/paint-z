@@ -697,6 +697,59 @@ fn applyNoise(source: Surface, options: Options, selection: ?*const Selection) !
     return result;
 }
 
+fn applyPixelate(source: Surface, radius: u8, selection: ?*const Selection) !Surface {
+    var result = try source.clone();
+    errdefer result.deinit();
+    const width: usize = source.width;
+    const height: usize = source.height;
+    const row = try source.allocator.alloc(Color, width);
+    defer source.allocator.free(row);
+    const samples = try source.allocator.alloc(Color, width);
+    defer source.allocator.free(samples);
+    const output = try source.allocator.alloc(Color, width);
+    defer source.allocator.free(output);
+    const mask_row = if (selection != null) try source.allocator.alloc(Color, width) else null;
+    defer if (mask_row) |pixels| source.allocator.free(pixels);
+    for (0..height) |vertical| {
+        if (vertical % radius == 0) {
+            loadRow(source, vertical, samples);
+            var column_start: usize = 0;
+            while (column_start < width) {
+                const block_left = column_start / radius * radius;
+                const block_right = @min(block_left + radius, width);
+                @memset(samples[column_start..block_right], samples[block_left]);
+                column_start = block_right;
+            }
+        }
+        loadRow(source, vertical, row);
+        if (mask_row) |pixels| loadRow(selection.?.mask, vertical, pixels);
+        for (0..width) |column| {
+            const original = row[column];
+            const coverage = if (mask_row) |pixels| pixels[column].alpha else 255;
+            output[column] = if (coverage == 0) original else mix(original, samples[column], coverage);
+        }
+        const tile_row = vertical / tile_side;
+        const local_row = vertical % tile_side;
+        for (0..source.columns) |tile_column| {
+            const tile_left = tile_column * tile_side;
+            const segment_width = @min(tile_side, width - tile_left);
+            const source_tile = source.tiles[tile_row * source.columns + tile_column];
+            var changed = false;
+            for (output[tile_left..][0..segment_width], 0..) |pixel, offset| {
+                const previous = if (source_tile) |tile| tile.pixels[local_row * tile_side + offset] else Color.transparent;
+                if (!pixel.eql(previous)) {
+                    changed = true;
+                    break;
+                }
+            }
+            if (!changed) continue;
+            const destination = try result.rowSlice(tile_row * source.columns + tile_column, local_row, 0, segment_width);
+            @memcpy(destination, output[tile_left..][0..segment_width]);
+        }
+    }
+    return result;
+}
+
 fn loadRow(source: Surface, row: usize, destination: []Color) void {
     @memset(destination, .transparent);
     const tile_row = row / tile_side;
@@ -797,6 +850,7 @@ pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const S
     if (kind == .gaussian_blur) return gaussianBlur(source, options.radius, selection);
     if (kind == .sharpen or kind == .edge or kind == .emboss) return applyConvolution(source, kind, options, selection);
     if (kind == .noise) return applyNoise(source, options, selection);
+    if (kind == .pixelate) return applyPixelate(source, options.radius, selection);
     if (switch (kind) {
         .curves, .levels, .invert, .grayscale, .sepia, .brightness, .contrast, .saturation, .hue, .gamma, .threshold, .posterize => true,
         else => false,
@@ -846,7 +900,7 @@ pub fn apply(source: Surface, kind: Kind, options: Options, selection: ?*const S
                 value.blue = byte((0.213 - cosine * 0.213 - sine * 0.787) * red + (0.715 - cosine * 0.715 + sine * 0.715) * green + (0.072 + cosine * 0.928 + sine * 0.072) * blue);
             },
             .box_blur, .gaussian_blur, .sharpen, .edge, .emboss => unreachable,
-            .pixelate => value = source.get(@intCast(column / options.radius * options.radius), @intCast(row / options.radius * options.radius)),
+            .pixelate => unreachable,
             .vignette => unreachable,
             else => inline for (.{ "red", "green", "blue" }) |field| {
                 const channel: f64 = @floatFromInt(@field(original, field));
@@ -891,6 +945,51 @@ test "effect pipeline preserves source, selection and alpha; seeded noise repeat
     var second = try apply(source, .noise, .{ .amount = 20 }, null);
     defer second.deinit();
     try std.testing.expect(first.get(0, 0).eql(second.get(0, 0)));
+}
+
+test "pixelate block processing matches the pixel reference across tiles and selection" {
+    const width = 65;
+    const height = 34;
+    var source = try Surface.init(std.testing.allocator, width, height);
+    defer source.deinit();
+    var selection = try Selection.init(std.testing.allocator, width, height);
+    defer selection.deinit();
+    var generator: std.Random.DefaultPrng = .init(71);
+    const random = generator.random();
+    for (0..height) |row| for (0..width) |column| {
+        if (column / tile_side != 1 or row / tile_side != 0) {
+            try source.set(@intCast(column), @intCast(row), Color.rgba(random.int(u8), random.int(u8), random.int(u8), random.int(u8)));
+        }
+        try selection.mask.set(@intCast(column), @intCast(row), Color.rgba(0, 0, 0, random.int(u8)));
+    };
+    const source_before = try std.testing.allocator.alloc(Color, width * height);
+    defer std.testing.allocator.free(source_before);
+    for (0..height) |row| for (0..width) |column| {
+        source_before[row * width + column] = source.get(@intCast(column), @intCast(row));
+    };
+    for ([_]u8{ 1, 8, 31, 32 }) |radius| {
+        var actual = try apply(source, .pixelate, .{ .radius = radius }, &selection);
+        defer actual.deinit();
+        for (0..height) |row| for (0..width) |column| {
+            const horizontal: i32 = @intCast(column);
+            const vertical: i32 = @intCast(row);
+            const original = source.get(horizontal, vertical);
+            const sample = source.get(@intCast(column / radius * radius), @intCast(row / radius * radius));
+            const expected = mix(original, sample, selection.coverage(horizontal, vertical));
+            try std.testing.expect(actual.get(horizontal, vertical).eql(expected));
+        };
+        var unselected = try apply(source, .pixelate, .{ .radius = radius }, null);
+        defer unselected.deinit();
+        for (0..height) |row| for (0..width) |column| {
+            const horizontal: i32 = @intCast(column);
+            const vertical: i32 = @intCast(row);
+            const sample = source.get(@intCast(column / radius * radius), @intCast(row / radius * radius));
+            try std.testing.expect(unselected.get(horizontal, vertical).eql(sample));
+        };
+    }
+    for (0..height) |row| for (0..width) |column| {
+        try std.testing.expect(source.get(@intCast(column), @intCast(row)).eql(source_before[row * width + column]));
+    };
 }
 
 test "box blur matches the square neighbourhood reference across tiles" {
