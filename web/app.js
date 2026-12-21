@@ -74,6 +74,7 @@ const toolExtensions = [];
 const extensionListeners = new Map();
 let mountedExtensionOptions = null;
 let disposingExtensionOptions = false;
+let activatingExtensionTool = false;
 let pendingExtensionTool = null;
 let applyingPreferences = false;
 
@@ -90,7 +91,7 @@ function extensionErrorMessage(error) {
 
 window.paintZ = {
   registerTool(definition) {
-    if (!definition?.id || typeof definition.select !== 'function' || (definition.options != null && typeof definition.options !== 'function' && !(definition.options instanceof Node))) throw new TypeError('工具扩展需要 id 和 select()；options 必须是 DOM 节点或创建函数');
+    if (typeof definition?.id !== 'string' || !definition.id || typeof definition.select !== 'function' || (definition.options != null && typeof definition.options !== 'function' && !(definition.options instanceof Node))) throw new TypeError('工具扩展需要字符串 id 和 select()；options 必须是 DOM 节点或创建函数');
     if (tools.some(([id]) => id === definition.id) || toolExtensions.some((item) => item.id === definition.id)) throw new Error(`工具 ${definition.id} 已存在`);
     toolExtensions.push(definition);
     const toolEntry = [definition.id, definition.label, definition.shortcut ?? '', definition.icon ?? '◆'];
@@ -819,13 +820,14 @@ function layerDepth(id, layers) {
 }
 
 function selectTool(tool) {
-  if (disposingExtensionOptions) return false;
+  if (disposingExtensionOptions || activatingExtensionTool) return false;
   const extension = toolExtensions.find((item) => item.id === tool);
   if (extension) {
     if (!applyingPreferences) pendingExtensionTool = null;
     if (currentTool === tool) return;
     const changed = currentTool !== tool;
     let content;
+    activatingExtensionTool = true;
     try {
       content = extensionOptionsContent(extension);
       if (!toolExtensions.includes(extension)) return false;
@@ -834,7 +836,7 @@ function selectTool(tool) {
     } catch (error) {
       status(`无法选择扩展工具：${extensionErrorMessage(error)}`, true);
       return false;
-    }
+    } finally { activatingExtensionTool = false; }
     clearExtensionOptions();
     attachExtensionOptions(extension, content);
     currentTool = tool;

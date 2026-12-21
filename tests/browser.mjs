@@ -506,6 +506,10 @@ try {
   assert.equal(await overlayHasInk(41, 167, 8, 16), false, 'Cancelling clears the lasso path');
   assert.equal((await state()).undo, 1, 'Cancelling a lasso does not commit a selection');
   await page.evaluate(() => window.restoreLivePathCounter());
+  assert.equal(await page.evaluate(() => {
+    try { window.paintZ.registerTool({ id: 42, label: 'Invalid ID', select() {} }); return false; }
+    catch (error) { return error instanceof TypeError; }
+  }), true, 'extension registration rejects non-string IDs');
   await page.evaluate(() => {
     window.extensionSelectionCount = 0;
     window.extensionEvents = [];
@@ -576,6 +580,17 @@ try {
   await page.locator('[data-tool="stroke"]').click();
   assert.equal(await page.evaluate(() => window.reentrantDisposeCount), 1, 'reentrant unregister during dispose invokes cleanup only once');
   assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'reentrant cleanup leaves the built-in fallback selected');
+  await page.evaluate(() => {
+    window.reentrantActivationCount = 0;
+    window.unregisterReentrantActivationTarget = window.paintZ.registerTool({ id: 'reentrant-activation-target', label: '激活目标扩展', select: () => window.reentrantActivationCount++ });
+    window.unregisterReentrantActivationSource = window.paintZ.registerTool({
+      id: 'reentrant-activation-source', label: '激活源扩展', select: () => document.querySelector('[data-tool="reentrant-activation-target"]').click(),
+    });
+  });
+  await page.locator('[data-tool="reentrant-activation-source"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'reentrant-activation-source', 'nested selection during extension activation cannot replace the requested tool');
+  assert.equal(await page.evaluate(() => window.reentrantActivationCount), 0, 'nested extension activation is blocked during the outer activation');
+  await page.evaluate(() => { window.unregisterReentrantActivationSource(); window.unregisterReentrantActivationTarget(); });
   await page.evaluate(() => {
     window.reentrantSelectionCount = 0;
     window.unregisterReentrantTargetTool = window.paintZ.registerTool({ id: 'reentrant-target-tool', label: '重入目标扩展', select: () => window.reentrantSelectionCount++, options: document.createElement('span') });
