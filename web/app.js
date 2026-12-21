@@ -79,8 +79,12 @@ let applyingPreferences = false;
 function emitExtensionEvent(name, detail) {
   for (const listener of extensionListeners.get(name) ?? []) {
     try { listener(detail); }
-    catch (error) { queueMicrotask(() => status(`扩展事件 ${name} 出错：${error.message}`, true)); }
+    catch (error) { queueMicrotask(() => status(`扩展事件 ${name} 出错：${extensionErrorMessage(error)}`, true)); }
   }
+}
+
+function extensionErrorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
 }
 
 window.paintZ = {
@@ -120,7 +124,7 @@ window.paintZ = {
 function clearExtensionOptions() {
   if (!mountedExtensionOptions) return;
   try { mountedExtensionOptions.dispose?.(); }
-  catch (error) { queueMicrotask(() => status(`扩展清理出错：${error.message}`, true)); }
+  catch (error) { queueMicrotask(() => status(`扩展清理出错：${extensionErrorMessage(error)}`, true)); }
   mountedExtensionOptions = null;
   const container = element('tool-extension-options');
   container.replaceChildren();
@@ -821,7 +825,7 @@ function selectTool(tool) {
       content = extensionOptionsContent(extension);
       extension.select();
     } catch (error) {
-      status(`无法选择扩展工具：${error.message}`, true);
+      status(`无法选择扩展工具：${extensionErrorMessage(error)}`, true);
       return;
     }
     clearExtensionOptions();

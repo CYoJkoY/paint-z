@@ -545,10 +545,10 @@ try {
   await page.evaluate(() => window.removeToolChangeListener());
   await command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 2, bottom: 2, filled: true, color: '#000000' });
   assert.equal(await page.evaluate(() => window.extensionEvents.length), extensionRefreshCount, 'event unsubscribe stops future notifications');
-  await page.evaluate(() => { window.unregisterThrowingTool = window.paintZ.registerTool({ id: 'throwing-browser-tool', label: '异常扩展', select: () => { throw new Error('intentional test failure'); } }); });
+  await page.evaluate(() => { window.unregisterThrowingTool = window.paintZ.registerTool({ id: 'throwing-browser-tool', label: '异常扩展', select: () => { throw null; } }); });
   await page.locator('[data-tool="throwing-browser-tool"]').click();
   assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'a failed extension callback leaves the prior tool selected');
-  assert.match(await page.locator('#status').textContent(), /intentional test failure/, 'extension failures are reported in the status area');
+  assert.match(await page.locator('#status').textContent(), /null/, 'non-Error extension failures are reported in the status area');
   await page.evaluate(() => window.unregisterThrowingTool());
   await page.evaluate(() => {
     window.throwingOptionsSelectionCount = 0;
@@ -565,9 +565,9 @@ try {
   await page.locator('[data-tool="stroke"]').click();
   await page.waitForFunction(() => document.getElementById('status').textContent.includes('intentional dispose failure'));
   await page.evaluate(() => window.unregisterThrowingDisposeTool());
-  await page.evaluate(() => window.removeThrowingRefresh = window.paintZ.on('refresh', () => { throw new Error('intentional refresh listener failure'); }));
+  await page.evaluate(() => window.removeThrowingRefresh = window.paintZ.on('refresh', () => { throw undefined; }));
   await command({ op: 'rectangle', horizontal: 2, vertical: 2, right: 3, bottom: 3, filled: true, color: '#000000' });
-  await page.waitForFunction(() => document.getElementById('status').textContent.includes('intentional refresh listener failure'));
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('undefined'));
   await page.evaluate(() => window.removeThrowingRefresh());
   await command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 320, bottom: 240, filled: true, color: '#ff0000' });
   await page.waitForSelector('#history-list .history-preview');
@@ -1153,7 +1153,18 @@ try {
   const croppedHistory = (await state()).history_nodes;
   assert.equal(croppedHistory[0].width, 320);
   assert.equal(croppedHistory.at(-1).width, 160);
+  await page.evaluate(() => {
+    window.extensionDocumentChanges = [];
+    window.extensionBlurEvents = 0;
+    window.removeDocumentChangeListener = window.paintZ.on('document-change', (detail) => window.extensionDocumentChanges.push(detail));
+    window.removeBlurListener = window.paintZ.on('blur', () => window.extensionBlurEvents++);
+  });
   await page.locator('#tabs [role="tab"]').first().click();
+  assert.equal(await page.evaluate(() => window.extensionDocumentChanges.length), 1, 'document-change fires after selecting another document');
+  assert.equal(await page.evaluate(() => window.extensionDocumentChanges[0].index), 0, 'document-change reports the selected document index');
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  assert.equal(await page.evaluate(() => window.extensionBlurEvents), 1, 'blur lifecycle listeners receive window blur');
+  await page.evaluate(() => { window.removeDocumentChangeListener(); window.removeBlurListener(); });
   await page.locator('#tabs [role="tab"]').last().click();
   assert.deepEqual((await state()).history_nodes, croppedHistory);
   assert.equal(await page.locator('#history-list .history-preview').count(), croppedHistory.length);
