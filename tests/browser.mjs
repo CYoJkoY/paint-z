@@ -1510,7 +1510,13 @@ try {
   await page.locator('#zoom').selectOption('2');
   await page.locator('#grid').check();
   await page.locator('#fit').click();
+  const fitZoom = await page.locator('#zoom').inputValue();
+  await page.locator('#zoom').selectOption('2');
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press('0');
+  assert.equal(await page.locator('#zoom').inputValue(), fitZoom, 'The documented 0 shortcut fits the canvas to the window');
   await page.locator('#help').click();
+  assert.ok(await page.locator('#help-dialog').getByText('+ / - / 0', { exact: true }).isVisible(), 'Keyboard help lists zoom and fit shortcuts');
   await page.locator('#help-dialog button').click();
   await command({ op: 'new', width: 32, height: 32 });
   await command({ op: 'rectangle', right: 16, bottom: 16, filled: true, color: '#d23e36' });
