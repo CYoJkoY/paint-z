@@ -409,7 +409,8 @@ rounds. On a local 512x512 ReleaseFast Wasm run, medians were 2.17/0.14ms for
 invert, 2.58/2.01ms for grayscale, and 6.76/0.49ms for threshold (baseline /
 candidate; each candidate won 8/8 rounds). These timings are directional and
 not CI thresholds. Sepia, hue and saturation remain on the generic loop because
-the same benchmark did not establish consistent wins for them.
+repeated local runs did not establish stable wins for them; saturation reached
+7/8 wins in one review run, which was not reproduced consistently.
 Both blurs are separable with a sliding window. Box blur reads each source row
 once into a buffer and slides the horizontal sums over that buffer instead of
 re-resolving tile coordinates through `Surface.get` per column; the vertical
