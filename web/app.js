@@ -95,7 +95,7 @@ function extensionErrorMessage(error) {
 window.paintZ = {
   registerTool(definition) {
     const options = definition?.options;
-    if (typeof definition?.id !== 'string' || !definition.id || typeof definition.select !== 'function' || (options !== null && options !== undefined && typeof options !== 'function' && !(options instanceof Node))) throw new TypeError('工具扩展需要字符串 id 和 select()；options 必须是 DOM 节点或创建函数');
+    if (typeof definition?.id !== 'string' || !definition.id || typeof definition.label !== 'string' || !definition.label.trim() || typeof definition.select !== 'function' || (options !== null && options !== undefined && typeof options !== 'function' && !(options instanceof Node)) || (definition.dispose !== null && definition.dispose !== undefined && typeof definition.dispose !== 'function')) throw new TypeError('工具扩展需要字符串 id、非空 label 和 select()；options 必须是 DOM 节点或创建函数，dispose 必须是函数');
     if (tools.some(([id]) => id === definition.id) || toolExtensions.some((item) => item.id === definition.id)) throw new Error(`工具 ${definition.id} 已存在`);
     toolExtensions.push(definition);
     const toolEntry = [definition.id, definition.label, definition.shortcut ?? '', definition.icon ?? '◆'];

@@ -525,6 +525,18 @@ try {
     try { window.paintZ.registerTool({ id: 42, label: 'Invalid ID', select() {} }); return false; }
     catch (error) { return error instanceof TypeError; }
   }), true, 'extension registration rejects non-string IDs');
+  assert.equal(await page.evaluate(() => {
+    try { window.paintZ.registerTool({ id: 'missing-label-tool', select() {} }); return false; }
+    catch (error) { return error instanceof TypeError; }
+  }), true, 'extension registration requires a label');
+  assert.equal(await page.evaluate(() => {
+    try { window.paintZ.registerTool({ id: 'blank-label-tool', label: '  ', select() {} }); return false; }
+    catch (error) { return error instanceof TypeError; }
+  }), true, 'extension registration rejects a blank label');
+  assert.equal(await page.evaluate(() => {
+    try { window.paintZ.registerTool({ id: 'invalid-dispose-tool', label: 'Invalid dispose', select() {}, dispose: true }); return false; }
+    catch (error) { return error instanceof TypeError; }
+  }), true, 'extension registration rejects a non-function dispose callback');
   await page.evaluate(() => {
     window.extensionSelectionCount = 0;
     window.extensionEvents = [];
