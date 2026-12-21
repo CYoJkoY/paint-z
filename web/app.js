@@ -73,11 +73,13 @@ const effectNames = {
 const toolExtensions = [];
 const extensionListeners = new Map();
 let mountedExtensionOptions = null;
+let pendingExtensionTool = null;
+let applyingPreferences = false;
 
 function emitExtensionEvent(name, detail) {
   for (const listener of extensionListeners.get(name) ?? []) {
     try { listener(detail); }
-    catch (error) { status(`扩展事件 ${name} 出错：${error.message}`, true); }
+    catch (error) { queueMicrotask(() => status(`扩展事件 ${name} 出错：${error.message}`, true)); }
   }
 }
 
@@ -89,6 +91,10 @@ window.paintZ = {
     const toolEntry = [definition.id, definition.label, definition.shortcut ?? '', definition.icon ?? '◆'];
     tools.push(toolEntry);
     addToolButton(toolsElement, toolEntry);
+    if (wasm && pendingExtensionTool === definition.id && currentTool === 'stroke') {
+      pendingExtensionTool = null;
+      selectTool(definition.id);
+    }
     return () => {
       const index = toolExtensions.indexOf(definition);
       if (index < 0) return;
@@ -119,10 +125,13 @@ function clearExtensionOptions() {
   container.hidden = true;
 }
 
-function mountExtensionOptions(extension) {
+function extensionOptionsContent(extension) {
   const content = typeof extension.options === 'function' ? extension.options() : extension.options;
   if (content != null && !(content instanceof Node)) throw new TypeError('工具扩展 options() 必须返回 DOM 节点');
-  clearExtensionOptions();
+  return content;
+}
+
+function attachExtensionOptions(extension, content) {
   if (!content) return;
   const container = element('tool-extension-options');
   container.replaceChildren(content);
@@ -802,13 +811,19 @@ function layerDepth(id, layers) {
 function selectTool(tool) {
   const extension = toolExtensions.find((item) => item.id === tool);
   if (extension) {
+    if (!applyingPreferences) pendingExtensionTool = null;
+    if (currentTool === tool) return;
+    const changed = currentTool !== tool;
+    let content;
     try {
+      content = extensionOptionsContent(extension);
       extension.select();
-      mountExtensionOptions(extension);
     } catch (error) {
       status(`无法选择扩展工具：${error.message}`, true);
       return;
     }
+    clearExtensionOptions();
+    attachExtensionOptions(extension, content);
     currentTool = tool;
     for (const button of element('tools').querySelectorAll('[data-tool]')) {
       const selected = button.dataset.tool === tool;
@@ -821,9 +836,11 @@ function selectTool(tool) {
     status(extension.status ?? `${extension.label} · 拖动画布使用工具`);
     drawOverlay();
     savePreferences();
-    emitExtensionEvent('tool-change', { tool });
+    if (changed) emitExtensionEvent('tool-change', { tool });
     return;
   }
+  if (!applyingPreferences) pendingExtensionTool = null;
+  const changed = currentTool !== tool;
   clearExtensionOptions();
   if (tool !== currentTool && tool !== 'gradient') gradientHandles = null;
   currentTool = tool;
@@ -838,7 +855,7 @@ function selectTool(tool) {
   status(tool === 'clone_stamp' ? 'Alt+点击设置图章采样源' : tool === 'dodge' ? '明暗 · 左键绘制高光，右键绘制暗部（触屏或手写笔可 Alt+左键压暗）' : tool === 'perspective' ? '拖动角点进行四点透视变形 · 释放应用' : tool === 'grid_warp' ? `拖动 ${gridSubdivision}×${gridSubdivision} 网格控制点变形 · 释放应用` : tool === 'liquify' ? '液化 · 拖动画布推挤像素，可切换收缩/膨胀/旋转/平滑' : `${element('tool-name').textContent} · 拖动画布使用工具`);
   drawOverlay();
   savePreferences();
-  emitExtensionEvent('tool-change', { tool });
+  if (changed) emitExtensionEvent('tool-change', { tool });
 }
 
 const builtInOptionIds = ['sample-layer-label', 'clone-aligned-label', 'strength-label', 'tone-range-label', 'liquify-mode-label', 'gradient-type-label', 'gradient-repeat-label', 'gradient-stops-label', 'gradient-dither-label', 'gradient-transparency-label', 'gradient-reverse-label', 'grid-controls'];
@@ -1501,7 +1518,7 @@ function savePreferences() {
     fields[id] = input.type === 'checkbox' ? input.checked : input.value;
   }
   try {
-    localStorage.setItem(preferenceKey, JSON.stringify({ fields, tool: currentTool, zoom, grid: element('grid').checked, gridSubdivision }));
+    localStorage.setItem(preferenceKey, JSON.stringify({ fields, tool: pendingExtensionTool ?? currentTool, zoom, grid: element('grid').checked, gridSubdivision }));
   } catch { /* Storage can be disabled or full; painting must keep working. */ }
 }
 
@@ -1520,7 +1537,10 @@ function applyPreferences() {
   }
   if (Number.isFinite(stored.zoom)) setZoom(stored.zoom);
   const tool = tools.find(([value]) => value === stored.tool);
-  selectTool(tool ? tool[0] : 'stroke');
+  pendingExtensionTool = tool ? null : stored.tool;
+  applyingPreferences = true;
+  try { selectTool(tool ? tool[0] : 'stroke'); }
+  finally { applyingPreferences = false; }
 }
 
 function addToolButton(parent, [tool, name, shortcut, icon], tonal = false) {

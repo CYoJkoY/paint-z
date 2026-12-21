@@ -15,6 +15,7 @@ try {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.addInitScript(() => {
+    if (!localStorage.getItem('paint-z.preferences')) localStorage.setItem('paint-z.preferences', JSON.stringify({ tool: 'late-browser-test-tool' }));
     const NativeWorker = window.Worker;
     window.NativeTestWorker = NativeWorker;
     window.previewCommands = [];
@@ -92,6 +93,13 @@ try {
   await page.waitForFunction(() => typeof window.paintZ?.getState === 'function');
   const state = () => page.evaluate(() => window.paintZ.getState());
   const command = (operation) => page.evaluate((operation) => window.paintZ.command(operation), operation);
+  await page.evaluate(() => {
+    window.lateExtensionSelections = 0;
+    window.unregisterLateExtension = window.paintZ.registerTool({ id: 'late-browser-test-tool', label: '晚注册扩展', select: () => window.lateExtensionSelections++ });
+  });
+  assert.deepEqual(await page.evaluate(() => [window.lateExtensionSelections, window.paintZ.getTool()]), [1, 'late-browser-test-tool'], 'late registration restores a saved extension tool preference');
+  await page.evaluate(() => window.unregisterLateExtension());
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'unregistering the active extension falls back to the brush');
   await page.locator('[data-tool="early-browser-test-tool"]').click();
   assert.equal(await page.evaluate(() => window.earlyExtensionSelections), 1, 'a tool registered before Wasm initialization becomes selectable');
   await page.evaluate(() => { window.unregisterEarlyExtension(); window.unregisterEarlyExtension(); });
@@ -492,8 +500,10 @@ try {
   await page.evaluate(() => {
     window.extensionSelectionCount = 0;
     window.extensionEvents = [];
+    window.extensionToolChanges = [];
     window.extensionOptionDisposals = 0;
     window.removeExtensionEventListener = window.paintZ.on('refresh', () => window.extensionEvents.push('refresh'));
+    window.removeToolChangeListener = window.paintZ.on('tool-change', ({ tool }) => window.extensionToolChanges.push(tool));
     window.unregisterTestTool = window.paintZ.registerTool({
       id: 'browser-test-tool', label: '测试扩展', select: () => window.extensionSelectionCount++,
       options: () => { const label = document.createElement('label'); label.textContent = '扩展强度'; return label; },
@@ -505,6 +515,11 @@ try {
   assert.equal(await page.locator('#tool-extension-options').isVisible(), true, 'extension options become visible with the selected tool');
   assert.equal(await page.locator('#tool-extension-options').textContent(), '扩展强度', 'extension options mount as DOM content');
   assert.equal(await page.locator('#gradient-type-label').isHidden(), true, 'built-in options are hidden for extension tools');
+  await page.locator('[data-tool="browser-test-tool"]').click();
+  assert.equal(await page.evaluate(() => window.extensionSelectionCount), 1, 'reselecting an active extension does not reinitialize or dispose its options');
+  assert.equal(await page.evaluate(() => window.extensionOptionDisposals), 0, 'reselecting an active extension keeps its mounted options alive');
+  assert.deepEqual(await page.evaluate(() => window.extensionToolChanges), ['browser-test-tool'], 'tool-change fires only when the selected tool changes');
+  assert.equal(await page.locator('#overlay').evaluate((canvas) => canvas.style.cursor), 'crosshair', 'extension cursor is applied');
   await command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 1, bottom: 1, filled: true, color: '#000000' });
   assert.ok(await page.evaluate(() => window.extensionEvents.includes('refresh')), 'refresh lifecycle listeners receive editor refreshes');
   await page.locator('[data-tool="gradient"]').click();
@@ -517,6 +532,7 @@ try {
   assert.ok(await page.evaluate(() => window.extensionOptionDisposals > 0), 'unregistering disposes mounted extension options');
   const extensionRefreshCount = await page.evaluate(() => window.extensionEvents.length);
   await page.evaluate(() => window.removeExtensionEventListener());
+  await page.evaluate(() => window.removeToolChangeListener());
   await command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 2, bottom: 2, filled: true, color: '#000000' });
   assert.equal(await page.evaluate(() => window.extensionEvents.length), extensionRefreshCount, 'event unsubscribe stops future notifications');
   await page.evaluate(() => { window.unregisterThrowingTool = window.paintZ.registerTool({ id: 'throwing-browser-tool', label: '异常扩展', select: () => { throw new Error('intentional test failure'); } }); });
@@ -524,6 +540,18 @@ try {
   assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'a failed extension callback leaves the prior tool selected');
   assert.match(await page.locator('#status').textContent(), /intentional test failure/, 'extension failures are reported in the status area');
   await page.evaluate(() => window.unregisterThrowingTool());
+  await page.evaluate(() => {
+    window.throwingOptionsSelectionCount = 0;
+    window.unregisterThrowingOptionsTool = window.paintZ.registerTool({ id: 'throwing-options-tool', label: '异常选项扩展', select: () => window.throwingOptionsSelectionCount++, options: () => { throw new Error('intentional options failure'); } });
+  });
+  await page.locator('[data-tool="throwing-options-tool"]').click();
+  assert.equal(await page.evaluate(() => window.throwingOptionsSelectionCount), 0, 'an options factory failure does not run extension activation');
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'an options factory failure preserves the current tool');
+  await page.evaluate(() => window.unregisterThrowingOptionsTool());
+  await page.evaluate(() => window.removeThrowingRefresh = window.paintZ.on('refresh', () => { throw new Error('intentional refresh listener failure'); }));
+  await command({ op: 'rectangle', horizontal: 2, vertical: 2, right: 3, bottom: 3, filled: true, color: '#000000' });
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('intentional refresh listener failure'));
+  await page.evaluate(() => window.removeThrowingRefresh());
   await command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 320, bottom: 240, filled: true, color: '#ff0000' });
   await page.waitForSelector('#history-list .history-preview');
   assert.ok(await page.locator('#history-list .history-preview').count() >= 2, 'History entries carry thumbnails');
