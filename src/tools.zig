@@ -301,39 +301,48 @@ pub fn retouch(destination: *Surface, points: []const Point, offset_x: i32, offs
     const drag_y = points[points.len - 1].vertical - points[0].vertical;
     if (@abs(@as(i64, offset_x)) > 1000000 or @abs(@as(i64, offset_y)) > 1000000) return error.InvalidCoordinate;
     const reach: i32 = @intFromFloat(@min(32, @max(1, brush.diameter / 2)));
-    for (0..destination.height) |row| for (0..destination.width) |column| {
-        const horizontal: i32 = @intCast(column);
-        const vertical: i32 = @intCast(row);
-        const weight = coverage.get(horizontal, vertical).alpha;
-        if (weight == 0) continue;
-        const source_x = horizontal + if (healing) offset_x else -@as(i32, @intFromFloat(@round(drag_x)));
-        const source_y = vertical + if (healing) offset_y else -@as(i32, @intFromFloat(@round(drag_y)));
-        if (source_x < 0 or source_y < 0 or source_x >= destination.width or source_y >= destination.height) continue;
-        var value = snapshot.get(source_x, source_y);
-        if (healing) {
-            var source_sum: [3]i64 = @splat(0);
-            var target_sum: [3]i64 = @splat(0);
-            var count: i64 = 0;
-            var delta_y: i32 = -reach;
-            while (delta_y <= reach) : (delta_y += 1) {
-                var delta_x: i32 = -reach;
-                while (delta_x <= reach) : (delta_x += 1) {
-                    const source = snapshot.get(source_x + delta_x, source_y + delta_y);
-                    const target = snapshot.get(horizontal + delta_x, vertical + delta_y);
-                    if (source.alpha == 0 or target.alpha == 0) continue;
-                    inline for (.{ "red", "green", "blue" }, 0..) |field, index| {
-                        source_sum[index] += @field(source, field);
-                        target_sum[index] += @field(target, field);
+    for (coverage.tiles, 0..) |tile, tile_index| {
+        const coverage_tile = tile orelse continue;
+        const tile_column = tile_index % coverage.columns;
+        const tile_row = tile_index / coverage.columns;
+        const origin_x = tile_column * tile_side;
+        const origin_y = tile_row * tile_side;
+        const tile_width = @min(tile_side, @as(usize, destination.width) - origin_x);
+        const tile_height = @min(tile_side, @as(usize, destination.height) - origin_y);
+        for (0..tile_height) |local_y| for (0..tile_width) |local_x| {
+            const horizontal: i32 = @intCast(origin_x + local_x);
+            const vertical: i32 = @intCast(origin_y + local_y);
+            const weight = coverage_tile.pixels[local_y * tile_side + local_x].alpha;
+            if (weight == 0) continue;
+            const source_x = horizontal + if (healing) offset_x else -@as(i32, @intFromFloat(@round(drag_x)));
+            const source_y = vertical + if (healing) offset_y else -@as(i32, @intFromFloat(@round(drag_y)));
+            if (source_x < 0 or source_y < 0 or source_x >= destination.width or source_y >= destination.height) continue;
+            var value = snapshot.get(source_x, source_y);
+            if (healing) {
+                var source_sum: [3]i64 = @splat(0);
+                var target_sum: [3]i64 = @splat(0);
+                var count: i64 = 0;
+                var delta_y: i32 = -reach;
+                while (delta_y <= reach) : (delta_y += 1) {
+                    var delta_x: i32 = -reach;
+                    while (delta_x <= reach) : (delta_x += 1) {
+                        const source = snapshot.get(source_x + delta_x, source_y + delta_y);
+                        const target = snapshot.get(horizontal + delta_x, vertical + delta_y);
+                        if (source.alpha == 0 or target.alpha == 0) continue;
+                        inline for (.{ "red", "green", "blue" }, 0..) |field, index| {
+                            source_sum[index] += @field(source, field);
+                            target_sum[index] += @field(target, field);
+                        }
+                        count += 1;
                     }
-                    count += 1;
                 }
+                if (count > 0) inline for (.{ "red", "green", "blue" }, 0..) |field, index| {
+                    @field(value, field) = @intCast(std.math.clamp(@as(i64, @field(value, field)) + @divTrunc(target_sum[index] - source_sum[index], count), 0, 255));
+                };
             }
-            if (count > 0) inline for (.{ "red", "green", "blue" }, 0..) |field, index| {
-                @field(value, field) = @intCast(std.math.clamp(@as(i64, @field(value, field)) + @divTrunc(target_sum[index] - source_sum[index], count), 0, 255));
-            };
-        }
-        try destination.set(horizontal, vertical, blend.composite(snapshot.get(horizontal, vertical), value, .normal, weight));
-    };
+            try destination.set(horizontal, vertical, blend.composite(snapshot.get(horizontal, vertical), value, .normal, weight));
+        };
+    }
 }
 
 pub const Shape = enum { rectangle, ellipse };
