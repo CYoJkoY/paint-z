@@ -1123,7 +1123,8 @@ function endGesture(event, cancel = false) {
   gesture = null;
   invalidatePreview();
   transformCorner = null;
-  overlay.style.cursor = currentTool === 'hand' ? 'grab' : currentTool === 'text' ? 'text' : 'crosshair';
+  const extension = toolExtensions.find((item) => item.id === currentTool);
+  overlay.style.cursor = extension ? (extension.cursor ?? 'crosshair') : currentTool === 'hand' ? 'grab' : currentTool === 'text' ? 'text' : 'crosshair';
   if (operation && !cancel) {
     if (completedGesture.tool === 'gradient') gradientHandles = {
       start: { horizontal: operation.horizontal, vertical: operation.vertical },

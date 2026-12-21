@@ -506,6 +506,17 @@ try {
   assert.equal(await overlayHasInk(41, 167, 8, 16), false, 'Cancelling clears the lasso path');
   assert.equal((await state()).undo, 1, 'Cancelling a lasso does not commit a selection');
   await page.evaluate(() => window.restoreLivePathCounter());
+  await page.evaluate(() => {
+    window.unregisterCursorCheckTool = window.paintZ.registerTool({ id: 'cursor-check-tool', label: '光标检查扩展', select() {}, options: document.createElement('span'), cursor: 'help' });
+  });
+  await page.locator('[data-tool="cursor-check-tool"]').click();
+  assert.equal(await page.locator('#overlay').evaluate((canvas) => canvas.style.cursor), 'help', 'custom extension cursor is applied');
+  await page.mouse.move(panBounds.x + 150, panBounds.y + 150);
+  await page.mouse.down({ button: 'middle' });
+  await page.mouse.move(panBounds.x + 170, panBounds.y + 170);
+  await page.mouse.up({ button: 'middle' });
+  assert.equal(await page.locator('#overlay').evaluate((canvas) => canvas.style.cursor), 'help', 'custom extension cursor returns after panning');
+  await page.evaluate(() => window.unregisterCursorCheckTool());
   assert.equal(await page.evaluate(() => {
     try { window.paintZ.registerTool({ id: 42, label: 'Invalid ID', select() {} }); return false; }
     catch (error) { return error instanceof TypeError; }
