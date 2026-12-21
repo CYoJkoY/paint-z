@@ -679,6 +679,18 @@ try {
   assert.equal(await page.locator('#tool-extension-options').textContent(), '稳定设置', 'a DOM insertion failure preserves the previous options node');
   assert.equal(await page.evaluate(() => window.stableActivationDisposals), 0, 'a DOM insertion failure does not dispose previous extension options');
   await page.evaluate(() => window.unregisterInvalidOptionsTarget());
+  await page.evaluate(() => {
+    customElements.define('self-unregistering-switch-options', class extends HTMLElement {
+      connectedCallback() { window.unregisterSelfUnregisteringSwitchTool(); }
+    });
+    window.unregisterSelfUnregisteringSwitchTool = window.paintZ.registerTool({
+      id: 'self-unregistering-switch-tool', label: '切换时自注销扩展', options: document.createElement('self-unregistering-switch-options'), select() {},
+    });
+  });
+  await page.locator('[data-tool="self-unregistering-switch-tool"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'an incoming extension that unregisters during mount falls back safely');
+  assert.equal(await page.evaluate(() => window.stableActivationDisposals), 1, 'a failed reentrant mount disposes the replaced extension options');
+  await page.evaluate(() => window.unregisterSelfUnregisteringSwitchTool());
   await page.evaluate(() => { window.unregisterActiveThrowingOptionsTool(); window.unregisterActiveThrowingSelectTool(); window.unregisterStableActivationTool(); });
   await page.evaluate(() => {
     window.disposeTargetSelections = 0;

@@ -166,7 +166,14 @@ function attachExtensionOptions(extension, content) {
     if (mountedExtensionOptions === mounted) mountedExtensionOptions = previous;
     throw error;
   }
-  if (mountedExtensionOptions !== mounted) return false;
+  if (mountedExtensionOptions !== mounted) {
+    if (previous) {
+      disposingExtensionOptions = true;
+      try { disposeExtensionMount(previous); }
+      finally { disposingExtensionOptions = false; }
+    }
+    return false;
+  }
   container.hidden = !content;
   if (previous && previous !== mounted) {
     disposingExtensionOptions = true;
