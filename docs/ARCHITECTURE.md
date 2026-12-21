@@ -415,6 +415,15 @@ Both blurs are separable with a sliding window. Box blur reads each source row
 once into a buffer and slides the horizontal sums over that buffer instead of
 re-resolving tile coordinates through `Surface.get` per column; the vertical
 pass keeps a ring of horizontal sums so each row is added and removed once.
+`pixelate` processes rows in tile-aligned blocks: the anchor row of each block
+is loaded once and its samples are expanded into a width-sized buffer, and
+each row is written back to its tiles only when it differs from the source.
+Selection coverage still blends each pixel with the block anchor. The
+`--pixelate-ab` benchmark checks rendered-byte parity with and without partial
+selection coverage, then alternates eight baseline/candidate rounds. In two
+local 512x512 ReleaseFast Wasm runs, the baseline/candidate medians were
+2.0335/0.4238ms and 2.0137/0.4483ms (candidate won 8/8 rounds in both). These
+timings are directional and not CI thresholds.
 
 `curves` is also available: `curveTable` validates 2–32 monotonic control
 points that span input 0 to 255 and interpolates them with monotone cubic
