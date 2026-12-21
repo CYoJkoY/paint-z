@@ -92,6 +92,10 @@ try {
     window.unregisterStartupFailureTool = window.paintZ.registerTool({ id: 'late-browser-test-tool', label: '失败启动扩展', select: () => { throw new Error('saved extension startup failure'); } });
     window.unregisterEarlyExtension = window.paintZ.registerTool({ id: 'early-browser-test-tool', label: '早期扩展', select: () => window.earlyExtensionSelections++ });
   });
+  await page.locator('[data-tool="early-browser-test-tool"]').click();
+  assert.equal(await page.evaluate(() => window.earlyExtensionSelections), 1, 'an extension can be selected before Wasm initialization');
+  assert.equal(await page.locator('[data-tool="early-browser-test-tool"]').getAttribute('aria-pressed'), 'true', 'pre-initialization selection updates the toolbox without editor state');
+  await page.locator('[data-tool="stroke"]').click();
   resumeWasmRequest();
   await page.waitForFunction(() => typeof window.paintZ?.getState === 'function');
   assert.deepEqual(await page.evaluate(() => window.initialRefreshStates), [800], 'pre-initialization refresh listeners can read editor state');
@@ -110,7 +114,7 @@ try {
   await page.evaluate(() => window.unregisterLateExtension());
   assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'unregistering the active extension falls back to the brush');
   await page.locator('[data-tool="early-browser-test-tool"]').click();
-  assert.equal(await page.evaluate(() => window.earlyExtensionSelections), 1, 'a tool registered before Wasm initialization becomes selectable');
+  assert.equal(await page.evaluate(() => window.earlyExtensionSelections), 2, 'a tool registered before Wasm initialization becomes selectable after startup');
   await page.evaluate(() => { window.unregisterEarlyExtension(); window.unregisterEarlyExtension(); });
   assert.equal(await page.locator('[data-tool="early-browser-test-tool"]').count(), 0, 'an early extension is removed from the toolbox');
   assert.equal(await page.locator('[data-tool="hand"]').count(), 1, 'unregistering an early extension preserves the final built-in tool');
@@ -797,7 +801,19 @@ try {
   });
   await page.locator('[data-tool="stroke"]').click();
   assert.deepEqual(await page.evaluate(() => window.toolChangeSnapshot), ['outer'], 'tool-change listeners registered during dispatch do not run in the same event');
-  await page.evaluate(() => { window.removeToolChangeOuter(); window.removeToolChangeLate(); window.unregisterSnapshotTool(); });
+  await page.evaluate(() => {
+    window.removeToolChangeOuter();
+    window.removeToolChangeLate();
+    window.toolChangeRemovalSnapshot = [];
+    window.removeToolChangeRemovalOuter = window.paintZ.on('tool-change', () => {
+      window.toolChangeRemovalSnapshot.push('outer');
+      window.removeToolChangeRemovalInner();
+    });
+    window.removeToolChangeRemovalInner = window.paintZ.on('tool-change', () => window.toolChangeRemovalSnapshot.push('inner'));
+  });
+  await page.locator('[data-tool="snapshot-dispatch-tool"]').click();
+  assert.deepEqual(await page.evaluate(() => window.toolChangeRemovalSnapshot), ['outer'], 'tool-change listeners removed during dispatch do not run later in the same event');
+  await page.evaluate(() => { window.removeToolChangeRemovalOuter(); window.unregisterSnapshotTool(); });
   await page.evaluate(() => {
     window.throwingDisconnectDisposals = 0;
     customElements.define('throwing-disconnect-options', class extends HTMLElement {

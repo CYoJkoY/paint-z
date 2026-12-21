@@ -102,9 +102,10 @@ window.paintZ = {
     tools.push(toolEntry);
     addToolButton(toolsElement, toolEntry);
     if (wasm && pendingExtensionTool === definition.id && currentTool === 'stroke') {
+      const previousApplyingPreferences = applyingPreferences;
       applyingPreferences = true;
       try { selectTool(definition.id); }
-      finally { applyingPreferences = false; }
+      finally { applyingPreferences = previousApplyingPreferences; }
       if (currentTool === definition.id) pendingExtensionTool = null;
     }
     return () => {
@@ -842,7 +843,7 @@ function selectTool(tool) {
   if (disposingExtensionOptions || activatingExtensionTool) return false;
   const extension = toolExtensions.find((item) => item.id === tool);
   if (extension) {
-    if (!applyingPreferences) pendingExtensionTool = null;
+    if (!applyingPreferences) pendingExtensionTool = wasm ? null : tool;
     if (currentTool === tool) {
       let selectionError;
       let selectionFailed = false;
@@ -1596,8 +1597,10 @@ function applyPreferences() {
     gridSubdivision = Math.max(2, Math.min(8, stored.gridSubdivision));
     element('grid-subdivision-value').textContent = `${gridSubdivision} × ${gridSubdivision}`;
   }
-  const tool = tools.find(([value]) => value === stored.tool);
-  pendingExtensionTool = toolExtensions.some((extension) => extension.id === stored.tool) ? stored.tool : (tool ? null : stored.tool);
+  const earlyExtensionTool = toolExtensions.find((extension) => extension.id === pendingExtensionTool);
+  const preferredTool = earlyExtensionTool?.id ?? stored.tool;
+  const tool = tools.find(([value]) => value === preferredTool);
+  pendingExtensionTool = toolExtensions.some((extension) => extension.id === preferredTool) ? preferredTool : (tool ? null : preferredTool);
   if (Number.isFinite(stored.zoom)) setZoom(stored.zoom);
   applyingPreferences = true;
   try {
