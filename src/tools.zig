@@ -1077,12 +1077,13 @@ test "opaque solid rectangles replace pixels instead of blending them" {
             const vertical: i32 = @intCast(row);
             const original = reference.get(horizontal, vertical);
             const inside = horizontal >= bounds.left and horizontal < bounds.right and vertical >= bounds.top and vertical < bounds.bottom;
-            const expected = if (!inside) original else if (case.replaces) case.brush.color else if (case.brush.erase) blk: {
+            const expected = if (!inside) original else if (case.brush.erase) blk: {
                 var erased = original;
                 erased.alpha = scale(erased.alpha, 255 - @as(u32, scale(case.brush.opacity, case.brush.color.alpha)));
                 if (erased.alpha == 0) break :blk Color.transparent;
                 break :blk erased;
             } else blend.composite(original, case.brush.color, .normal, case.brush.opacity);
+            if (case.replaces and inside) try std.testing.expectEqual(case.brush.color, expected);
             try std.testing.expectEqual(expected, surface.get(horizontal, vertical));
         };
     }

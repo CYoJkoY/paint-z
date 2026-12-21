@@ -283,6 +283,10 @@ async function benchmarkSolidRectModules(baselineModule, candidateModule) {
       const pointer = isolatedWasm.pz_alloc(bytes.length);
       if (!pointer) throw new Error('Wasm allocation failed');
       const rgbaPointer = rgba.length > 0 ? isolatedWasm.pz_alloc(rgba.length) : 0;
+      if (rgba.length > 0 && !rgbaPointer) {
+        isolatedWasm.pz_free(pointer, bytes.length);
+        throw new Error('Wasm RGBA allocation failed');
+      }
       try {
         new Uint8Array(isolatedWasm.memory.buffer, pointer, bytes.length).set(bytes);
         if (rgba.length > 0) new Uint8Array(isolatedWasm.memory.buffer, rgbaPointer, rgba.length).set(rgba);
@@ -294,10 +298,9 @@ async function benchmarkSolidRectModules(baselineModule, candidateModule) {
         if (rgba.length > 0) isolatedWasm.pz_free(rgbaPointer, rgba.length);
       }
     };
-    const prepare = (brush) => {
+    const prepare = () => {
       run({ op: 'new', width, height });
       run({ op: 'image', width, height }, source);
-      return brush;
     };
     const measure = (brush) => {
       prepare();
@@ -321,7 +324,8 @@ async function benchmarkSolidRectModules(baselineModule, candidateModule) {
   const translucent = { ...opaque, color: '#3677c880' };
   const partial = { ...opaque, opacity: 128 };
   const erasing = { ...opaque, op: 'erase' };
-  for (const brush of [opaque, translucent, partial, erasing]) {
+  const clipped = { ...opaque, horizontal: -40, vertical: -20, right: 540, bottom: 560 };
+  for (const brush of [opaque, translucent, partial, erasing, clipped]) {
     assert.deepEqual(candidate.output(brush), baseline.output(brush), `solid rectangle output differs for ${JSON.stringify(brush)}`);
   }
   const baselineSamples = [];
