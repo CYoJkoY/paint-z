@@ -1033,8 +1033,11 @@ test "non-table pointwise effects match scalar formulas across tiles and partial
     defer source.deinit();
     var selection = try Selection.init(std.testing.allocator, width, height);
     defer selection.deinit();
+    var source_snapshot: [width * height]Color = undefined;
     for (0..height) |row| for (0..width) |column| {
-        try source.set(@intCast(column), @intCast(row), Color.rgba(@truncate(column * 7 + row), @truncate(row * 9 + 3), @truncate(column * 5 + row * 11), @truncate(40 + (column + row * 3) % 216)));
+        const pixel = Color.rgba(@truncate(column * 7 + row), @truncate(row * 9 + 3), @truncate(column * 5 + row * 11), @truncate(40 + (column + row * 3) % 216));
+        source_snapshot[row * width + column] = pixel;
+        try source.set(@intCast(column), @intCast(row), pixel);
         if ((column + row) % 11 != 0) {
             try selection.mask.set(@intCast(column), @intCast(row), .{ .alpha = @truncate((column * 41 + row * 29) % 256) });
         }
@@ -1095,16 +1098,45 @@ test "non-table pointwise effects match scalar formulas across tiles and partial
                 }
                 const coverage = if (mask) |active| active.coverage(@intCast(column), @intCast(row)) else 255;
                 try std.testing.expectEqual(mix(original, value, coverage), adjusted.get(@intCast(column), @intCast(row)));
+                try std.testing.expectEqual(source_snapshot[row * width + column], source.get(@intCast(column), @intCast(row)));
             };
         }
     }
-    var unchanged = try Surface.init(std.testing.allocator, 1, 1);
-    defer unchanged.deinit();
-    try unchanged.set(0, 0, Color.rgba(1, 2, 3, 255));
+
+    var sparse_source = try Surface.init(std.testing.allocator, width, height);
+    defer sparse_source.deinit();
+    try sparse_source.set(1, 1, Color.rgba(20, 80, 140, 96));
+    try sparse_source.set(64, 33, Color.rgba(220, 30, 90, 192));
+    var empty_selection = try Selection.init(std.testing.allocator, width, height);
+    defer empty_selection.deinit();
+    var sparse_selection = try Selection.init(std.testing.allocator, width, height);
+    defer sparse_selection.deinit();
+    try sparse_selection.mask.set(1, 1, .{ .alpha = 128 });
+    var sparse_snapshot: [width * height]Color = undefined;
+    for (0..height) |row| for (0..width) |column| {
+        sparse_snapshot[row * width + column] = sparse_source.get(@intCast(column), @intCast(row));
+    };
     for (cases) |item| {
-        var adjusted = try apply(unchanged, item.kind, item.options, null);
-        defer adjusted.deinit();
-        try std.testing.expectEqual(Color.rgba(1, 2, 3, 255), unchanged.get(0, 0));
+        var empty_adjusted = try apply(sparse_source, item.kind, item.options, &empty_selection);
+        defer empty_adjusted.deinit();
+        for (0..height) |row| for (0..width) |column| {
+            const original = sparse_snapshot[row * width + column];
+            try std.testing.expectEqual(original, empty_adjusted.get(@intCast(column), @intCast(row)));
+            try std.testing.expectEqual(original, sparse_source.get(@intCast(column), @intCast(row)));
+        };
+        for ([_]?*const Selection{ null, &sparse_selection }) |mask| {
+            var adjusted = try apply(sparse_source, item.kind, item.options, mask);
+            defer adjusted.deinit();
+            for (0..height) |row| for (0..width) |column| {
+                const original = sparse_source.get(@intCast(column), @intCast(row));
+                if (mask) |active| {
+                    if (active.coverage(@intCast(column), @intCast(row)) == 0 or column != 1 or row != 1) {
+                        try std.testing.expectEqual(original, adjusted.get(@intCast(column), @intCast(row)));
+                    }
+                }
+                try std.testing.expectEqual(sparse_snapshot[row * width + column], sparse_source.get(@intCast(column), @intCast(row)));
+            };
+        }
     }
 }
 
