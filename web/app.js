@@ -905,6 +905,14 @@ function queuePreview() {
 }
 
 overlay.addEventListener('pointerdown', (event) => {
+  if (event.button === 1) {
+    event.preventDefault();
+    if (!wasm || gesture) return;
+    overlay.setPointerCapture(event.pointerId);
+    gesture = { pan: true, pointer: event.pointerId, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+    overlay.style.cursor = 'grabbing';
+    return;
+  }
   const tonalDirection = currentTool === 'dodge' && (event.button === 0 || event.button === 2 || event.button === 5);
   if (!wasm || (event.button !== 0 && !tonalDirection) || gesture) return;
   if (tonalDirection) event.preventDefault();
@@ -1035,6 +1043,7 @@ function endGesture(event, cancel = false) {
 overlay.addEventListener('pointerup', (event) => endGesture(event));
 overlay.addEventListener('pointercancel', (event) => endGesture(event, true));
 overlay.addEventListener('lostpointercapture', (event) => endGesture(event, true));
+overlay.addEventListener('auxclick', (event) => { if (event.button === 1) event.preventDefault(); });
 overlay.addEventListener('contextmenu', (event) => { if (currentTool === 'dodge') event.preventDefault(); });
 
 function openSize(operation) {

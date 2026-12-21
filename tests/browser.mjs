@@ -298,6 +298,25 @@ try {
     assert.equal(await page.evaluate(() => window.panCanvasWrites), 0, 'A clean Space-drag does not rewrite committed canvas pixels');
     await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
   }
+  for (const tool of ['stroke', 'perspective']) {
+    await page.locator(`[data-tool="${tool}"]`).click();
+    await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
+    const historyId = (await state()).history_id;
+    const undoCount = (await state()).undo;
+    const previewCount = await page.evaluate(() => window.previewCommands.length);
+    await page.mouse.move(interior.x, interior.y);
+    await page.mouse.down({ button: 'middle' });
+    await page.mouse.move(interior.x - 30, interior.y - 25, { steps: 4 });
+    await page.mouse.up({ button: 'middle' });
+    const afterPan = await viewportScroll();
+    assert.ok(afterPan[0] > beforePan[0] && afterPan[1] > beforePan[1], `Middle-drag pans the canvas with ${tool} active`);
+    assert.equal(await page.locator(`[data-tool="${tool}"]`).getAttribute('aria-pressed'), 'true', 'Middle-drag preserves the active tool');
+    assert.equal((await state()).history_id, historyId, 'Middle-drag does not commit an operation');
+    assert.equal((await state()).undo, undoCount, 'Middle-drag does not add an undo step');
+    assert.equal(await page.evaluate(() => window.previewCommands.length), previewCount, 'Middle-drag does not send a preview');
+    assert.equal(await page.evaluate(() => window.panCanvasWrites), 0, 'A clean middle-drag does not rewrite committed canvas pixels');
+    await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
+  }
   await page.evaluate(() => { delete document.getElementById('canvas').getContext('2d').putImageData; });
   await page.locator('[data-tool="perspective"]').click();
   await page.mouse.move(corner.x, corner.y);
