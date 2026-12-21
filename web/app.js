@@ -99,9 +99,9 @@ window.paintZ = {
     if (typeof definition?.id !== 'string' || !definition.id || typeof definition.label !== 'string' || !definition.label.trim() || typeof definition.select !== 'function' || (options !== null && options !== undefined && typeof options !== 'function' && !(options instanceof Node)) || (definition.dispose !== null && definition.dispose !== undefined && typeof definition.dispose !== 'function') || optionalStrings.some((key) => definition[key] !== null && definition[key] !== undefined && typeof definition[key] !== 'string')) throw new TypeError('工具扩展需要字符串 id、非空 label 和 select()；options 必须是 DOM 节点或创建函数，dispose 必须是函数，可选显示字段必须是字符串');
     if (tools.some(([id]) => id === definition.id) || toolExtensions.some((item) => item.id === definition.id)) throw new Error(`工具 ${definition.id} 已存在`);
     const toolEntry = [definition.id, definition.label, definition.shortcut ?? '', definition.icon ?? '◆'];
+    addToolButton(toolsElement, toolEntry);
     toolExtensions.push(definition);
     tools.push(toolEntry);
-    addToolButton(toolsElement, toolEntry);
     if (wasm && pendingExtensionTool === definition.id && currentTool === 'stroke') {
       const previousApplyingPreferences = applyingPreferences;
       applyingPreferences = true;

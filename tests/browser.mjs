@@ -658,6 +658,17 @@ try {
     window.invalidPresentationRejected = false;
     try { window.paintZ.registerTool({ id: 'invalid-presentation-tool', label: '无效显示定义', shortcut: Symbol('invalid'), select() {} }); }
     catch (error) { window.invalidPresentationRejected = error instanceof TypeError; }
+    const toolContainer = document.getElementById('tools');
+    const appendTool = toolContainer.append;
+    toolContainer.append = (...children) => {
+      if (children.some((child) => child.dataset?.tool === 'append-failure-tool')) throw new Error('intentional tool insertion failure');
+      return appendTool.apply(toolContainer, children);
+    };
+    window.failedToolInsertionRejected = false;
+    try { window.paintZ.registerTool({ id: 'append-failure-tool', label: '插入失败扩展', select() {} }); }
+    catch (error) { window.failedToolInsertionRejected = error.message === 'intentional tool insertion failure'; }
+    toolContainer.append = appendTool;
+    window.unregisterAppendFailureTool = window.paintZ.registerTool({ id: 'append-failure-tool', label: '插入重试扩展', select() {} });
     window.unregisterInvalidOptionsTarget = window.paintZ.registerTool({
       id: 'invalid-options-target-tool', label: '无效节点目标扩展', select() {},
       options: document.implementation.createDocumentType('invalid-options', '', ''),
@@ -665,6 +676,9 @@ try {
   });
   assert.equal(await page.evaluate(() => window.invalidPresentationRejected), true, 'invalid optional display fields are rejected before registration');
   assert.equal(await page.locator('[data-tool="invalid-presentation-tool"]').count(), 0, 'a rejected display definition leaves no toolbox button behind');
+  assert.equal(await page.evaluate(() => window.failedToolInsertionRejected), true, 'a toolbox insertion failure is reported to the caller');
+  assert.equal(await page.locator('[data-tool="append-failure-tool"]').count(), 1, 'a failed registration can be retried without a stale extension entry');
+  await page.evaluate(() => window.unregisterAppendFailureTool());
   await page.locator('[data-tool="stable-activation-tool"]').click();
   await page.locator('[data-tool="active-throwing-options-tool"]').click();
   assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stable-activation-tool', 'a failed options factory preserves the active extension');
