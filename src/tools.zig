@@ -419,21 +419,28 @@ noinline fn solidRect(surface: *Surface, bounds: Rect, brush: Brush) !void {
     const last_row: usize = @intCast(std.math.clamp(bounds.bottom, 0, @as(i32, @intCast(surface.height))));
     const last_column: usize = @intCast(std.math.clamp(bounds.right, 0, @as(i32, @intCast(surface.width))));
     const erase_factor: u32 = 255 - @as(u32, scale(brush.opacity, brush.color.alpha));
+    // An opaque, non-erasing brush replaces every covered pixel with its own
+    // color, so the per-pixel source-over blend is skipped for whole segments.
+    const replaces = !brush.erase and brush.opacity == 255 and brush.color.alpha == 255;
     var row: usize = @intCast(std.math.clamp(bounds.top, 0, @as(i32, @intCast(surface.height))));
     while (row < last_row) : (row += 1) {
         var column: usize = @intCast(std.math.clamp(bounds.left, 0, @as(i32, @intCast(surface.width))));
         while (column < last_column) {
             const end = @min(last_column, column + tile_side - column % tile_side);
             const segment = try surface.rowSlice((row / tile_side) * surface.columns + column / tile_side, row % tile_side, column % tile_side, end - column);
-            for (segment) |*pixel| {
-                const original = pixel.*;
-                if (brush.erase) {
-                    var result = original;
-                    result.alpha = scale(result.alpha, erase_factor);
-                    if (result.alpha == 0) result = .transparent;
-                    pixel.* = result;
-                } else {
-                    pixel.* = blend.composite(original, brush.color, .normal, brush.opacity);
+            if (replaces) {
+                @memset(segment, brush.color);
+            } else {
+                for (segment) |*pixel| {
+                    const original = pixel.*;
+                    if (brush.erase) {
+                        var result = original;
+                        result.alpha = scale(result.alpha, erase_factor);
+                        if (result.alpha == 0) result = .transparent;
+                        pixel.* = result;
+                    } else {
+                        pixel.* = blend.composite(original, brush.color, .normal, brush.opacity);
+                    }
                 }
             }
             column = end;
@@ -1042,6 +1049,44 @@ test "ellipse outline and premultiplied gradient" {
     try std.testing.expectEqual(0, surface.get(5, 5).alpha);
     try gradient(&surface, .{ .horizontal = 0, .vertical = 0 }, .{ .horizontal = 10, .vertical = 0 }, .transparent, Color.rgba(255, 0, 0, 255), null);
     try std.testing.expectEqual(255, surface.get(5, 5).red);
+}
+
+test "opaque solid rectangles replace pixels instead of blending them" {
+    const width = 45;
+    const height = 33;
+    const bounds: Rect = .{ .left = -4, .top = 5, .right = 38, .bottom = 30 };
+    const cases = [_]struct { brush: Brush, replaces: bool }{
+        .{ .brush = .{ .color = Color.rgba(20, 200, 90, 255) }, .replaces = true },
+        .{ .brush = .{ .color = Color.rgba(20, 200, 90, 255), .opacity = 254 }, .replaces = false },
+        .{ .brush = .{ .color = Color.rgba(20, 200, 90, 254) }, .replaces = false },
+        .{ .brush = .{ .color = Color.rgba(20, 200, 90, 255), .erase = true }, .replaces = false },
+    };
+    for (cases) |case| {
+        var surface = try Surface.init(std.testing.allocator, width, height);
+        defer surface.deinit();
+        var reference = try Surface.init(std.testing.allocator, width, height);
+        defer reference.deinit();
+        for (0..height) |row| for (0..width) |column| {
+            const pixel = Color.rgba(@truncate(column * 3), @truncate(row * 5), 77, @truncate(40 + column));
+            try surface.set(@intCast(column), @intCast(row), pixel);
+            try reference.set(@intCast(column), @intCast(row), pixel);
+        };
+        try shape(&surface, bounds, .rectangle, true, case.brush);
+        for (0..height) |row| for (0..width) |column| {
+            const horizontal: i32 = @intCast(column);
+            const vertical: i32 = @intCast(row);
+            const original = reference.get(horizontal, vertical);
+            const inside = horizontal >= bounds.left and horizontal < bounds.right and vertical >= bounds.top and vertical < bounds.bottom;
+            const expected = if (!inside) original else if (case.brush.erase) blk: {
+                var erased = original;
+                erased.alpha = scale(erased.alpha, 255 - @as(u32, scale(case.brush.opacity, case.brush.color.alpha)));
+                if (erased.alpha == 0) break :blk Color.transparent;
+                break :blk erased;
+            } else blend.composite(original, case.brush.color, .normal, case.brush.opacity);
+            if (case.replaces and inside) try std.testing.expectEqual(case.brush.color, expected);
+            try std.testing.expectEqual(expected, surface.get(horizontal, vertical));
+        };
+    }
 }
 
 test "tile-row shape writing matches the per-pixel reference model" {
