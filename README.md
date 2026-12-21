@@ -298,6 +298,35 @@ per-channel or luminance histogram of the composite, colour-profile
 assignment/conversion, export and shortcuts. It accepts drag-and-drop files
 (including `.ora`) and applies pen pressure per sample along a stroke.
 
+Browser integrations can register a tool before or after Wasm initialization:
+
+```js
+const stopRefresh = window.paintZ.on('refresh', () => {
+  // Read current editor state with window.paintZ.getState().
+});
+const unregister = window.paintZ.registerTool({
+  id: 'sample-tool', label: 'Sample', shortcut: '', icon: '◇',
+  select() {},
+  options: () => {
+    const label = document.createElement('label');
+    label.textContent = 'Sample setting';
+    return label;
+  },
+  dispose() {},
+});
+// Call both returned functions when the integration is removed.
+```
+
+`options` may be a DOM node or a function that creates one. It is mounted in
+the tool settings only while the extension tool is selected; built-in
+tool-specific controls are hidden at that time. `dispose` runs when mounted
+options are cleared. `paintZ.on` supports `tool-change`, `refresh`,
+`document-change`, and `blur`, and returns an unsubscribe function. A failing
+tool activation callback is reported in the status area without changing the
+selected tool. Event listener failures are reported but do not roll back the
+event's state change. This is a same-origin JavaScript API, not a security
+sandbox.
+
 ## Architecture
 
 See `docs/ARCHITECTURE.md`. In short:

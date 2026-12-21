@@ -71,15 +71,44 @@ const effectNames = {
   levels: '色阶', curves: '曲线', noise: '噪点', vignette: '暗角', box_blur: '方框模糊', gaussian_blur: '高斯模糊', sharpen: '锐化', emboss: '浮雕', edge: '边缘检测', pixelate: '像素化',
 };
 const toolExtensions = [];
+const extensionListeners = new Map();
+let mountedExtensionOptions = null;
+let disposingExtensionOptions = false;
+let activatingExtensionTool = false;
+let pendingExtensionTool = null;
+let applyingPreferences = false;
+
+function emitExtensionEvent(name, detail) {
+  const listeners = extensionListeners.get(name);
+  if (!listeners) return;
+  for (const listener of [...listeners]) {
+    if (!listeners.has(listener)) continue;
+    try { listener(detail); }
+    catch (error) { queueMicrotask(() => status(`扩展事件 ${name} 出错：${extensionErrorMessage(error)}`, true)); }
+  }
+}
+
+function extensionErrorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
 
 window.paintZ = {
   registerTool(definition) {
-    if (!definition?.id || typeof definition.select !== 'function') throw new TypeError('工具扩展需要 id 和 select()');
+    const options = definition?.options;
+    const optionalStrings = ['shortcut', 'icon', 'status', 'cursor'];
+    if (typeof definition?.id !== 'string' || !definition.id || typeof definition.label !== 'string' || !definition.label.trim() || typeof definition.select !== 'function' || (options !== null && options !== undefined && typeof options !== 'function' && !(options instanceof Node)) || (definition.dispose !== null && definition.dispose !== undefined && typeof definition.dispose !== 'function') || optionalStrings.some((key) => definition[key] !== null && definition[key] !== undefined && typeof definition[key] !== 'string')) throw new TypeError('工具扩展需要字符串 id、非空 label 和 select()；options 必须是 DOM 节点或创建函数，dispose 必须是函数，可选显示字段必须是字符串');
     if (tools.some(([id]) => id === definition.id) || toolExtensions.some((item) => item.id === definition.id)) throw new Error(`工具 ${definition.id} 已存在`);
-    toolExtensions.push(definition);
     const toolEntry = [definition.id, definition.label, definition.shortcut ?? '', definition.icon ?? '◆'];
-    tools.push(toolEntry);
     addToolButton(toolsElement, toolEntry);
+    toolExtensions.push(definition);
+    tools.push(toolEntry);
+    if (wasm && pendingExtensionTool === definition.id && currentTool === 'stroke') {
+      const previousApplyingPreferences = applyingPreferences;
+      applyingPreferences = true;
+      try { selectTool(definition.id); }
+      finally { applyingPreferences = previousApplyingPreferences; }
+      if (currentTool === definition.id) pendingExtensionTool = null;
+    }
     return () => {
       const index = toolExtensions.indexOf(definition);
       if (index < 0) return;
@@ -87,10 +116,72 @@ window.paintZ = {
       const toolIndex = tools.findIndex(([id]) => id === definition.id);
       if (toolIndex >= 0) tools.splice(toolIndex, 1);
       toolsElement.querySelector(`[data-tool="${CSS.escape(definition.id)}"]`)?.remove();
+      if (mountedExtensionOptions?.definition === definition) clearExtensionOptions();
       if (currentTool === definition.id) selectTool('stroke');
     };
   },
+  on(name, listener) {
+    if (!['tool-change', 'refresh', 'document-change', 'blur'].includes(name) || typeof listener !== 'function') throw new TypeError('事件名无效或监听器不是函数');
+    const listeners = extensionListeners.get(name) ?? new Set();
+    listeners.add(listener);
+    extensionListeners.set(name, listeners);
+    return () => { listeners.delete(listener); if (!listeners.size) extensionListeners.delete(name); };
+  },
 };
+
+function clearExtensionOptions() {
+  if (!mountedExtensionOptions) return;
+  const mounted = mountedExtensionOptions;
+  mountedExtensionOptions = null;
+  disposingExtensionOptions = true;
+  try {
+    const container = element('tool-extension-options');
+    try { container.replaceChildren(); }
+    catch (error) { queueMicrotask(() => status(`扩展清理出错：${extensionErrorMessage(error)}`, true)); }
+    container.hidden = true;
+    disposeExtensionMount(mounted);
+  }
+  finally { disposingExtensionOptions = false; }
+}
+
+function disposeExtensionMount(mounted) {
+  if (!mounted.dispose) return;
+  try { mounted.dispose(); }
+  catch (error) { queueMicrotask(() => status(`扩展清理出错：${extensionErrorMessage(error)}`, true)); }
+}
+
+function extensionOptionsContent(extension) {
+  const content = typeof extension.options === 'function' ? extension.options() : extension.options;
+  if (content !== null && content !== undefined && !(content instanceof Node)) throw new TypeError('工具扩展 options() 必须返回 DOM 节点');
+  return content;
+}
+
+function attachExtensionOptions(extension, content) {
+  const container = element('tool-extension-options');
+  const previous = mountedExtensionOptions;
+  const mounted = { definition: extension, dispose: typeof extension.dispose === 'function' ? extension.dispose : null };
+  mountedExtensionOptions = mounted;
+  try { container.replaceChildren(content ?? null); }
+  catch (error) {
+    if (mountedExtensionOptions === mounted) mountedExtensionOptions = previous;
+    throw error;
+  }
+  if (mountedExtensionOptions !== mounted) {
+    if (previous) {
+      disposingExtensionOptions = true;
+      try { disposeExtensionMount(previous); }
+      finally { disposingExtensionOptions = false; }
+    }
+    return false;
+  }
+  container.hidden = !content;
+  if (previous && previous !== mounted) {
+    disposingExtensionOptions = true;
+    try { disposeExtensionMount(previous); }
+    finally { disposingExtensionOptions = false; }
+  }
+  return true;
+}
 
 function status(message, error = false) {
   element('status').textContent = message;
@@ -199,6 +290,7 @@ function refresh(renderImage = true) {
     : '无选区 · 所有像素可编辑';
   element('filename').textContent = `${dirty ? '● ' : ''}${documentName}.pzdoc`;
   drawOverlay();
+  emitExtensionEvent('refresh');
 }
 
 function drawHistogram() {
@@ -761,9 +853,48 @@ function layerDepth(id, layers) {
 }
 
 function selectTool(tool) {
+  if (disposingExtensionOptions || activatingExtensionTool) return false;
   const extension = toolExtensions.find((item) => item.id === tool);
   if (extension) {
-    extension.select();
+    if (!applyingPreferences) pendingExtensionTool = wasm ? null : tool;
+    if (currentTool === tool) {
+      let selectionError;
+      let selectionFailed = false;
+      activatingExtensionTool = true;
+      try { extension.select(); } catch (error) { selectionError = error; selectionFailed = true; }
+      finally { activatingExtensionTool = false; }
+      if (!toolExtensions.includes(extension)) {
+        selectTool('stroke');
+        if (selectionFailed) status(`无法选择扩展工具：${extensionErrorMessage(selectionError)}`, true);
+        return false;
+      }
+      if (selectionFailed) {
+        status(`无法选择扩展工具：${extensionErrorMessage(selectionError)}`, true);
+        return false;
+      }
+      return true;
+    }
+    const changed = currentTool !== tool;
+    const previousExtension = toolExtensions.find((item) => item.id === currentTool);
+    const previousMountedOptions = mountedExtensionOptions;
+    let activationError;
+    let activated = false;
+    activatingExtensionTool = true;
+    try {
+      const content = extensionOptionsContent(extension);
+      if (toolExtensions.includes(extension)) {
+        extension.select();
+        if (toolExtensions.includes(extension)) {
+          activated = toolExtensions.includes(extension) && attachExtensionOptions(extension, content) && toolExtensions.includes(extension);
+        }
+      }
+    } catch (error) { activationError = { error }; }
+    finally { activatingExtensionTool = false; }
+    if (!activated) {
+      if (previousExtension && (!toolExtensions.includes(previousExtension) || (previousMountedOptions && mountedExtensionOptions !== previousMountedOptions))) selectTool('stroke');
+      if (activationError) status(`无法选择扩展工具：${extensionErrorMessage(activationError.error)}`, true);
+      return false;
+    }
     currentTool = tool;
     for (const button of element('tools').querySelectorAll('[data-tool]')) {
       const selected = button.dataset.tool === tool;
@@ -771,11 +902,17 @@ function selectTool(tool) {
       button.setAttribute('aria-pressed', String(selected));
     }
     element('tool-name').textContent = extension.label;
+    for (const id of builtInOptionIds) element(id).hidden = true;
+    overlay.style.cursor = extension.cursor ?? 'crosshair';
     status(extension.status ?? `${extension.label} · 拖动画布使用工具`);
     drawOverlay();
     savePreferences();
-    return;
+    if (changed) emitExtensionEvent('tool-change', { tool });
+    return true;
   }
+  if (!applyingPreferences) pendingExtensionTool = null;
+  const changed = currentTool !== tool;
+  clearExtensionOptions();
   if (tool !== currentTool && tool !== 'gradient') gradientHandles = null;
   currentTool = tool;
   for (const button of element('tools').querySelectorAll('[data-tool]')) {
@@ -783,23 +920,24 @@ function selectTool(tool) {
     button.classList.toggle('active', selected);
     button.setAttribute('aria-pressed', String(selected));
   }
-  element('sample-layer-label').hidden = tool !== 'clone_stamp';
-  element('clone-aligned-label').hidden = tool !== 'clone_stamp';
-  element('strength-label').hidden = !['dodge', 'liquify'].includes(tool);
-  element('tone-range-label').hidden = tool !== 'dodge';
-  element('liquify-mode-label').hidden = tool !== 'liquify';
-  element('gradient-type-label').hidden = tool !== 'gradient';
-  element('gradient-repeat-label').hidden = tool !== 'gradient';
-  element('gradient-stops-label').hidden = tool !== 'gradient';
-  element('gradient-dither-label').hidden = tool !== 'gradient';
-  element('gradient-transparency-label').hidden = tool !== 'gradient';
-  element('gradient-reverse-label').hidden = tool !== 'gradient';
-  element('grid-controls').hidden = tool !== 'grid_warp';
+  for (const id of builtInOptionIds) element(id).hidden = builtInOptionVisibility(id, tool);
   element('tool-name').textContent = tools.find(([value]) => value === tool)?.[1] ?? tool;
   overlay.style.cursor = tool === 'hand' ? 'grab' : tool === 'text' ? 'text' : 'crosshair';
   status(tool === 'clone_stamp' ? 'Alt+点击设置图章采样源' : tool === 'dodge' ? '明暗 · 左键绘制高光，右键绘制暗部（触屏或手写笔可 Alt+左键压暗）' : tool === 'perspective' ? '拖动角点进行四点透视变形 · 释放应用' : tool === 'grid_warp' ? `拖动 ${gridSubdivision}×${gridSubdivision} 网格控制点变形 · 释放应用` : tool === 'liquify' ? '液化 · 拖动画布推挤像素，可切换收缩/膨胀/旋转/平滑' : `${element('tool-name').textContent} · 拖动画布使用工具`);
   drawOverlay();
   savePreferences();
+  if (changed) emitExtensionEvent('tool-change', { tool });
+  return true;
+}
+
+const builtInOptionIds = ['sample-layer-label', 'clone-aligned-label', 'strength-label', 'tone-range-label', 'liquify-mode-label', 'gradient-type-label', 'gradient-repeat-label', 'gradient-stops-label', 'gradient-dither-label', 'gradient-transparency-label', 'gradient-reverse-label', 'grid-controls'];
+function builtInOptionVisibility(id, tool) {
+  if (id === 'sample-layer-label' || id === 'clone-aligned-label') return tool !== 'clone_stamp';
+  if (id === 'strength-label') return !['dodge', 'liquify'].includes(tool);
+  if (id === 'tone-range-label') return tool !== 'dodge';
+  if (id === 'liquify-mode-label') return tool !== 'liquify';
+  if (id.startsWith('gradient-')) return tool !== 'gradient';
+  return tool !== 'grid_warp';
 }
 
 function selectionHandles({ left, top, right, bottom }) {
@@ -1035,7 +1173,8 @@ function endGesture(event, cancel = false) {
   gesture = null;
   invalidatePreview();
   transformCorner = null;
-  overlay.style.cursor = currentTool === 'hand' ? 'grab' : currentTool === 'text' ? 'text' : 'crosshair';
+  const extension = toolExtensions.find((item) => item.id === currentTool);
+  overlay.style.cursor = extension ? (extension.cursor ?? 'crosshair') : currentTool === 'hand' ? 'grab' : currentTool === 'text' ? 'text' : 'crosshair';
   if (operation && !cancel) {
     if (completedGesture.tool === 'gradient') gradientHandles = {
       start: { horizontal: operation.horizontal, vertical: operation.vertical },
@@ -1241,6 +1380,7 @@ function showDocument(index) {
   refresh();
   renderTabs();
   scheduleSessionSave();
+  emitExtensionEvent('document-change', { index, name: documentName });
 }
 
 function renderTabs() {
@@ -1451,7 +1591,7 @@ function savePreferences() {
     fields[id] = input.type === 'checkbox' ? input.checked : input.value;
   }
   try {
-    localStorage.setItem(preferenceKey, JSON.stringify({ fields, tool: currentTool, zoom, grid: element('grid').checked, gridSubdivision }));
+    localStorage.setItem(preferenceKey, JSON.stringify({ fields, tool: pendingExtensionTool ?? currentTool, zoom, grid: element('grid').checked, gridSubdivision }));
   } catch { /* Storage can be disabled or full; painting must keep working. */ }
 }
 
@@ -1468,9 +1608,18 @@ function applyPreferences() {
     gridSubdivision = Math.max(2, Math.min(8, stored.gridSubdivision));
     element('grid-subdivision-value').textContent = `${gridSubdivision} × ${gridSubdivision}`;
   }
+  const earlyExtensionTool = toolExtensions.find((extension) => extension.id === pendingExtensionTool);
+  const preferredTool = earlyExtensionTool?.id ?? stored.tool;
+  const tool = tools.find(([value]) => value === preferredTool);
+  pendingExtensionTool = toolExtensions.some((extension) => extension.id === preferredTool) ? preferredTool : (tool ? null : preferredTool);
   if (Number.isFinite(stored.zoom)) setZoom(stored.zoom);
-  const tool = tools.find(([value]) => value === stored.tool);
-  selectTool(tool ? tool[0] : 'stroke');
+  applyingPreferences = true;
+  try {
+    const selected = selectTool(tool ? tool[0] : 'stroke');
+    if (tool && currentTool === tool[0]) pendingExtensionTool = null;
+    return selected !== false;
+  }
+  finally { applyingPreferences = false; }
 }
 
 function addToolButton(parent, [tool, name, shortcut, icon], tonal = false) {
@@ -1726,7 +1875,7 @@ viewport.addEventListener('dragover', (event) => event.preventDefault());
 viewport.addEventListener('drop', (event) => { event.preventDefault(); importAsLayer = event.shiftKey; openFile(event.dataTransfer.files[0]); });
 window.addEventListener('beforeunload', (event) => { if (dirty || documents.some((item) => item.dirty)) { event.preventDefault(); event.returnValue = ''; } });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') persistSession(); });
-window.addEventListener('blur', () => { spaceDown = false; endGesture(null, true); });
+window.addEventListener('blur', () => { spaceDown = false; endGesture(null, true); emitExtensionEvent('blur'); });
 window.addEventListener('keydown', (event) => {
   if (!wasm || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName) || document.querySelector('dialog[open]')) return;
   if (event.target.isContentEditable || event.target.closest?.('[tabindex]')) return;
@@ -1757,8 +1906,9 @@ try {
   curveEditor = createCurveEditor({ element, wasm, resultBytes, check, withInput, onInput: effectsPreview, histogram: () => histogramBins });
   sessionDatabase = await openSessionDatabase();
   const recovered = await restoreSession();
-  refresh(); renderTabs(); applyPreferences();
-  if (recovered) status('已恢复上次编辑会话');
-  else scheduleSessionSave();
   Object.assign(window.paintZ, { command, getState: () => structuredClone(state), getTool: () => currentTool });
+  refresh(); renderTabs();
+  const preferencesApplied = applyPreferences();
+  if (recovered && preferencesApplied) status('已恢复上次编辑会话');
+  else scheduleSessionSave();
 } catch (error) { status(`${error.message} · 请通过 HTTP 打开，而不是双击 HTML`, true); }

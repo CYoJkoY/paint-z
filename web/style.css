@@ -35,6 +35,8 @@ nav button { border-color: transparent; background: transparent; }
 .options { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; min-height: 47px; padding: 8px 14px; background: #25282c; border-bottom: 1px solid var(--edge); }
 .options strong { color: #f4f0eb; width: 75px; font-size: 13px; }
 .options-more summary { cursor: pointer; color: #aeb4bb; font-size: 11px; user-select: none; }
+.tool-extension-options { display: contents; }
+.tool-extension-options[hidden] { display: none; }
 .options-more[open] { display: flex; align-items: center; gap: 14px; }
 main { display: flex; flex: 1; min-height: 0; }
 .toolbox { width: 72px; flex-shrink: 0; padding: 10px 7px; background: #1d2023; display: grid; grid-template-columns: repeat(2, 1fr); align-content: start; gap: 4px; border-right: 1px solid var(--edge); }

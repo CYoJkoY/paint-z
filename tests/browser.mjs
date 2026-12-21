@@ -15,6 +15,7 @@ try {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.addInitScript(() => {
+    if (!localStorage.getItem('paint-z.preferences')) localStorage.setItem('paint-z.preferences', JSON.stringify({ tool: 'late-browser-test-tool', zoom: 1.25 }));
     const NativeWorker = window.Worker;
     window.NativeTestWorker = NativeWorker;
     window.previewCommands = [];
@@ -86,14 +87,34 @@ try {
   await page.waitForFunction(() => typeof window.paintZ?.registerTool === 'function');
   await page.evaluate(() => {
     window.earlyExtensionSelections = 0;
+    window.initialRefreshStates = [];
+    window.removeInitialRefreshListener = window.paintZ.on('refresh', () => window.initialRefreshStates.push(window.paintZ.getState().width));
+    window.unregisterStartupFailureTool = window.paintZ.registerTool({ id: 'late-browser-test-tool', label: '失败启动扩展', select: () => { throw new Error('saved extension startup failure'); } });
     window.unregisterEarlyExtension = window.paintZ.registerTool({ id: 'early-browser-test-tool', label: '早期扩展', select: () => window.earlyExtensionSelections++ });
   });
+  await page.locator('[data-tool="early-browser-test-tool"]').click();
+  assert.equal(await page.evaluate(() => window.earlyExtensionSelections), 1, 'an extension can be selected before Wasm initialization');
+  assert.equal(await page.locator('[data-tool="early-browser-test-tool"]').getAttribute('aria-pressed'), 'true', 'pre-initialization selection updates the toolbox without editor state');
+  await page.locator('[data-tool="stroke"]').click();
   resumeWasmRequest();
   await page.waitForFunction(() => typeof window.paintZ?.getState === 'function');
+  assert.deepEqual(await page.evaluate(() => window.initialRefreshStates), [800], 'pre-initialization refresh listeners can read editor state');
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('paint-z.preferences')).tool), 'late-browser-test-tool', 'applying saved zoom preserves an unregistered extension tool preference');
+  assert.match(await page.locator('#status').textContent(), /saved extension startup failure/, 'session recovery does not hide a saved extension activation error');
+  await page.evaluate(() => window.removeInitialRefreshListener());
   const state = () => page.evaluate(() => window.paintZ.getState());
   const command = (operation) => page.evaluate((operation) => window.paintZ.command(operation), operation);
+  await page.evaluate(() => window.unregisterStartupFailureTool());
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'a failed late extension activation keeps the brush selected');
+  await page.evaluate(() => {
+    window.lateExtensionSelections = 0;
+    window.unregisterLateExtension = window.paintZ.registerTool({ id: 'late-browser-test-tool', label: '晚注册扩展', select: () => window.lateExtensionSelections++ });
+  });
+  assert.deepEqual(await page.evaluate(() => [window.lateExtensionSelections, window.paintZ.getTool()]), [1, 'late-browser-test-tool'], 'late registration restores a saved extension tool preference');
+  await page.evaluate(() => window.unregisterLateExtension());
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'unregistering the active extension falls back to the brush');
   await page.locator('[data-tool="early-browser-test-tool"]').click();
-  assert.equal(await page.evaluate(() => window.earlyExtensionSelections), 1, 'a tool registered before Wasm initialization becomes selectable');
+  assert.equal(await page.evaluate(() => window.earlyExtensionSelections), 2, 'a tool registered before Wasm initialization becomes selectable after startup');
   await page.evaluate(() => { window.unregisterEarlyExtension(); window.unregisterEarlyExtension(); });
   assert.equal(await page.locator('[data-tool="early-browser-test-tool"]').count(), 0, 'an early extension is removed from the toolbox');
   assert.equal(await page.locator('[data-tool="hand"]').count(), 1, 'unregistering an early extension preserves the final built-in tool');
@@ -490,13 +511,403 @@ try {
   assert.equal((await state()).undo, 1, 'Cancelling a lasso does not commit a selection');
   await page.evaluate(() => window.restoreLivePathCounter());
   await page.evaluate(() => {
+    window.unregisterCursorCheckTool = window.paintZ.registerTool({ id: 'cursor-check-tool', label: '光标检查扩展', select() {}, options: document.createElement('span'), cursor: 'help' });
+  });
+  await page.locator('[data-tool="cursor-check-tool"]').click();
+  assert.equal(await page.locator('#overlay').evaluate((canvas) => canvas.style.cursor), 'help', 'custom extension cursor is applied');
+  await page.mouse.move(panBounds.x + 150, panBounds.y + 150);
+  await page.mouse.down({ button: 'middle' });
+  await page.mouse.move(panBounds.x + 170, panBounds.y + 170);
+  await page.mouse.up({ button: 'middle' });
+  assert.equal(await page.locator('#overlay').evaluate((canvas) => canvas.style.cursor), 'help', 'custom extension cursor returns after panning');
+  await page.evaluate(() => window.unregisterCursorCheckTool());
+  assert.equal(await page.evaluate(() => {
+    try { window.paintZ.registerTool({ id: 42, label: 'Invalid ID', select() {} }); return false; }
+    catch (error) { return error instanceof TypeError; }
+  }), true, 'extension registration rejects non-string IDs');
+  assert.equal(await page.evaluate(() => {
+    try { window.paintZ.registerTool({ id: 'missing-label-tool', select() {} }); return false; }
+    catch (error) { return error instanceof TypeError; }
+  }), true, 'extension registration requires a label');
+  assert.equal(await page.evaluate(() => {
+    try { window.paintZ.registerTool({ id: 'blank-label-tool', label: '  ', select() {} }); return false; }
+    catch (error) { return error instanceof TypeError; }
+  }), true, 'extension registration rejects a blank label');
+  assert.equal(await page.evaluate(() => {
+    try { window.paintZ.registerTool({ id: 'invalid-dispose-tool', label: 'Invalid dispose', select() {}, dispose: true }); return false; }
+    catch (error) { return error instanceof TypeError; }
+  }), true, 'extension registration rejects a non-function dispose callback');
+  await page.evaluate(() => {
     window.extensionSelectionCount = 0;
-    window.unregisterTestTool = window.paintZ.registerTool({ id: 'browser-test-tool', label: '测试扩展', select: () => window.extensionSelectionCount++ });
+    window.extensionEvents = [];
+    window.extensionToolChanges = [];
+    window.extensionOptionDisposals = 0;
+    window.removeExtensionEventListener = window.paintZ.on('refresh', () => window.extensionEvents.push('refresh'));
+    window.removeToolChangeListener = window.paintZ.on('tool-change', ({ tool }) => window.extensionToolChanges.push(tool));
+    window.unregisterTestTool = window.paintZ.registerTool({
+      id: 'browser-test-tool', label: '测试扩展', select: () => window.extensionSelectionCount++,
+      options: () => { const label = document.createElement('label'); label.textContent = '扩展强度'; return label; },
+      dispose: () => window.extensionOptionDisposals++,
+    });
   });
   await page.locator('[data-tool="browser-test-tool"]').click();
   assert.equal(await page.evaluate(() => window.extensionSelectionCount), 1, 'registered tool runs its selection callback');
+  assert.equal(await page.locator('#tool-extension-options').isVisible(), true, 'extension options become visible with the selected tool');
+  assert.equal(await page.locator('#tool-extension-options').textContent(), '扩展强度', 'extension options mount as DOM content');
+  assert.equal(await page.locator('#gradient-type-label').isHidden(), true, 'built-in options are hidden for extension tools');
+  await page.locator('[data-tool="browser-test-tool"]').click();
+  assert.equal(await page.evaluate(() => window.extensionSelectionCount), 2, 'reselecting an active extension preserves its selection callback');
+  assert.equal(await page.evaluate(() => window.extensionOptionDisposals), 0, 'reselecting an active extension keeps its mounted options alive');
+  assert.deepEqual(await page.evaluate(() => window.extensionToolChanges), ['browser-test-tool'], 'tool-change fires only when the selected tool changes');
+  assert.equal(await page.locator('#overlay').evaluate((canvas) => canvas.style.cursor), 'crosshair', 'extension cursor is applied');
+  await command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 1, bottom: 1, filled: true, color: '#000000' });
+  assert.ok(await page.evaluate(() => window.extensionEvents.includes('refresh')), 'refresh lifecycle listeners receive editor refreshes');
+  await page.locator('[data-tool="gradient"]').click();
+  assert.equal(await page.locator('#tool-extension-options').isHidden(), true, 'extension options hide when switching to a built-in tool');
+  assert.equal(await page.evaluate(() => window.extensionOptionDisposals), 1, 'switching away disposes mounted extension options exactly once');
+  assert.equal(await page.locator('#gradient-type-label').isVisible(), true, 'built-in options return for their tool');
+  await page.locator('[data-tool="browser-test-tool"]').click();
   await page.evaluate(() => window.unregisterTestTool());
   assert.equal(await page.locator('[data-tool="browser-test-tool"]').count(), 0, 'unregistered tool is removed from the toolbox');
+  assert.equal(await page.locator('#tool-extension-options').isHidden(), true, 'unregistering clears the extension option area');
+  assert.equal(await page.evaluate(() => window.extensionOptionDisposals), 2, 'unregistering a selected extension disposes its options exactly once');
+  await page.evaluate(() => {
+    window.repeatReentryCount = 0;
+    window.repeatReentryTargetCount = 0;
+    window.reenterOnRepeat = false;
+    window.unregisterRepeatReentryTarget = window.paintZ.registerTool({ id: 'repeat-reentry-target', label: '重复重入目标', select: () => window.repeatReentryTargetCount++ });
+    window.unregisterRepeatReentrySource = window.paintZ.registerTool({
+      id: 'repeat-reentry-source', label: '重复重入源',
+      select: () => {
+        window.repeatReentryCount++;
+        if (window.reenterOnRepeat) document.querySelector('[data-tool="repeat-reentry-target"]').click();
+      },
+    });
+  });
+  await page.locator('[data-tool="repeat-reentry-source"]').click();
+  await page.evaluate(() => { window.reenterOnRepeat = true; });
+  await page.locator('[data-tool="repeat-reentry-source"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'repeat-reentry-source', 'repeat-selection callbacks cannot replace the active extension through nested selection');
+  assert.deepEqual(await page.evaluate(() => [window.repeatReentryCount, window.repeatReentryTargetCount]), [2, 0], 'repeat-selection activation blocks nested extension callbacks');
+  await page.evaluate(() => { window.unregisterRepeatReentrySource(); window.unregisterRepeatReentryTarget(); });
+  await page.evaluate(() => {
+    window.repeatSelfRemovalCount = 0;
+    window.repeatSelfRemovalDisposals = 0;
+    window.unregisterRepeatSelfRemovalTool = window.paintZ.registerTool({
+      id: 'repeat-self-removal-tool', label: '重复自注销扩展', options: document.createElement('span'),
+      select: () => {
+        window.repeatSelfRemovalCount++;
+        if (window.repeatSelfRemovalCount === 2) window.unregisterRepeatSelfRemovalTool();
+      },
+      dispose: () => window.repeatSelfRemovalDisposals++,
+    });
+  });
+  await page.locator('[data-tool="repeat-self-removal-tool"]').click();
+  await page.locator('[data-tool="repeat-self-removal-tool"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'an active extension that unregisters during reselection falls back to the brush');
+  assert.equal(await page.locator('[data-tool="repeat-self-removal-tool"]').count(), 0, 'self-unregistration during reselection removes the extension button');
+  assert.equal(await page.evaluate(() => window.repeatSelfRemovalDisposals), 1, 'self-unregistration during reselection disposes mounted options exactly once');
+  await page.evaluate(() => {
+    window.repeatThrowingRemovalCount = 0;
+    window.repeatThrowingRemovalDisposals = 0;
+    window.unregisterRepeatThrowingRemovalTool = window.paintZ.registerTool({
+      id: 'repeat-throwing-removal-tool', label: '重复异常自注销扩展', options: document.createElement('span'),
+      select: () => {
+        window.repeatThrowingRemovalCount++;
+        if (window.repeatThrowingRemovalCount === 2) {
+          window.unregisterRepeatThrowingRemovalTool();
+          throw null;
+        }
+      },
+      dispose: () => window.repeatThrowingRemovalDisposals++,
+    });
+  });
+  await page.locator('[data-tool="repeat-throwing-removal-tool"]').click();
+  await page.locator('[data-tool="repeat-throwing-removal-tool"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'an extension that unregisters and throws during reselection falls back to the brush');
+  assert.equal(await page.locator('[data-tool="repeat-throwing-removal-tool"]').count(), 0, 'throwing self-unregistration removes the extension button');
+  assert.equal(await page.evaluate(() => window.repeatThrowingRemovalDisposals), 1, 'throwing self-unregistration disposes mounted options exactly once');
+  assert.match(await page.locator('#status').textContent(), /null/, 'throwing self-unregistration reports the callback failure');
+  const extensionRefreshCount = await page.evaluate(() => window.extensionEvents.length);
+  await page.evaluate(() => window.removeExtensionEventListener());
+  await page.evaluate(() => window.removeToolChangeListener());
+  await command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 2, bottom: 2, filled: true, color: '#000000' });
+  assert.equal(await page.evaluate(() => window.extensionEvents.length), extensionRefreshCount, 'event unsubscribe stops future notifications');
+  await page.evaluate(() => { window.unregisterThrowingTool = window.paintZ.registerTool({ id: 'throwing-browser-tool', label: '异常扩展', select: () => { throw null; } }); });
+  await page.locator('[data-tool="throwing-browser-tool"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'a failed extension callback leaves the prior tool selected');
+  assert.match(await page.locator('#status').textContent(), /null/, 'non-Error extension failures are reported in the status area');
+  await page.evaluate(() => window.unregisterThrowingTool());
+  await page.evaluate(() => {
+    window.throwingOptionsSelectionCount = 0;
+    window.unregisterThrowingOptionsTool = window.paintZ.registerTool({ id: 'throwing-options-tool', label: '异常选项扩展', select: () => window.throwingOptionsSelectionCount++, options: () => { throw new Error('intentional options failure'); } });
+  });
+  await page.locator('[data-tool="throwing-options-tool"]').click();
+  assert.equal(await page.evaluate(() => window.throwingOptionsSelectionCount), 0, 'an options factory failure does not run extension activation');
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'an options factory failure preserves the current tool');
+  await page.evaluate(() => window.unregisterThrowingOptionsTool());
+  await page.evaluate(() => {
+    window.stableActivationDisposals = 0;
+    window.unregisterStableActivationTool = window.paintZ.registerTool({
+      id: 'stable-activation-tool', label: '稳定激活扩展', select() {},
+      options: () => { const label = document.createElement('label'); label.textContent = '稳定设置'; return label; },
+      dispose: () => window.stableActivationDisposals++,
+    });
+    window.unregisterActiveThrowingOptionsTool = window.paintZ.registerTool({ id: 'active-throwing-options-tool', label: '活动异常选项扩展', select() {}, options: () => { throw new Error('active options failure'); } });
+    window.unregisterActiveThrowingSelectTool = window.paintZ.registerTool({ id: 'active-throwing-select-tool', label: '活动异常选择扩展', select: () => { throw new Error('active select failure'); }, options: document.createElement('span') });
+    window.invalidPresentationRejected = false;
+    try { window.paintZ.registerTool({ id: 'invalid-presentation-tool', label: '无效显示定义', shortcut: Symbol('invalid'), select() {} }); }
+    catch (error) { window.invalidPresentationRejected = error instanceof TypeError; }
+    const toolContainer = document.getElementById('tools');
+    const appendTool = toolContainer.append;
+    toolContainer.append = (...children) => {
+      if (children.some((child) => child.dataset?.tool === 'append-failure-tool')) throw new Error('intentional tool insertion failure');
+      return appendTool.apply(toolContainer, children);
+    };
+    window.failedToolInsertionRejected = false;
+    try { window.paintZ.registerTool({ id: 'append-failure-tool', label: '插入失败扩展', select() {} }); }
+    catch (error) { window.failedToolInsertionRejected = error.message === 'intentional tool insertion failure'; }
+    toolContainer.append = appendTool;
+    window.unregisterAppendFailureTool = window.paintZ.registerTool({ id: 'append-failure-tool', label: '插入重试扩展', select() {} });
+    window.unregisterInvalidOptionsTarget = window.paintZ.registerTool({
+      id: 'invalid-options-target-tool', label: '无效节点目标扩展', select() {},
+      options: document.implementation.createDocumentType('invalid-options', '', ''),
+    });
+  });
+  assert.equal(await page.evaluate(() => window.invalidPresentationRejected), true, 'invalid optional display fields are rejected before registration');
+  assert.equal(await page.locator('[data-tool="invalid-presentation-tool"]').count(), 0, 'a rejected display definition leaves no toolbox button behind');
+  assert.equal(await page.evaluate(() => window.failedToolInsertionRejected), true, 'a toolbox insertion failure is reported to the caller');
+  assert.equal(await page.locator('[data-tool="append-failure-tool"]').count(), 1, 'a failed registration can be retried without a stale extension entry');
+  await page.evaluate(() => window.unregisterAppendFailureTool());
+  await page.locator('[data-tool="stable-activation-tool"]').click();
+  await page.locator('[data-tool="active-throwing-options-tool"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stable-activation-tool', 'a failed options factory preserves the active extension');
+  assert.equal(await page.locator('#tool-extension-options').textContent(), '稳定设置', 'a failed options factory preserves active extension options');
+  assert.equal(await page.evaluate(() => window.stableActivationDisposals), 0, 'a failed options factory does not dispose active extension options');
+  await page.locator('[data-tool="active-throwing-select-tool"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stable-activation-tool', 'a failed select callback preserves the active extension');
+  assert.equal(await page.locator('#tool-extension-options').textContent(), '稳定设置', 'a failed select callback preserves active extension options');
+  assert.equal(await page.evaluate(() => window.stableActivationDisposals), 0, 'a failed select callback does not dispose active extension options');
+  await page.locator('[data-tool="invalid-options-target-tool"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stable-activation-tool', 'a DOM insertion failure preserves the previously active extension');
+  assert.equal(await page.locator('#tool-extension-options').textContent(), '稳定设置', 'a DOM insertion failure preserves the previous options node');
+  assert.equal(await page.evaluate(() => window.stableActivationDisposals), 0, 'a DOM insertion failure does not dispose previous extension options');
+  await page.evaluate(() => window.unregisterInvalidOptionsTarget());
+  await page.evaluate(() => {
+    customElements.define('self-unregistering-switch-options', class extends HTMLElement {
+      connectedCallback() { window.unregisterSelfUnregisteringSwitchTool(); }
+    });
+    window.unregisterSelfUnregisteringSwitchTool = window.paintZ.registerTool({
+      id: 'self-unregistering-switch-tool', label: '切换时自注销扩展', options: document.createElement('self-unregistering-switch-options'), select() {},
+    });
+  });
+  await page.locator('[data-tool="self-unregistering-switch-tool"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'an incoming extension that unregisters during mount falls back safely');
+  assert.equal(await page.evaluate(() => window.stableActivationDisposals), 1, 'a failed reentrant mount disposes the replaced extension options');
+  await page.evaluate(() => window.unregisterSelfUnregisteringSwitchTool());
+  await page.evaluate(() => { window.unregisterActiveThrowingOptionsTool(); window.unregisterActiveThrowingSelectTool(); window.unregisterStableActivationTool(); });
+  await page.evaluate(() => {
+    window.disposeTargetSelections = 0;
+    window.unregisterDisposeIncomingTarget = window.paintZ.registerTool({ id: 'dispose-incoming-target', label: '清理注销输入目标', select: () => window.disposeTargetSelections++, options: document.createElement('span') });
+    window.unregisterDisposeIncomingSource = window.paintZ.registerTool({
+      id: 'dispose-incoming-source', label: '清理注销输入源', select() {}, options: document.createElement('span'),
+      dispose: () => window.unregisterDisposeIncomingTarget(),
+    });
+  });
+  await page.locator('[data-tool="dispose-incoming-source"]').click();
+  await page.locator('[data-tool="dispose-incoming-target"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'disposing the prior tool can invalidate the incoming extension safely');
+  assert.equal(await page.locator('[data-tool="dispose-incoming-target"]').count(), 0, 'a target removed during disposal is not mounted');
+  assert.equal(await page.locator('#tool-extension-options').isHidden(), true, 'invalidated incoming options remain hidden');
+  await page.evaluate(() => window.unregisterDisposeIncomingSource());
+  await page.evaluate(() => {
+    customElements.define('self-removing-options', class extends HTMLElement {
+      connectedCallback() { window.unregisterMountReentryTool(); }
+    });
+    window.unregisterMountReentryTool = window.paintZ.registerTool({
+      id: 'mount-reentry-tool', label: '挂载重入扩展', select() {}, options: document.createElement('self-removing-options'),
+    });
+  });
+  await page.locator('[data-tool="mount-reentry-tool"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'options mount reentry cannot activate a removed extension');
+  assert.equal(await page.locator('[data-tool="mount-reentry-tool"]').count(), 0, 'options mount reentry removes the extension button');
+  assert.equal(await page.locator('#tool-extension-options').isHidden(), true, 'options mount reentry leaves the options area hidden');
+  await page.evaluate(() => {
+    window.unregisterThrowingDisposeTool = window.paintZ.registerTool({ id: 'throwing-dispose-tool', label: '清理异常扩展', select() {}, options: document.createElement('span'), dispose: () => { throw new Error('intentional dispose failure'); } });
+  });
+  await page.locator('[data-tool="throwing-dispose-tool"]').click();
+  await page.locator('[data-tool="stroke"]').click();
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('intentional dispose failure'));
+  await page.evaluate(() => window.unregisterThrowingDisposeTool());
+  await page.evaluate(() => {
+    window.reentrantDisposeCount = 0;
+    window.unregisterReentrantDisposeTool = window.paintZ.registerTool({
+      id: 'reentrant-dispose-tool', label: '重入清理扩展', select() {}, options: document.createElement('span'),
+      dispose: () => { window.reentrantDisposeCount++; window.unregisterReentrantDisposeTool(); },
+    });
+  });
+  await page.locator('[data-tool="reentrant-dispose-tool"]').click();
+  await page.locator('[data-tool="stroke"]').click();
+  assert.equal(await page.evaluate(() => window.reentrantDisposeCount), 1, 'reentrant unregister during dispose invokes cleanup only once');
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'reentrant cleanup leaves the built-in fallback selected');
+  await page.evaluate(() => {
+    window.reentrantActivationCount = 0;
+    window.unregisterReentrantActivationTarget = window.paintZ.registerTool({ id: 'reentrant-activation-target', label: '激活目标扩展', select: () => window.reentrantActivationCount++ });
+    window.unregisterReentrantActivationSource = window.paintZ.registerTool({
+      id: 'reentrant-activation-source', label: '激活源扩展', select: () => document.querySelector('[data-tool="reentrant-activation-target"]').click(),
+    });
+  });
+  await page.locator('[data-tool="reentrant-activation-source"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'reentrant-activation-source', 'nested selection during extension activation cannot replace the requested tool');
+  assert.equal(await page.evaluate(() => window.reentrantActivationCount), 0, 'nested extension activation is blocked during the outer activation');
+  await page.evaluate(() => { window.unregisterReentrantActivationSource(); window.unregisterReentrantActivationTarget(); });
+  await page.evaluate(() => {
+    window.unregisterDisposeTarget = window.paintZ.registerTool({ id: 'dispose-unregistered-target', label: '清理注销目标', select() {}, options: document.createElement('span') });
+    window.unregisterDisposeSource = window.paintZ.registerTool({
+      id: 'dispose-unregister-source', label: '清理注销源', select() {}, options: document.createElement('span'),
+      dispose: () => window.unregisterDisposeTarget(),
+    });
+  });
+  await page.locator('[data-tool="dispose-unregister-source"]').click();
+  await page.locator('[data-tool="dispose-unregistered-target"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'a target unregistered during prior-tool disposal falls back to a built-in tool');
+  assert.equal(await page.locator('[data-tool="dispose-unregistered-target"]').count(), 0, 'dispose-time unregistration removes the target button');
+  await page.evaluate(() => window.unregisterDisposeSource());
+  await page.evaluate(() => {
+    window.reentrantDisconnectCount = 0;
+    customElements.define('reentrant-disconnect-options', class extends HTMLElement {
+      disconnectedCallback() { document.querySelector('[data-tool="disconnect-reentry-target"]').click(); }
+    });
+    window.unregisterDisconnectTarget = window.paintZ.registerTool({ id: 'disconnect-reentry-target', label: '断开重入目标', select: () => window.reentrantDisconnectCount++ });
+    window.unregisterDisconnectSource = window.paintZ.registerTool({
+      id: 'disconnect-reentry-source', label: '断开重入源', select() {}, options: document.createElement('reentrant-disconnect-options'),
+    });
+  });
+  await page.locator('[data-tool="disconnect-reentry-source"]').click();
+  await page.locator('[data-tool="stroke"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'custom option disconnection cannot reenter tool selection');
+  assert.equal(await page.evaluate(() => window.reentrantDisconnectCount), 0, 'disconnect callbacks cannot activate another extension during cleanup');
+  await page.evaluate(() => { window.unregisterDisconnectSource(); window.unregisterDisconnectTarget(); });
+  await page.evaluate(() => {
+    window.reentrantSelectionCount = 0;
+    window.unregisterReentrantTargetTool = window.paintZ.registerTool({ id: 'reentrant-target-tool', label: '重入目标扩展', select: () => window.reentrantSelectionCount++, options: document.createElement('span') });
+    window.unregisterReentrantSelectorTool = window.paintZ.registerTool({
+      id: 'reentrant-selector-tool', label: '重入选择扩展', select() {}, options: document.createElement('span'),
+      dispose: () => document.querySelector('[data-tool="reentrant-target-tool"]').click(),
+    });
+  });
+  await page.locator('[data-tool="reentrant-selector-tool"]').click();
+  await page.locator('[data-tool="stroke"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'dispose callbacks cannot replace the tool currently being selected');
+  assert.equal(await page.evaluate(() => window.reentrantSelectionCount), 0, 'selection reentered during disposal is ignored');
+  await page.evaluate(() => { window.unregisterReentrantSelectorTool(); window.unregisterReentrantTargetTool(); });
+  await page.evaluate(() => {
+    window.selfRemovingDisposeCount = 0;
+    window.unregisterSelfRemovingTool = window.paintZ.registerTool({
+      id: 'self-removing-tool', label: '自注销扩展', select: () => window.unregisterSelfRemovingTool(),
+      options: document.createElement('span'), dispose: () => window.selfRemovingDisposeCount++,
+    });
+  });
+  await page.locator('[data-tool="self-removing-tool"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'an extension removed during select never becomes the active tool');
+  assert.equal(await page.locator('[data-tool="self-removing-tool"]').count(), 0, 'self-unregistration removes the extension button');
+  assert.equal(await page.evaluate(() => window.selfRemovingDisposeCount), 0, 'options from a failed activation are never disposed as mounted content');
+  await page.evaluate(() => window.removeThrowingRefresh = window.paintZ.on('refresh', () => { throw undefined; }));
+  await command({ op: 'rectangle', horizontal: 2, vertical: 2, right: 3, bottom: 3, filled: true, color: '#000000' });
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('undefined'));
+  await page.evaluate(() => window.removeThrowingRefresh());
+  await page.evaluate(() => {
+    window.refreshDispatchSnapshot = [];
+    window.removeSnapshotOuter = window.paintZ.on('refresh', () => {
+      window.refreshDispatchSnapshot.push('outer');
+      window.removeSnapshotLate = window.paintZ.on('refresh', () => window.refreshDispatchSnapshot.push('late'));
+    });
+  });
+  await command({ op: 'rectangle', horizontal: 3, vertical: 3, right: 4, bottom: 4, filled: true, color: '#000000' });
+  assert.deepEqual(await page.evaluate(() => window.refreshDispatchSnapshot), ['outer'], 'listeners registered during dispatch do not run in the same refresh event');
+  await page.evaluate(() => { window.removeSnapshotOuter(); window.removeSnapshotLate(); });
+  await page.evaluate(() => {
+    window.dispatchSnapshot = [];
+    window.removeDispatchOuter = window.paintZ.on('refresh', () => {
+      window.dispatchSnapshot.push('outer');
+      window.removeDispatchOuter();
+      window.removeDispatchInner();
+    });
+    window.removeDispatchInner = window.paintZ.on('refresh', () => window.dispatchSnapshot.push('inner'));
+  });
+  await command({ op: 'rectangle', horizontal: 4, vertical: 4, right: 5, bottom: 5, filled: true, color: '#000000' });
+  assert.deepEqual(await page.evaluate(() => window.dispatchSnapshot), ['outer'], 'a listener removed during dispatch does not run in the same refresh event');
+  await page.evaluate(() => {
+    window.unregisterSnapshotTool = window.paintZ.registerTool({
+      id: 'snapshot-dispatch-tool', label: '分发快照扩展', select() {},
+      options: document.createElement('span'),
+    });
+  });
+  await page.locator('[data-tool="snapshot-dispatch-tool"]').click();
+  await page.evaluate(() => {
+    window.toolChangeSnapshot = [];
+    window.removeToolChangeOuter = window.paintZ.on('tool-change', () => {
+      window.toolChangeSnapshot.push('outer');
+      window.removeToolChangeLate = window.paintZ.on('tool-change', () => window.toolChangeSnapshot.push('late'));
+    });
+  });
+  await page.locator('[data-tool="stroke"]').click();
+  assert.deepEqual(await page.evaluate(() => window.toolChangeSnapshot), ['outer'], 'tool-change listeners registered during dispatch do not run in the same event');
+  await page.evaluate(() => {
+    window.removeToolChangeOuter();
+    window.removeToolChangeLate();
+    window.toolChangeRemovalSnapshot = [];
+    window.removeToolChangeRemovalOuter = window.paintZ.on('tool-change', () => {
+      window.toolChangeRemovalSnapshot.push('outer');
+      window.removeToolChangeRemovalInner();
+    });
+    window.removeToolChangeRemovalInner = window.paintZ.on('tool-change', () => window.toolChangeRemovalSnapshot.push('inner'));
+  });
+  await page.locator('[data-tool="snapshot-dispatch-tool"]').click();
+  assert.deepEqual(await page.evaluate(() => window.toolChangeRemovalSnapshot), ['outer'], 'tool-change listeners removed during dispatch do not run later in the same event');
+  await page.evaluate(() => { window.removeToolChangeRemovalOuter(); window.unregisterSnapshotTool(); });
+  await page.evaluate(() => {
+    window.throwingDisconnectDisposals = 0;
+    customElements.define('throwing-disconnect-options', class extends HTMLElement {
+      disconnectedCallback() { throw new Error('disconnect boom'); }
+    });
+    window.unregisterThrowingDisconnectTool = window.paintZ.registerTool({
+      id: 'throwing-disconnect-tool', label: '断开异常扩展', select() {},
+      options: document.createElement('throwing-disconnect-options'),
+      dispose: () => window.throwingDisconnectDisposals++,
+    });
+    window.unregisterThrowingDisconnectNext = window.paintZ.registerTool({
+      id: 'throwing-disconnect-next', label: '断开异常下一扩展', select() {},
+      options: () => { const label = document.createElement('span'); label.textContent = '下一扩展设置'; return label; },
+    });
+  });
+  const errorsBeforeThrowingDisconnect = errors.length;
+  await page.locator('[data-tool="throwing-disconnect-tool"]').click();
+  await page.locator('[data-tool="throwing-disconnect-next"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'throwing-disconnect-next', 'a throwing disconnectedCallback does not block switching to the next tool');
+  assert.equal(await page.locator('#tool-extension-options').textContent(), '下一扩展设置', 'a throwing disconnectedCallback still clears disposed extension options before mounting the next tool');
+  assert.equal(await page.evaluate(() => window.throwingDisconnectDisposals), 1, 'dispose still runs when disconnectedCallback throws during a switch');
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(errors.slice(errorsBeforeThrowingDisconnect), ['disconnect boom'], 'a throwing disconnectedCallback is reported as an uncatchable DOM callback error during a switch');
+  errors.splice(errorsBeforeThrowingDisconnect);
+  await page.evaluate(() => {
+    window.throwingDisconnectDisposals = 0;
+    window.unregisterThrowingDisconnectSelf = window.paintZ.registerTool({
+      id: 'throwing-disconnect-self', label: '断开异常自清理扩展', select() {},
+      options: document.createElement('throwing-disconnect-options'),
+      dispose: () => window.throwingDisconnectDisposals++,
+    });
+  });
+  const errorsBeforeUnregisterThrowingDisconnect = errors.length;
+  await page.locator('[data-tool="throwing-disconnect-self"]').click();
+  await page.evaluate(() => window.unregisterThrowingDisconnectSelf());
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'unregistering with a throwing disconnectedCallback still falls back to the brush');
+  assert.equal(await page.evaluate(() => window.throwingDisconnectDisposals), 1, 'dispose still runs after a throwing disconnectedCallback');
+  assert.equal(await page.locator('#tool-extension-options').isHidden(), true, 'options stay hidden after a throwing disconnectedCallback during unregister');
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(errors.slice(errorsBeforeUnregisterThrowingDisconnect), ['disconnect boom'], 'a throwing disconnectedCallback is reported as an uncatchable DOM callback error during unregister');
+  errors.splice(errorsBeforeUnregisterThrowingDisconnect);
+  await page.evaluate(() => { window.unregisterThrowingDisconnectTool(); window.unregisterThrowingDisconnectNext(); });
   await command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 320, bottom: 240, filled: true, color: '#ff0000' });
   await page.waitForSelector('#history-list .history-preview');
   assert.ok(await page.locator('#history-list .history-preview').count() >= 2, 'History entries carry thumbnails');
@@ -1081,7 +1492,18 @@ try {
   const croppedHistory = (await state()).history_nodes;
   assert.equal(croppedHistory[0].width, 320);
   assert.equal(croppedHistory.at(-1).width, 160);
+  await page.evaluate(() => {
+    window.extensionDocumentChanges = [];
+    window.extensionBlurEvents = 0;
+    window.removeDocumentChangeListener = window.paintZ.on('document-change', (detail) => window.extensionDocumentChanges.push(detail));
+    window.removeBlurListener = window.paintZ.on('blur', () => window.extensionBlurEvents++);
+  });
   await page.locator('#tabs [role="tab"]').first().click();
+  assert.equal(await page.evaluate(() => window.extensionDocumentChanges.length), 1, 'document-change fires after selecting another document');
+  assert.equal(await page.evaluate(() => window.extensionDocumentChanges[0].index), 0, 'document-change reports the selected document index');
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  assert.equal(await page.evaluate(() => window.extensionBlurEvents), 1, 'blur lifecycle listeners receive window blur');
+  await page.evaluate(() => { window.removeDocumentChangeListener(); window.removeBlurListener(); });
   await page.locator('#tabs [role="tab"]').last().click();
   assert.deepEqual((await state()).history_nodes, croppedHistory);
   assert.equal(await page.locator('#history-list .history-preview').count(), croppedHistory.length);
