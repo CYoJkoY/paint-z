@@ -79,7 +79,10 @@ let pendingExtensionTool = null;
 let applyingPreferences = false;
 
 function emitExtensionEvent(name, detail) {
-  for (const listener of extensionListeners.get(name) ?? []) {
+  const listeners = extensionListeners.get(name);
+  if (!listeners) return;
+  for (const listener of [...listeners]) {
+    if (!listeners.has(listener)) continue;
     try { listener(detail); }
     catch (error) { queueMicrotask(() => status(`扩展事件 ${name} 出错：${extensionErrorMessage(error)}`, true)); }
   }
@@ -91,7 +94,8 @@ function extensionErrorMessage(error) {
 
 window.paintZ = {
   registerTool(definition) {
-    if (typeof definition?.id !== 'string' || !definition.id || typeof definition.select !== 'function' || (definition.options != null && typeof definition.options !== 'function' && !(definition.options instanceof Node))) throw new TypeError('工具扩展需要字符串 id 和 select()；options 必须是 DOM 节点或创建函数');
+    const options = definition?.options;
+    if (typeof definition?.id !== 'string' || !definition.id || typeof definition.select !== 'function' || (options !== null && options !== undefined && typeof options !== 'function' && !(options instanceof Node))) throw new TypeError('工具扩展需要字符串 id 和 select()；options 必须是 DOM 节点或创建函数');
     if (tools.some(([id]) => id === definition.id) || toolExtensions.some((item) => item.id === definition.id)) throw new Error(`工具 ${definition.id} 已存在`);
     toolExtensions.push(definition);
     const toolEntry = [definition.id, definition.label, definition.shortcut ?? '', definition.icon ?? '◆'];
@@ -130,17 +134,20 @@ function clearExtensionOptions() {
   disposingExtensionOptions = true;
   try {
     const container = element('tool-extension-options');
-    container.replaceChildren();
+    try { container.replaceChildren(); }
+    catch (error) { queueMicrotask(() => status(`扩展清理出错：${extensionErrorMessage(error)}`, true)); }
     container.hidden = true;
-    mounted.dispose?.();
+    if (mounted.dispose) {
+      try { mounted.dispose(); }
+      catch (error) { queueMicrotask(() => status(`扩展清理出错：${extensionErrorMessage(error)}`, true)); }
+    }
   }
-  catch (error) { queueMicrotask(() => status(`扩展清理出错：${extensionErrorMessage(error)}`, true)); }
   finally { disposingExtensionOptions = false; }
 }
 
 function extensionOptionsContent(extension) {
   const content = typeof extension.options === 'function' ? extension.options() : extension.options;
-  if (content != null && !(content instanceof Node)) throw new TypeError('工具扩展 options() 必须返回 DOM 节点');
+  if (content !== null && content !== undefined && !(content instanceof Node)) throw new TypeError('工具扩展 options() 必须返回 DOM 节点');
   return content;
 }
 
@@ -152,6 +159,9 @@ function attachExtensionOptions(extension, content) {
   try { container.replaceChildren(content); }
   catch (error) {
     if (mountedExtensionOptions === mounted) mountedExtensionOptions = null;
+    try { container.replaceChildren(); }
+    catch (cleanupError) { queueMicrotask(() => status(`扩展清理出错：${extensionErrorMessage(cleanupError)}`, true)); }
+    container.hidden = true;
     throw error;
   }
   if (mountedExtensionOptions !== mounted) return false;
@@ -851,30 +861,26 @@ function selectTool(tool) {
       return true;
     }
     const changed = currentTool !== tool;
-    let content;
-    let selectionError;
-    let selectionFailed = false;
-    let errorCaptured = false;
+    const previousExtension = toolExtensions.find((item) => item.id === currentTool);
+    let activationError;
+    let activated = false;
     let previousOptionsCleared = false;
     activatingExtensionTool = true;
     try {
-      if (!toolExtensions.includes(extension)) selectionFailed = true;
-      if (!selectionFailed) content = extensionOptionsContent(extension);
-      if (!selectionFailed && !toolExtensions.includes(extension)) selectionFailed = true;
-      if (!selectionFailed) extension.select();
-      if (!selectionFailed && !toolExtensions.includes(extension)) selectionFailed = true;
-      if (!selectionFailed) {
-        clearExtensionOptions();
-        previousOptionsCleared = true;
-        if (!toolExtensions.includes(extension)) selectionFailed = true;
+      const content = extensionOptionsContent(extension);
+      if (toolExtensions.includes(extension)) {
+        extension.select();
+        if (toolExtensions.includes(extension)) {
+          clearExtensionOptions();
+          previousOptionsCleared = true;
+          activated = toolExtensions.includes(extension) && attachExtensionOptions(extension, content) && toolExtensions.includes(extension);
+        }
       }
-      if (!selectionFailed && !attachExtensionOptions(extension, content)) selectionFailed = true;
-      if (!selectionFailed && !toolExtensions.includes(extension)) selectionFailed = true;
-    } catch (error) { selectionError = error; selectionFailed = true; errorCaptured = true; }
+    } catch (error) { activationError = { error }; }
     finally { activatingExtensionTool = false; }
-    if (selectionFailed) {
-      if (previousOptionsCleared) selectTool('stroke');
-      if (errorCaptured) status(`无法选择扩展工具：${extensionErrorMessage(selectionError)}`, true);
+    if (!activated) {
+      if (previousOptionsCleared || (previousExtension && !toolExtensions.includes(previousExtension))) selectTool('stroke');
+      if (activationError) status(`无法选择扩展工具：${extensionErrorMessage(activationError.error)}`, true);
       return false;
     }
     currentTool = tool;

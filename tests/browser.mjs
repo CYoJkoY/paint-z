@@ -760,6 +760,86 @@ try {
   await command({ op: 'rectangle', horizontal: 2, vertical: 2, right: 3, bottom: 3, filled: true, color: '#000000' });
   await page.waitForFunction(() => document.getElementById('status').textContent.includes('undefined'));
   await page.evaluate(() => window.removeThrowingRefresh());
+  await page.evaluate(() => {
+    window.refreshDispatchSnapshot = [];
+    window.removeSnapshotOuter = window.paintZ.on('refresh', () => {
+      window.refreshDispatchSnapshot.push('outer');
+      window.removeSnapshotLate = window.paintZ.on('refresh', () => window.refreshDispatchSnapshot.push('late'));
+    });
+  });
+  await command({ op: 'rectangle', horizontal: 3, vertical: 3, right: 4, bottom: 4, filled: true, color: '#000000' });
+  assert.deepEqual(await page.evaluate(() => window.refreshDispatchSnapshot), ['outer'], 'listeners registered during dispatch do not run in the same refresh event');
+  await page.evaluate(() => { window.removeSnapshotOuter(); window.removeSnapshotLate(); });
+  await page.evaluate(() => {
+    window.dispatchSnapshot = [];
+    window.removeDispatchOuter = window.paintZ.on('refresh', () => {
+      window.dispatchSnapshot.push('outer');
+      window.removeDispatchOuter();
+      window.removeDispatchInner();
+    });
+    window.removeDispatchInner = window.paintZ.on('refresh', () => window.dispatchSnapshot.push('inner'));
+  });
+  await command({ op: 'rectangle', horizontal: 4, vertical: 4, right: 5, bottom: 5, filled: true, color: '#000000' });
+  assert.deepEqual(await page.evaluate(() => window.dispatchSnapshot), ['outer'], 'a listener removed during dispatch does not run in the same refresh event');
+  await page.evaluate(() => {
+    window.unregisterSnapshotTool = window.paintZ.registerTool({
+      id: 'snapshot-dispatch-tool', label: '分发快照扩展', select() {},
+      options: document.createElement('span'),
+    });
+  });
+  await page.locator('[data-tool="snapshot-dispatch-tool"]').click();
+  await page.evaluate(() => {
+    window.toolChangeSnapshot = [];
+    window.removeToolChangeOuter = window.paintZ.on('tool-change', () => {
+      window.toolChangeSnapshot.push('outer');
+      window.removeToolChangeLate = window.paintZ.on('tool-change', () => window.toolChangeSnapshot.push('late'));
+    });
+  });
+  await page.locator('[data-tool="stroke"]').click();
+  assert.deepEqual(await page.evaluate(() => window.toolChangeSnapshot), ['outer'], 'tool-change listeners registered during dispatch do not run in the same event');
+  await page.evaluate(() => { window.removeToolChangeOuter(); window.removeToolChangeLate(); window.unregisterSnapshotTool(); });
+  await page.evaluate(() => {
+    window.throwingDisconnectDisposals = 0;
+    customElements.define('throwing-disconnect-options', class extends HTMLElement {
+      disconnectedCallback() { throw new Error('disconnect boom'); }
+    });
+    window.unregisterThrowingDisconnectTool = window.paintZ.registerTool({
+      id: 'throwing-disconnect-tool', label: '断开异常扩展', select() {},
+      options: document.createElement('throwing-disconnect-options'),
+      dispose: () => window.throwingDisconnectDisposals++,
+    });
+    window.unregisterThrowingDisconnectNext = window.paintZ.registerTool({
+      id: 'throwing-disconnect-next', label: '断开异常下一扩展', select() {},
+      options: () => { const label = document.createElement('span'); label.textContent = '下一扩展设置'; return label; },
+    });
+  });
+  const errorsBeforeThrowingDisconnect = errors.length;
+  await page.locator('[data-tool="throwing-disconnect-tool"]').click();
+  await page.locator('[data-tool="throwing-disconnect-next"]').click();
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'throwing-disconnect-next', 'a throwing disconnectedCallback does not block switching to the next tool');
+  assert.equal(await page.locator('#tool-extension-options').textContent(), '下一扩展设置', 'a throwing disconnectedCallback still clears disposed extension options before mounting the next tool');
+  assert.equal(await page.evaluate(() => window.throwingDisconnectDisposals), 1, 'dispose still runs when disconnectedCallback throws during a switch');
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(errors.slice(errorsBeforeThrowingDisconnect), ['disconnect boom'], 'a throwing disconnectedCallback is reported as an uncatchable DOM callback error during a switch');
+  errors.splice(errorsBeforeThrowingDisconnect);
+  await page.evaluate(() => {
+    window.throwingDisconnectDisposals = 0;
+    window.unregisterThrowingDisconnectSelf = window.paintZ.registerTool({
+      id: 'throwing-disconnect-self', label: '断开异常自清理扩展', select() {},
+      options: document.createElement('throwing-disconnect-options'),
+      dispose: () => window.throwingDisconnectDisposals++,
+    });
+  });
+  const errorsBeforeUnregisterThrowingDisconnect = errors.length;
+  await page.locator('[data-tool="throwing-disconnect-self"]').click();
+  await page.evaluate(() => window.unregisterThrowingDisconnectSelf());
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'unregistering with a throwing disconnectedCallback still falls back to the brush');
+  assert.equal(await page.evaluate(() => window.throwingDisconnectDisposals), 1, 'dispose still runs after a throwing disconnectedCallback');
+  assert.equal(await page.locator('#tool-extension-options').isHidden(), true, 'options stay hidden after a throwing disconnectedCallback during unregister');
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(errors.slice(errorsBeforeUnregisterThrowingDisconnect), ['disconnect boom'], 'a throwing disconnectedCallback is reported as an uncatchable DOM callback error during unregister');
+  errors.splice(errorsBeforeUnregisterThrowingDisconnect);
+  await page.evaluate(() => { window.unregisterThrowingDisconnectTool(); window.unregisterThrowingDisconnectNext(); });
   await command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 320, bottom: 240, filled: true, color: '#ff0000' });
   await page.waitForSelector('#history-list .history-preview');
   assert.ok(await page.locator('#history-list .history-preview').count() >= 2, 'History entries carry thumbnails');
