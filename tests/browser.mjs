@@ -236,12 +236,17 @@ try {
   });
   await page.mouse.move(bounds.x + 1, bounds.y + 1);
   await page.mouse.down();
-  await page.mouse.move(bounds.x + 18, bounds.y + 12, { steps: 4 });
   await page.waitForFunction(() => window.previewCommands.length === 1 && window.heldPreviewDispatches.length === 1);
   assert.equal(await page.evaluate(() => window.previewCommands.length), 1, 'only one preview is sent while the worker is busy');
+  for (const [horizontal, vertical] of [[bounds.x + 5, bounds.y + 4], [bounds.x + 10, bounds.y + 8], [bounds.x + 18, bounds.y + 12]]) {
+    await page.mouse.move(horizontal, vertical);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+  }
+  assert.equal(await page.evaluate(() => window.previewCommands.length), 1, 'pointer frames remain queued while the worker is busy');
   await page.evaluate(() => window.releaseHeldPreviewDispatch());
   await page.waitForFunction(() => window.previewCommands.length === 2 && window.heldPreviewDispatches.length === 1);
   assert.equal(await page.evaluate(() => window.previewCommands.length), 2, 'superseded pointer frames coalesce into the latest preview');
+  assert.deepEqual(await page.evaluate(() => window.previewCommands.at(-1).command.points.at(-1)), { horizontal: 18, vertical: 12, pressure: 1 }, 'the coalesced preview uses the latest pointer position');
   await page.evaluate(() => { window.holdPreviewDispatch = false; window.releaseHeldPreviewDispatch(); });
   await page.waitForFunction(() => window.previewResults === 2);
   await page.mouse.up();
