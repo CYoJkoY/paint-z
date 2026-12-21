@@ -92,8 +92,10 @@ window.paintZ = {
     tools.push(toolEntry);
     addToolButton(toolsElement, toolEntry);
     if (wasm && pendingExtensionTool === definition.id && currentTool === 'stroke') {
-      pendingExtensionTool = null;
-      selectTool(definition.id);
+      applyingPreferences = true;
+      try { selectTool(definition.id); }
+      finally { applyingPreferences = false; }
+      if (currentTool === definition.id) pendingExtensionTool = null;
     }
     return () => {
       const index = toolExtensions.indexOf(definition);
@@ -118,7 +120,7 @@ window.paintZ = {
 function clearExtensionOptions() {
   if (!mountedExtensionOptions) return;
   try { mountedExtensionOptions.dispose?.(); }
-  catch (error) { status(`扩展清理出错：${error.message}`, true); }
+  catch (error) { queueMicrotask(() => status(`扩展清理出错：${error.message}`, true)); }
   mountedExtensionOptions = null;
   const container = element('tool-extension-options');
   container.replaceChildren();
@@ -1537,9 +1539,12 @@ function applyPreferences() {
   }
   if (Number.isFinite(stored.zoom)) setZoom(stored.zoom);
   const tool = tools.find(([value]) => value === stored.tool);
-  pendingExtensionTool = tool ? null : stored.tool;
+  pendingExtensionTool = toolExtensions.some((extension) => extension.id === stored.tool) ? stored.tool : (tool ? null : stored.tool);
   applyingPreferences = true;
-  try { selectTool(tool ? tool[0] : 'stroke'); }
+  try {
+    selectTool(tool ? tool[0] : 'stroke');
+    if (tool && currentTool === tool[0]) pendingExtensionTool = null;
+  }
   finally { applyingPreferences = false; }
 }
 
@@ -1827,8 +1832,8 @@ try {
   curveEditor = createCurveEditor({ element, wasm, resultBytes, check, withInput, onInput: effectsPreview, histogram: () => histogramBins });
   sessionDatabase = await openSessionDatabase();
   const recovered = await restoreSession();
+  Object.assign(window.paintZ, { command, getState: () => structuredClone(state), getTool: () => currentTool });
   refresh(); renderTabs(); applyPreferences();
   if (recovered) status('已恢复上次编辑会话');
   else scheduleSessionSave();
-  Object.assign(window.paintZ, { command, getState: () => structuredClone(state), getTool: () => currentTool });
 } catch (error) { status(`${error.message} · 请通过 HTTP 打开，而不是双击 HTML`, true); }

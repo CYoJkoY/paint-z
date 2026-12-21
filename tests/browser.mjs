@@ -87,12 +87,21 @@ try {
   await page.waitForFunction(() => typeof window.paintZ?.registerTool === 'function');
   await page.evaluate(() => {
     window.earlyExtensionSelections = 0;
+    window.initialRefreshStates = [];
+    window.removeInitialRefreshListener = window.paintZ.on('refresh', () => window.initialRefreshStates.push(window.paintZ.getState().width));
     window.unregisterEarlyExtension = window.paintZ.registerTool({ id: 'early-browser-test-tool', label: '早期扩展', select: () => window.earlyExtensionSelections++ });
   });
   resumeWasmRequest();
   await page.waitForFunction(() => typeof window.paintZ?.getState === 'function');
+  assert.deepEqual(await page.evaluate(() => window.initialRefreshStates), [800], 'pre-initialization refresh listeners can read editor state');
+  await page.evaluate(() => window.removeInitialRefreshListener());
   const state = () => page.evaluate(() => window.paintZ.getState());
   const command = (operation) => page.evaluate((operation) => window.paintZ.command(operation), operation);
+  await page.evaluate(() => {
+    window.unregisterFailedLateExtension = window.paintZ.registerTool({ id: 'late-browser-test-tool', label: '晚注册扩展', select: () => { throw new Error('first registration must fail'); } });
+  });
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'a failed late extension activation keeps the brush selected');
+  await page.evaluate(() => window.unregisterFailedLateExtension());
   await page.evaluate(() => {
     window.lateExtensionSelections = 0;
     window.unregisterLateExtension = window.paintZ.registerTool({ id: 'late-browser-test-tool', label: '晚注册扩展', select: () => window.lateExtensionSelections++ });
@@ -524,12 +533,13 @@ try {
   assert.ok(await page.evaluate(() => window.extensionEvents.includes('refresh')), 'refresh lifecycle listeners receive editor refreshes');
   await page.locator('[data-tool="gradient"]').click();
   assert.equal(await page.locator('#tool-extension-options').isHidden(), true, 'extension options hide when switching to a built-in tool');
+  assert.equal(await page.evaluate(() => window.extensionOptionDisposals), 1, 'switching away disposes mounted extension options exactly once');
   assert.equal(await page.locator('#gradient-type-label').isVisible(), true, 'built-in options return for their tool');
   await page.locator('[data-tool="browser-test-tool"]').click();
   await page.evaluate(() => window.unregisterTestTool());
   assert.equal(await page.locator('[data-tool="browser-test-tool"]').count(), 0, 'unregistered tool is removed from the toolbox');
   assert.equal(await page.locator('#tool-extension-options').isHidden(), true, 'unregistering clears the extension option area');
-  assert.ok(await page.evaluate(() => window.extensionOptionDisposals > 0), 'unregistering disposes mounted extension options');
+  assert.equal(await page.evaluate(() => window.extensionOptionDisposals), 2, 'unregistering a selected extension disposes its options exactly once');
   const extensionRefreshCount = await page.evaluate(() => window.extensionEvents.length);
   await page.evaluate(() => window.removeExtensionEventListener());
   await page.evaluate(() => window.removeToolChangeListener());
@@ -548,6 +558,13 @@ try {
   assert.equal(await page.evaluate(() => window.throwingOptionsSelectionCount), 0, 'an options factory failure does not run extension activation');
   assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'an options factory failure preserves the current tool');
   await page.evaluate(() => window.unregisterThrowingOptionsTool());
+  await page.evaluate(() => {
+    window.unregisterThrowingDisposeTool = window.paintZ.registerTool({ id: 'throwing-dispose-tool', label: '清理异常扩展', select() {}, options: document.createElement('span'), dispose: () => { throw new Error('intentional dispose failure'); } });
+  });
+  await page.locator('[data-tool="throwing-dispose-tool"]').click();
+  await page.locator('[data-tool="stroke"]').click();
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('intentional dispose failure'));
+  await page.evaluate(() => window.unregisterThrowingDisposeTool());
   await page.evaluate(() => window.removeThrowingRefresh = window.paintZ.on('refresh', () => { throw new Error('intentional refresh listener failure'); }));
   await command({ op: 'rectangle', horizontal: 2, vertical: 2, right: 3, bottom: 3, filled: true, color: '#000000' });
   await page.waitForFunction(() => document.getElementById('status').textContent.includes('intentional refresh listener failure'));
