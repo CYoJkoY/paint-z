@@ -957,7 +957,9 @@ test "pixelate block processing matches the pixel reference across tiles and sel
     var generator: std.Random.DefaultPrng = .init(71);
     const random = generator.random();
     for (0..height) |row| for (0..width) |column| {
-        try source.set(@intCast(column), @intCast(row), Color.rgba(random.int(u8), random.int(u8), random.int(u8), random.int(u8)));
+        if (column / tile_side != 1 or row / tile_side != 0) {
+            try source.set(@intCast(column), @intCast(row), Color.rgba(random.int(u8), random.int(u8), random.int(u8), random.int(u8)));
+        }
         try selection.mask.set(@intCast(column), @intCast(row), Color.rgba(0, 0, 0, random.int(u8)));
     };
     var source_before = try source.clone();
