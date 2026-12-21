@@ -962,8 +962,11 @@ test "pixelate block processing matches the pixel reference across tiles and sel
         }
         try selection.mask.set(@intCast(column), @intCast(row), Color.rgba(0, 0, 0, random.int(u8)));
     };
-    var source_before = try source.clone();
-    defer source_before.deinit();
+    const source_before = try std.testing.allocator.alloc(Color, width * height);
+    defer std.testing.allocator.free(source_before);
+    for (0..height) |row| for (0..width) |column| {
+        source_before[row * width + column] = source.get(@intCast(column), @intCast(row));
+    };
     for ([_]u8{ 1, 8, 31, 32 }) |radius| {
         var actual = try apply(source, .pixelate, .{ .radius = radius }, &selection);
         defer actual.deinit();
@@ -984,9 +987,9 @@ test "pixelate block processing matches the pixel reference across tiles and sel
             try std.testing.expect(unselected.get(horizontal, vertical).eql(sample));
         };
     }
-    for (source.tiles, source_before.tiles) |current, before| {
-        try std.testing.expect(current == before);
-    }
+    for (0..height) |row| for (0..width) |column| {
+        try std.testing.expect(source.get(@intCast(column), @intCast(row)).eql(source_before[row * width + column]));
+    };
 }
 
 test "box blur matches the square neighbourhood reference across tiles" {
