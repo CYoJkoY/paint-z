@@ -304,9 +304,10 @@ try {
     const historyId = (await state()).history_id;
     const undoCount = (await state()).undo;
     const previewCount = await page.evaluate(() => window.previewCommands.length);
-    await page.mouse.move(interior.x, interior.y);
+    const start = tool === 'perspective' ? corner : interior;
+    await page.mouse.move(start.x, start.y);
     await page.mouse.down({ button: 'middle' });
-    await page.mouse.move(interior.x - 30, interior.y - 25, { steps: 4 });
+    await page.mouse.move(start.x - 30, start.y - 25, { steps: 4 });
     await page.mouse.up({ button: 'middle' });
     const afterPan = await viewportScroll();
     assert.ok(afterPan[0] > beforePan[0] && afterPan[1] > beforePan[1], `Middle-drag pans the canvas with ${tool} active`);
@@ -317,6 +318,22 @@ try {
     assert.equal(await page.evaluate(() => window.panCanvasWrites), 0, 'A clean middle-drag does not rewrite committed canvas pixels');
     await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
   }
+  await page.locator('[data-tool="stroke"]').click();
+  await page.evaluate(() => { window.activeTestPointer = null; document.getElementById('overlay').addEventListener('pointerdown', (event) => { window.activeTestPointer = event.pointerId; }, { once: true }); });
+  const historyIdBeforeExtraButton = (await state()).history_id;
+  const undoBeforeExtraButton = (await state()).undo;
+  const previewResultsBeforeExtraButton = await page.evaluate(() => window.previewResults);
+  await page.mouse.move(interior.x, interior.y);
+  await page.mouse.down();
+  await page.mouse.move(interior.x + 12, interior.y + 8, { steps: 2 });
+  await page.waitForFunction((previous) => window.previewResults > previous, previewResultsBeforeExtraButton);
+  await page.evaluate(() => document.getElementById('overlay').dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: window.activeTestPointer, button: 1, buttons: 1 })));
+  assert.equal((await state()).history_id, historyIdBeforeExtraButton, 'Releasing the middle button does not end an active stroke');
+  assert.equal((await state()).undo, undoBeforeExtraButton, 'Releasing the middle button does not add an undo step');
+  await page.mouse.move(interior.x + 24, interior.y + 16, { steps: 2 });
+  await page.mouse.up();
+  assert.equal((await state()).undo, undoBeforeExtraButton + 1, 'The initiating left-button release commits the active stroke');
+  await command({ op: 'undo' });
   await page.evaluate(() => { delete document.getElementById('canvas').getContext('2d').putImageData; });
   await page.locator('[data-tool="perspective"]').click();
   await page.mouse.move(corner.x, corner.y);

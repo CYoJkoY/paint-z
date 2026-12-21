@@ -909,7 +909,7 @@ overlay.addEventListener('pointerdown', (event) => {
     event.preventDefault();
     if (!wasm || gesture) return;
     overlay.setPointerCapture(event.pointerId);
-    gesture = { pan: true, pointer: event.pointerId, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+    gesture = { pan: true, pointer: event.pointerId, button: event.button, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
     overlay.style.cursor = 'grabbing';
     return;
   }
@@ -920,7 +920,7 @@ overlay.addEventListener('pointerdown', (event) => {
   const start = point(event);
   if (spaceDown || currentTool === 'hand') {
     overlay.setPointerCapture(event.pointerId);
-    gesture = { pan: true, pointer: event.pointerId, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+    gesture = { pan: true, pointer: event.pointerId, button: event.button, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
     overlay.style.cursor = 'grabbing';
     return;
   }
@@ -982,7 +982,7 @@ overlay.addEventListener('pointerdown', (event) => {
   if (gradientOptions) Object.assign(settings, { color: gradientOptions.color, secondary: gradientOptions.secondary, gradient_kind: gradientOptions.gradient_kind });
   const overlayPath = brushPathTools.has(currentTool) || currentTool === 'select_lasso' ? new Path2D() : null;
   overlayPath?.moveTo(start.horizontal, start.vertical);
-  gesture = { pointer: event.pointerId, tool: currentTool, operation: tonalBurn ? 'burn' : currentTool, points, overlayPath, settings, gradientHandle, gradientOptions, bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, gridColumns: gridSubdivision, gridRows: gridSubdivision, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey && !tonalDirection ? 'subtract' : event.shiftKey ? 'add' : element('combine').value, previewSession: ++previewSession, previewPointCount: 0 };
+  gesture = { pointer: event.pointerId, button: event.button, tool: currentTool, operation: tonalBurn ? 'burn' : currentTool, points, overlayPath, settings, gradientHandle, gradientOptions, bounds: state.bounds, perspectiveHandle, perspectiveCorners: rectangleCorners(transformBounds), gridHandle, gridPoints, gridColumns: gridSubdivision, gridRows: gridSubdivision, combine: event.shiftKey && event.altKey ? 'intersect' : event.altKey && !tonalDirection ? 'subtract' : event.shiftKey ? 'add' : element('combine').value, previewSession: ++previewSession, previewPointCount: 0 };
   queuePreview();
 });
 
@@ -1022,6 +1022,11 @@ overlay.addEventListener('pointerleave', () => { hoverPosition = null; queueOver
 
 function endGesture(event, cancel = false) {
   if (!gesture || (event && event.pointerId !== gesture.pointer)) return;
+  if (event?.type === 'pointerup' && event.button !== gesture.button) return;
+  if (event?.type === 'lostpointercapture' && (event.buttons & (1 << gesture.button))) {
+    overlay.setPointerCapture(gesture.pointer);
+    return;
+  }
   if (frame) { cancelAnimationFrame(frame); frame = 0; }
   const operation = gesture.pan ? null : gestureCommand();
   const completedGesture = gesture;
