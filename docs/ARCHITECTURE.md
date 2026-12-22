@@ -61,6 +61,18 @@ aspect-preserving base64 RGBA thumbnail per non-group layer, produced by
 `transform.thumbnail` (a bilinear resize). Group rows omit it because they hold
 no pixels of their own.
 
+The layer list uses a roving tab index: only the active row has `tabIndex`
+`0` and `aria-current="true"`, while every other row is `tabIndex="-1"`, so the
+list is a single Tab stop. With a row focused, `ArrowUp` and `ArrowDown` select
+the previous or next row in display order (clamped at the ends), `Home` and
+`End` select the top and bottom rows, and `Enter` or `Space` selects the row.
+Each selection moves focus with the active row, and the list's own key handler
+ignores events targeted at the visibility button. The visibility button stays
+keyboard reachable; `Enter` and `Space` on it toggle only that layer's
+visibility through a `.layer` command with `select: false`, so the active layer
+does not change. The help dialog lists these shortcuts and `tests/browser.mjs`
+covers them. This is a usability change with no speedup claim.
+
 Named brush presets (diameter, hardness, opacity) live in browser
 `localStorage` under `paint-z.brush-presets`; they configure the tool options
 only and never enter the document or its history.
@@ -622,7 +634,11 @@ child layers are no longer separately editable in Paint.NET.
   a history transaction.
 - `src/frontend.zig` turns a JSON `Command` into an `Operation` on a `Session`
   (editor plus clipboard), which keeps the browser and tests on the same code
-  paths as the CLI. `Session.importLayers(bytes)` decodes through the shared
+  paths as the CLI. A `.layer` command updates the layer at `index` (or the
+  active layer when `index` is omitted); `select` defaults to `true` and
+  makes that layer active, while `select: false` edits name, visibility,
+  lock, parent, blend mode, opacity or clipping without changing the active
+  layer. `Session.importLayers(bytes)` decodes through the shared
   format registry, appends copied layer metadata and sparse pixel tiles bounded
   by target-sized layer surfaces inside one editor transaction. If a negative
   accumulated layer/group offset would clip pixels that should appear on the
