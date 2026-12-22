@@ -124,7 +124,7 @@ try {
     Math.round(document.querySelector('.inspector').getBoundingClientRect().width),
     Math.round(document.querySelector('.workbench').getBoundingClientRect().width),
   ]), [60, 116, 214], 'phone layout preserves a wider canvas workspace by compacting the inspector');
-  const inspectorToggle = page.getByRole('checkbox', { name: '收起面板' });
+  const inspectorToggle = page.getByRole('checkbox', { name: '折叠面板' });
   const inspectorLayers = page.locator('.layers-section');
   assert.ok(await inspectorLayers.isVisible(), 'the inspector is expanded by default on phones');
   await inspectorToggle.press('Space');
@@ -158,6 +158,12 @@ try {
   await assertPhoneControlsFit(390, 844, '390px phone layout keeps layer actions and canvas controls reachable without horizontal overflow');
   await assertPhoneControlsFit(320, 640, '320px phone layout keeps layer actions and canvas controls reachable without horizontal overflow');
   assert.ok(await page.locator('#grid').isVisible(), 'the pixel grid remains available in the compact canvas bar');
+  await inspectorToggle.check();
+  assert.deepEqual(await page.evaluate(() => [
+    Math.round(document.querySelector('.inspector').getBoundingClientRect().width),
+    Math.round(document.querySelector('.workbench').getBoundingClientRect().width),
+  ]), [44, 216], 'the inspector collapse control reclaims workspace width at the smallest phone width');
+  await inspectorToggle.uncheck();
   await assertPhoneControlsFit(481, 720, '481px narrow tablet layout keeps canvas controls reachable without horizontal overflow');
   await inspectorToggle.check();
   assert.deepEqual(await page.evaluate(() => [
