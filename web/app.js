@@ -684,8 +684,12 @@ function drawOverlay() {
   }
   if (currentTool === 'gradient' && (gradientHandles || gesture?.tool === 'gradient') && (!gesture || gesture.pan || gesture.tool === 'gradient')) {
     const activePoints = gesture?.tool === 'gradient' ? gesture.points : null;
-    const start = activePoints ? activePoints[0] : gradientHandles.start;
-    const end = activePoints ? activePoints.at(-1) : gradientHandles.end;
+    const start = activePoints
+      ? { horizontal: Math.round(activePoints[0].horizontal), vertical: Math.round(activePoints[0].vertical) }
+      : gradientHandles.start;
+    const end = activePoints
+      ? { horizontal: Math.round(activePoints.at(-1).horizontal), vertical: Math.round(activePoints.at(-1).vertical) }
+      : gradientHandles.end;
     overlayContext.strokeStyle = '#d23e36';
     overlayContext.fillStyle = '#fff';
     overlayContext.setLineDash([5 / zoom, 3 / zoom]);
@@ -1301,12 +1305,11 @@ function endGesture(event, cancel = false) {
     };
     const committed = command(operation);
     if (!committed) {
-      if (completedGesture.tool === 'gradient') gradientHandles = completedGesture.gradientHandle ? previousGradientHandles : null;
+      if (completedGesture.tool === 'gradient') gradientHandles = previousGradientHandles;
       drawOverlay();
     }
   }
   else {
-    if (cancel && completedGesture.tool === 'gradient' && !completedGesture.gradientHandle) gradientHandles = null;
     if (!completedGesture.pan || displayedPreviewRegion) restoreImage();
     drawOverlay();
   }

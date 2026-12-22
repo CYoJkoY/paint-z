@@ -690,7 +690,7 @@ child layers are no longer separately editable in Paint.NET.
   their live endpoints and keep completed handles editable. Pixel moves show
   the translated or transformed outline, while perspective and grid-warp
   gestures redraw their live corners or mesh points. Escape invalidates the
-  preview, clears a newly started live gradient, restores the committed image,
+  preview, restores any previous gradient handles and the committed image,
   and leaves history unchanged; pointer release uses the same operation as the
   final overlay geometry.
   On release, the selection core sorts edge crossings per intersecting row and
