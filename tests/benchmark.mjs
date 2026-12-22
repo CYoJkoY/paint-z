@@ -750,14 +750,22 @@ if (process.argv.includes('--selection-grow-ab')) {
 }
 
 if (process.argv.includes('--contiguous-fill-ab')) {
+  const baselineIdentity = {
+    commit: 'f6e752d06e0f5cfae9a003ab7228d38366671dd8',
+    wasmSha256: '8060402805f81301ba311e230189729526b57dce91c1251df79c369f8b46fd2c',
+  };
   const baselinePath = process.env.PAINTZ_CONTIGUOUS_BASELINE_WASM;
   if (!baselinePath) throw new Error('PAINTZ_CONTIGUOUS_BASELINE_WASM is required');
   const baselineCommit = process.env.PAINTZ_CONTIGUOUS_BASELINE_COMMIT;
-  if (!baselineCommit || !/^[0-9a-f]{40}$/i.test(baselineCommit)) {
-    throw new Error('PAINTZ_CONTIGUOUS_BASELINE_COMMIT must be the full 40-character source commit');
+  if (baselineCommit !== baselineIdentity.commit) {
+    throw new Error(`PAINTZ_CONTIGUOUS_BASELINE_COMMIT must be ${baselineIdentity.commit}`);
   }
   const baselineBytes = await readFile(baselinePath);
-  process.stdout.write(`baseline source=${baselineCommit} wasmSha256=${createHash('sha256').update(baselineBytes).digest('hex')}\n`);
+  const baselineSha256 = createHash('sha256').update(baselineBytes).digest('hex');
+  if (baselineSha256 !== baselineIdentity.wasmSha256) {
+    throw new Error(`Baseline Wasm SHA-256 mismatch: expected ${baselineIdentity.wasmSha256}, received ${baselineSha256}`);
+  }
+  process.stdout.write(`baseline source=${baselineCommit} wasmSha256=${baselineSha256}\n`);
   process.stdout.write(`candidate wasm=${wasmPath} wasmSha256=${createHash('sha256').update(wasmBytes).digest('hex')}\n`);
   const baselineModule = await WebAssembly.compile(baselineBytes);
   if (await benchmarkContiguousFillModules(baselineModule, wasmModule) < 7) process.exitCode = 1;
