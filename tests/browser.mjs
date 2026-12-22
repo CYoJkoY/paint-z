@@ -140,12 +140,14 @@ try {
     const actions = document.querySelector('.layer-actions');
     const bar = document.querySelector('.canvas-bar');
     const viewport = document.querySelector('#viewport');
+    const page = document.documentElement;
     const actionButtonsFit = [...actions.children].every((button) => button.getBoundingClientRect().right <= actions.getBoundingClientRect().right);
     const toolbox = document.querySelector('.toolbox');
     const toolButtonsFit = [...toolbox.querySelectorAll('button[data-tool]')].every((button) => button.getBoundingClientRect().left >= toolbox.getBoundingClientRect().left && button.getBoundingClientRect().right <= toolbox.getBoundingClientRect().right && button.getBoundingClientRect().width >= 36);
     return {
       layerActionsFit: actions.scrollWidth <= actions.clientWidth && actionButtonsFit,
       canvasBarFits: bar.scrollWidth <= bar.clientWidth,
+      pageFits: page.scrollWidth <= page.clientWidth,
       viewportVisible: viewport.clientWidth > 0,
       toolboxFits: toolbox.scrollWidth <= toolbox.clientWidth && toolButtonsFit,
     };
@@ -153,7 +155,7 @@ try {
   const assertPhoneControlsFit = async (width, height, label) => {
     await page.setViewportSize({ width, height });
     const layout = await phoneControlsFit();
-    assert.ok(layout.layerActionsFit && layout.canvasBarFits && layout.viewportVisible && layout.toolboxFits, `${label}: ${JSON.stringify(layout)}`);
+    assert.ok(layout.layerActionsFit && layout.canvasBarFits && layout.pageFits && layout.viewportVisible && layout.toolboxFits, `${label}: ${JSON.stringify(layout)}`);
   };
   await assertPhoneControlsFit(390, 844, '390px phone layout keeps layer actions and canvas controls reachable without horizontal overflow');
   await assertPhoneControlsFit(320, 640, '320px phone layout keeps layer actions and canvas controls reachable without horizontal overflow');
@@ -173,6 +175,12 @@ try {
   await page.setViewportSize({ width: 1440, height: 960 });
   assert.ok(await inspectorLayers.isVisible(), 'the inspector is visible on desktop even if it was collapsed on tablet');
   assert.ok(await page.locator('#inspector-toggle').isHidden(), 'desktop keeps the narrow-screen control out of its layout');
+  assert.deepEqual(await page.evaluate(() => [
+    Math.round(document.querySelector('.toolbox').getBoundingClientRect().width),
+    Math.round(document.querySelector('.workbench').getBoundingClientRect().width),
+    Math.round(document.querySelector('.inspector').getBoundingClientRect().width),
+  ]), [72, 1114, 254], 'desktop retains its original inspector and workspace geometry');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), 'desktop layout has no page-wide horizontal overflow');
   await page.setViewportSize({ width: 320, height: 640 });
   await inspectorToggle.uncheck();
   await page.locator('[data-tool="grid_warp"]').click();
