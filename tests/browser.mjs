@@ -353,6 +353,7 @@ try {
     await page.mouse.move(horizontal, vertical);
     await page.evaluate(() => new Promise(requestAnimationFrame));
   }
+  assert.ok(await overlayHasInk(0, 0, 30, 25), 'Perspective shows live corners while dragging');
   assert.equal(await page.evaluate(() => window.previewCommands.length), 1, 'pointer frames remain queued while the worker is busy');
   await page.evaluate(() => window.releaseHeldPreviewDispatch());
   await page.waitForFunction(() => window.previewCommands.length === 2 && window.heldPreviewDispatches.length === 1);
@@ -620,6 +621,18 @@ try {
     assert.equal((await state()).undo, beforeCancel + 1, `${tool} release commits its operation`);
     await command({ op: 'undo' });
   }
+  await command({ op: 'select_rectangle', horizontal: 30, vertical: 30, right: 150, bottom: 130 });
+  await page.locator('[data-tool="move_selection"]').click();
+  await page.mouse.move(bounds.x + 60, bounds.y + 60);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 82, bounds.y + 74, { steps: 3 });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.ok(await overlayHasInk(48, 42, 150, 120), 'Move selection shows a live transformed outline and handles');
+  const beforeMoveCancel = (await state()).undo;
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.equal((await state()).undo, beforeMoveCancel, 'Cancelling a move keeps history unchanged');
+  await command({ op: 'undo' });
   await page.evaluate(() => window.restoreLivePathCounter());
   await page.evaluate(() => {
     window.unregisterCursorCheckTool = window.paintZ.registerTool({ id: 'cursor-check-tool', label: '光标检查扩展', select() {}, options: document.createElement('span'), cursor: 'help' });
@@ -1719,6 +1732,8 @@ try {
   await page.mouse.move(gridBounds.x + 21, gridBounds.y + 21);
   await page.mouse.down();
   await page.mouse.move(gridBounds.x + 25, gridBounds.y + 21, { steps: 4 });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.ok(await overlayHasInk(18, 18, 14, 10), 'Grid warp shows live mesh points while dragging');
   await page.mouse.up();
   assert.equal((await state()).undo, 2, 'grid warp commits a reversible mesh transform');
   const warpHistory = (await state()).history_nodes;

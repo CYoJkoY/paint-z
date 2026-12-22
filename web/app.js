@@ -729,7 +729,7 @@ function drawOverlay() {
         overlayContext.stroke();
       }
     } else overlayContext.strokeRect(left, top, right - left, bottom - top);
-    const handles = corners ? corners.map(([horizontal, vertical]) => ({ horizontal, vertical })) : grid ? grid : selectionHandles(bounds);
+    const handles = corners ? (currentTool === 'perspective' ? corners.map(([horizontal, vertical]) => ({ horizontal, vertical })) : liveMoveHandles(bounds, corners)) : grid ? grid : selectionHandles(bounds);
     for (const { horizontal, vertical } of handles) {
       overlayContext.beginPath();
       overlayContext.arc(horizontal, vertical, (currentTool === 'perspective' ? 5 : 4) / zoom, 0, Math.PI * 2);
@@ -1007,8 +1007,8 @@ function liveMoveCorners(bounds) {
   const end = gesture.points.at(-1);
   const start = gesture.points[0];
   if (!transformCorner) {
-    const horizontal = end.horizontal - start.horizontal;
-    const vertical = end.vertical - start.vertical;
+    const horizontal = Math.round(end.horizontal - start.horizontal);
+    const vertical = Math.round(end.vertical - start.vertical);
     return initial.map(([x, y]) => [x + horizontal, y + vertical]);
   }
   const width = bounds.right - bounds.left;
@@ -1052,6 +1052,22 @@ function liveMoveCorners(bounds) {
     const localX = (x - center.horizontal) * scaleX;
     const localY = (y - center.vertical) * scaleY;
     return [translatedCenter.horizontal + localX * cosine - localY * sine, translatedCenter.vertical + localX * sine + localY * cosine];
+  });
+}
+
+function liveMoveHandles(bounds, corners) {
+  const width = bounds.right - bounds.left;
+  const height = bounds.bottom - bounds.top;
+  const topLeft = corners[0];
+  const horizontalBasis = [corners[1][0] - topLeft[0], corners[1][1] - topLeft[1]];
+  const verticalBasis = [corners[3][0] - topLeft[0], corners[3][1] - topLeft[1]];
+  return selectionHandles(bounds).map(({ horizontal, vertical }) => {
+    const horizontalRatio = width ? (horizontal - bounds.left) / width : 0;
+    const verticalRatio = height ? (vertical - bounds.top) / height : 0;
+    return {
+      horizontal: topLeft[0] + horizontalBasis[0] * horizontalRatio + verticalBasis[0] * verticalRatio,
+      vertical: topLeft[1] + horizontalBasis[1] * horizontalRatio + verticalBasis[1] * verticalRatio,
+    };
   });
 }
 
@@ -1282,7 +1298,7 @@ function endGesture(event, cancel = false) {
       end: { horizontal: operation.right, vertical: operation.bottom },
       options: { color: operation.color, secondary: operation.secondary, gradient_kind: operation.gradient_kind, gradient_repeat: operation.gradient_repeat, gradient_stops: operation.gradient_stops, gradient_dither: operation.gradient_dither, gradient_transparency: operation.gradient_transparency, gradient_reverse: operation.gradient_reverse },
     };
-    command(operation);
+    if (!command(operation)) drawOverlay();
   }
   else {
     if (cancel && completedGesture.tool === 'gradient' && !completedGesture.gradientHandle) gradientHandles = null;
