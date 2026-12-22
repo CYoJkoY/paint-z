@@ -125,16 +125,14 @@ pub const Selection = struct {
         if (source.width != self.mask.width or source.height != self.mask.height) return error.DimensionMismatch;
         if (horizontal < 0 or vertical < 0 or horizontal >= source.width or vertical >= source.height) return error.InvalidCoordinate;
         const target = source.get(horizontal, vertical);
-        if (tolerance == 0) {
-            const last_horizontal: i32 = @intCast(source.width - 1);
-            const last_vertical: i32 = @intCast(source.height - 1);
-            const uniform_corners = source.get(0, last_vertical).eql(target) and
-                source.get(last_horizontal, 0).eql(target) and
-                source.get(last_horizontal, last_vertical).eql(target);
-            if (uniform_corners and source.isUniform(target)) {
-                try self.mask.fill(.white);
-                return;
-            }
+        const last_horizontal: i32 = @intCast(source.width - 1);
+        const last_vertical: i32 = @intCast(source.height - 1);
+        const uniform_corners = similar(source.get(0, last_vertical), target, tolerance) and
+            similar(source.get(last_horizontal, 0), target, tolerance) and
+            similar(source.get(last_horizontal, last_vertical), target, tolerance);
+        if (uniform_corners and tools.withinTolerance(source, target, tolerance)) {
+            try self.mask.fill(.white);
+            return;
         }
         if (!contiguous) {
             for (0..source.height) |row| for (0..source.width) |column| {
@@ -901,6 +899,63 @@ test "wand checks every valid source channel before uniform fallback" {
                     try std.testing.expectEqual(expected, selection.coverage(@intCast(column), @intCast(row)));
                 };
             }
+        }
+    }
+}
+
+test "wand tolerance fast path matches per-pixel reference on varied surfaces" {
+    const width = 71;
+    const height = 39;
+    const target = Color.rgba(120, 80, 200, 255);
+    for ([_]struct { tolerance: u8, differing: ?Color, expected_full: bool }{
+        .{ .tolerance = 1, .differing = .{ .red = 121, .green = 81, .blue = 199, .alpha = 255 }, .expected_full = true },
+        .{ .tolerance = 1, .differing = .{ .red = 122, .green = 80, .blue = 200, .alpha = 255 }, .expected_full = false },
+        .{ .tolerance = 4, .differing = .{ .red = 120, .green = 84, .blue = 200, .alpha = 255 }, .expected_full = true },
+        .{ .tolerance = 4, .differing = .{ .red = 120, .green = 85, .blue = 200, .alpha = 255 }, .expected_full = false },
+    }) |case| {
+        for ([_]bool{ true, false }) |contiguous| {
+            var source = try Surface.init(std.testing.allocator, width, height);
+            defer source.deinit();
+            try source.fill(target);
+            if (case.differing) |differing| try source.set(70, 38, differing);
+            var expected = try Selection.init(std.testing.allocator, width, height);
+            defer expected.deinit();
+            const count = @as(usize, width) * height;
+            const visited = try std.testing.allocator.alloc(bool, count);
+            defer std.testing.allocator.free(visited);
+            @memset(visited, false);
+            var queue: std.ArrayList(usize) = .empty;
+            defer queue.deinit(std.testing.allocator);
+            try queue.append(std.testing.allocator, 0);
+            visited[0] = true;
+            var cursor: usize = 0;
+            while (cursor < queue.items.len) : (cursor += 1) {
+                const index = queue.items[cursor];
+                const column: i32 = @intCast(index % width);
+                const row: i32 = @intCast(index / width);
+                if (!similar(source.get(column, row), target, case.tolerance)) continue;
+                try expected.mask.set(column, row, .white);
+                if (!contiguous) continue;
+                for ([_][2]i32{ .{ column - 1, row }, .{ column + 1, row }, .{ column, row - 1 }, .{ column, row + 1 } }) |neighbor| {
+                    if (neighbor[0] < 0 or neighbor[1] < 0 or neighbor[0] >= width or neighbor[1] >= height) continue;
+                    const next = @as(usize, @intCast(neighbor[1])) * width + @as(usize, @intCast(neighbor[0]));
+                    if (visited[next]) continue;
+                    try queue.append(std.testing.allocator, next);
+                    visited[next] = true;
+                }
+            }
+            if (!contiguous) {
+                for (0..height) |row| for (0..width) |column| {
+                    if (similar(source.get(@intCast(column), @intCast(row)), target, case.tolerance)) try expected.mask.set(@intCast(column), @intCast(row), .white);
+                };
+            }
+            var actual = try Selection.init(std.testing.allocator, width, height);
+            defer actual.deinit();
+            try actual.wand(source, 0, 0, case.tolerance, contiguous);
+            for (0..height) |row| for (0..width) |column| {
+                try std.testing.expectEqual(expected.coverage(@intCast(column), @intCast(row)), actual.coverage(@intCast(column), @intCast(row)));
+            };
+            if (case.expected_full) try std.testing.expectEqual(tools.Rect{ .left = 0, .top = 0, .right = width, .bottom = height }, actual.bounds().?);
         }
     }
 }

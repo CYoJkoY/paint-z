@@ -437,6 +437,97 @@ async function benchmarkSelectionGrowModules(baselineModule, candidateModule) {
   return candidateWins;
 }
 
+async function benchmarkContiguousFillModules(baselineModule, candidateModule) {
+  const side = 2048;
+  const lateDifference = (run) => run({ op: 'rectangle', horizontal: side - 1, vertical: side - 1, right: side, bottom: side, filled: true, color: '#3677c9' });
+  const outsideTolerance = (run) => run({ op: 'rectangle', horizontal: side - 1, vertical: side - 1, right: side, bottom: side, filled: true, color: '#3677ca' });
+  const scenarios = [
+    { name: 'wand uniform t1', fill: { op: 'select_wand', horizontal: 0, vertical: 0, tolerance: 1 }, output: 'mask' },
+    { name: 'wand late difference t1', fill: { op: 'select_wand', horizontal: 0, vertical: 0, tolerance: 1 }, extra: lateDifference, output: 'mask' },
+    { name: 'flood uniform t1', fill: { op: 'flood', horizontal: 0, vertical: 0, tolerance: 1, color: '#ff9944' }, output: 'render' },
+    { name: 'flood late difference t1', fill: { op: 'flood', horizontal: 0, vertical: 0, tolerance: 1, color: '#ff9944' }, extra: lateDifference, output: 'render' },
+  ];
+  const parityOnly = [
+    { name: 'wand uniform t0', fill: { op: 'select_wand', horizontal: 0, vertical: 0, tolerance: 0 }, output: 'mask' },
+    { name: 'wand late difference t0', fill: { op: 'select_wand', horizontal: 0, vertical: 0, tolerance: 0 }, extra: lateDifference, output: 'mask' },
+    { name: 'wand outside tolerance t1', fill: { op: 'select_wand', horizontal: 0, vertical: 0, tolerance: 1 }, extra: outsideTolerance, output: 'mask' },
+    { name: 'flood uniform t0', fill: { op: 'flood', horizontal: 0, vertical: 0, tolerance: 0, color: '#ff9944' }, output: 'render' },
+    { name: 'flood outside tolerance t1', fill: { op: 'flood', horizontal: 0, vertical: 0, tolerance: 1, color: '#ff9944' }, extra: outsideTolerance, output: 'render' },
+    { name: 'flood partial selection t2', fill: { op: 'flood', horizontal: 4, vertical: 4, tolerance: 2, color: '#ff9944' }, extra: (run) => run({ op: 'select_rectangle', horizontal: 4, vertical: 4, right: 40, bottom: 40 }), output: 'render' },
+  ];
+  const createRunner = async (module) => {
+    const { exports: isolatedWasm } = await WebAssembly.instantiate(module, {});
+    const run = (value) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(value));
+      const pointer = isolatedWasm.pz_alloc(bytes.length);
+      if (!pointer) throw new Error('Wasm allocation failed');
+      try {
+        new Uint8Array(isolatedWasm.memory.buffer, pointer, bytes.length).set(bytes);
+        if (!isolatedWasm.pz_apply(pointer, bytes.length, 0, 0)) {
+          throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+        }
+      } finally {
+        isolatedWasm.pz_free(pointer, bytes.length);
+      }
+    };
+    const prepare = (extra) => {
+      run({ op: 'new', width: side, height: side });
+      run({ op: 'rectangle', horizontal: 0, vertical: 0, right: side, bottom: side, filled: true, color: '#3677c8' });
+      extra?.(run);
+    };
+    const measure = (scenario) => {
+      prepare(scenario.extra);
+      const start = performance.now();
+      run(scenario.fill);
+      return performance.now() - start;
+    };
+    const output = (scenario) => {
+      prepare(scenario.extra);
+      run(scenario.fill);
+      if (scenario.output === 'mask') {
+        if (!isolatedWasm.pz_mask()) {
+          throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+        }
+      } else if (!isolatedWasm.pz_render()) {
+        throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+      }
+      return new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length()).slice();
+    };
+    return { measure, output };
+  };
+  const baseline = await createRunner(baselineModule);
+  const candidate = await createRunner(candidateModule);
+  for (const scenario of [...scenarios, ...parityOnly]) {
+    assert.deepEqual(candidate.output(scenario), baseline.output(scenario), `${scenario.name} output differs`);
+  }
+  let minimumWins = 8;
+  for (const scenario of scenarios) {
+    baseline.measure(scenario);
+    candidate.measure(scenario);
+    const baselineSamples = [];
+    const candidateSamples = [];
+    let candidateWins = 0;
+    for (let round = 0; round < 8; round += 1) {
+      const order = round % 2 === 0
+        ? [[baseline.measure, baselineSamples], [candidate.measure, candidateSamples]]
+        : [[candidate.measure, candidateSamples], [baseline.measure, baselineSamples]];
+      const roundMedians = [];
+      for (const [measure, samples] of order) {
+        const value = median(Array.from({ length: 5 }, () => measure(scenario)));
+        samples.push(value);
+        roundMedians.push(value);
+      }
+      const candidateIndex = round % 2 === 0 ? 1 : 0;
+      if (roundMedians[candidateIndex] < roundMedians[1 - candidateIndex]) candidateWins += 1;
+    }
+    process.stdout.write(`${scenario.name} baseline rounds(ms): ${baselineSamples.map((value) => value.toFixed(4)).join(', ')}\n`);
+    process.stdout.write(`${scenario.name} candidate rounds(ms): ${candidateSamples.map((value) => value.toFixed(4)).join(', ')}\n`);
+    process.stdout.write(`${scenario.name} candidateWins=${candidateWins}/8; baselineMedian=${median(baselineSamples).toFixed(4)}ms candidateMedian=${median(candidateSamples).toFixed(4)}ms\n`);
+    minimumWins = Math.min(minimumWins, candidateWins);
+  }
+  return minimumWins;
+}
+
 async function benchmarkSolidRectModules(baselineModule, candidateModule) {
   const width = 512;
   const height = 512;
@@ -658,6 +749,15 @@ if (process.argv.includes('--selection-grow-ab')) {
   if (!baselinePath) throw new Error('PAINTZ_GROW_BASELINE_WASM is required');
   const baselineModule = await WebAssembly.compile(await readFile(baselinePath));
   if (await benchmarkSelectionGrowModules(baselineModule, wasmModule) < 7) process.exitCode = 1;
+  wasm.pz_dispose();
+  process.exit(process.exitCode || 0);
+}
+
+if (process.argv.includes('--contiguous-fill-ab')) {
+  const baselinePath = process.env.PAINTZ_CONTIGUOUS_BASELINE_WASM;
+  if (!baselinePath) throw new Error('PAINTZ_CONTIGUOUS_BASELINE_WASM is required');
+  const baselineModule = await WebAssembly.compile(await readFile(baselinePath));
+  if (await benchmarkContiguousFillModules(baselineModule, wasmModule) < 7) process.exitCode = 1;
   wasm.pz_dispose();
   process.exit(process.exitCode || 0);
 }

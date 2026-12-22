@@ -874,14 +874,26 @@ within noise (2.98 vs 2.97ms and 2.22 vs 2.23ms over thirty rounds). The
 directional numbers, not CI thresholds.
 
 Contiguous bucket fill first checks whether the entire Surface has the seed
-color when tolerance is zero and no selection or mask limits the operation. A
-uniform match can then apply one brush result to the tiled surface directly,
-avoiding the visited bitmap and span traversal. Other canvases retain the
-general connected-component path. An alternating local Wasm comparison on a
-fully connected uniform canvas measured 2048x2048 fill at 71.3ms baseline and
-5.6ms with the fast path, and 4096x4096 at 515.7ms and 40.5ms. A cross-tile
-reference test compares normal, erasing and zero-opacity brushes pixel by
-pixel; timings are directional and not CI thresholds.
+color and no selection or mask limits the operation, applying one brush result
+to the tiled surface directly. The same shortcut covers the contiguous wand.
+When the tolerance is nonzero, both check `tools.withinTolerance`, which
+visits every valid pixel and compares each channel with the seed color, so a
+canvas whose pixels differ from each other but all fall inside the tolerance is
+also handled without the visited bitmap and span traversal; unallocated tiles
+read as transparent, matching `get`. For a non-uniform source whose pixels all
+match, bucket fill still computes the brush result per pixel, because
+compositing depends on the original pixel value, while the wand fills the mask
+with white. Canvases with any pixel outside the tolerance, or with a selection
+or mask, retain the general connected-component path. An alternating local Wasm
+comparison on a fully connected uniform canvas measured 2048x2048 fill at 71.3ms
+baseline and 5.6ms with the fast path, and 4096x4096 at 515.7ms and 40.5ms.
+Alternating 2048x2048 runs at tolerance 1 measured uniform wand medians of
+14.88ms baseline versus 11.37ms candidate, late-difference wand 18.81ms versus
+14.56ms, uniform fill 62.61ms versus 5.45ms, and late-difference fill 65.73ms
+versus 56.93ms, each winning 8 of 8 rounds with byte-identical mask and render
+output (`node tests/benchmark.mjs --contiguous-fill-ab`). A cross-tile
+reference test compares normal, erasing and zero-opacity brushes pixel by pixel;
+timings are directional and not CI thresholds.
 
 Span traversal compares every candidate pixel against the seed color through
 one tolerance predicate shared by the wand (`src/selection.zig`) and bucket fill
