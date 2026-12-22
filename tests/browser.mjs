@@ -181,6 +181,20 @@ try {
     Math.round(document.querySelector('.inspector').getBoundingClientRect().width),
   ]), [72, 1114, 254], 'desktop retains its original inspector and workspace geometry');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), 'desktop layout has no page-wide horizontal overflow');
+  const preferencePage = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await preferencePage.goto(`http://127.0.0.1:${port}`);
+  await preferencePage.waitForFunction(() => typeof window.paintZ?.getState === 'function');
+  const preferenceToggle = preferencePage.getByRole('checkbox', { name: '折叠面板' });
+  await preferenceToggle.check();
+  await preferencePage.reload();
+  await preferencePage.waitForFunction(() => typeof window.paintZ?.getState === 'function');
+  assert.ok(await preferenceToggle.isChecked(), 'the narrow-screen inspector collapse preference survives reload');
+  assert.ok(await preferencePage.locator('.layers-section').isHidden(), 'the saved narrow-screen preference is applied to inspector layout');
+  await preferencePage.setViewportSize({ width: 1440, height: 960 });
+  assert.ok(await preferencePage.locator('.layers-section').isVisible(), 'a saved collapse preference does not hide the desktop inspector');
+  await preferencePage.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await preferencePage.locator('.layers-section').isHidden(), 'returning to a narrow viewport restores the saved collapse preference');
+  await preferencePage.close();
   await page.setViewportSize({ width: 320, height: 640 });
   await inspectorToggle.uncheck();
   await page.locator('[data-tool="grid_warp"]').click();
