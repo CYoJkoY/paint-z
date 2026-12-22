@@ -1293,14 +1293,17 @@ function endGesture(event, cancel = false) {
   const extension = toolExtensions.find((item) => item.id === currentTool);
   overlay.style.cursor = extension ? (extension.cursor ?? 'crosshair') : currentTool === 'hand' ? 'grab' : currentTool === 'text' ? 'text' : 'crosshair';
   if (operation && !cancel) {
-    const committed = command(operation);
-    if (committed && completedGesture.tool === 'gradient') gradientHandles = {
+    const previousGradientHandles = gradientHandles;
+    if (completedGesture.tool === 'gradient') gradientHandles = {
       start: { horizontal: operation.horizontal, vertical: operation.vertical },
       end: { horizontal: operation.right, vertical: operation.bottom },
       options: { color: operation.color, secondary: operation.secondary, gradient_kind: operation.gradient_kind, gradient_repeat: operation.gradient_repeat, gradient_stops: operation.gradient_stops, gradient_dither: operation.gradient_dither, gradient_transparency: operation.gradient_transparency, gradient_reverse: operation.gradient_reverse },
     };
-    if (!committed && completedGesture.tool === 'gradient' && !completedGesture.gradientHandle) gradientHandles = null;
-    if (!committed) drawOverlay();
+    const committed = command(operation);
+    if (!committed) {
+      if (completedGesture.tool === 'gradient') gradientHandles = completedGesture.gradientHandle ? previousGradientHandles : null;
+      drawOverlay();
+    }
   }
   else {
     if (cancel && completedGesture.tool === 'gradient' && !completedGesture.gradientHandle) gradientHandles = null;
