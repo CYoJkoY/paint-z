@@ -810,6 +810,8 @@ function updateLayers() {
     const visibility = row.firstElementChild;
     visibility.textContent = layer.visible ? '●' : '○';
     visibility.title = layer.visible ? '隐藏图层' : '显示图层';
+    visibility.setAttribute('aria-label', `${layer.visible ? '隐藏' : '显示'}图层：${layer.name}`);
+    visibility.setAttribute('aria-pressed', String(layer.visible));
     const name = row.children[2];
     name.textContent = layer.name;
     const kind = row.lastElementChild;

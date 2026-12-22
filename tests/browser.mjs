@@ -1062,12 +1062,16 @@ try {
     assert.equal(await activeLayerId(), (await displayOrderIds())[0], 'ArrowUp at the top layer keeps the selection');
     await page.waitForFunction((id) => document.activeElement?.dataset?.layerId === String(id), await activeLayerId());
     const visibility = layerRows.nth(1).locator('button');
+    assert.equal(await visibility.getAttribute('aria-label'), '隐藏图层：Stamp target', 'Visibility controls have a layer-specific accessible action name');
+    assert.equal(await visibility.getAttribute('aria-pressed'), 'true', 'Visible layers expose a pressed visibility state');
     await visibility.focus();
     const beforeVisibilityActive = await activeLayerId();
     const beforeVisibility = (await state()).layers[1].visible;
     await page.keyboard.press('Enter');
     await page.waitForFunction((visible) => window.paintZ.getState().layers[1].visible === visible, !beforeVisibility);
     assert.equal(await activeLayerId(), beforeVisibilityActive, 'Enter on the visibility button toggles visibility without changing the active layer');
+    assert.equal(await visibility.getAttribute('aria-label'), '显示图层：Stamp target', 'The accessible action name updates when visibility changes');
+    assert.equal(await visibility.getAttribute('aria-pressed'), 'false', 'Hidden layers expose an unpressed visibility state');
     assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'BUTTON', 'Visibility keyboard toggle keeps focus');
     await page.keyboard.press(' ');
     await page.waitForFunction((visible) => window.paintZ.getState().layers[1].visible === visible, beforeVisibility);
