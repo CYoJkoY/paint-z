@@ -759,6 +759,101 @@ try {
   assert.deepEqual((await state()).bounds, { left: 52, top: 44, right: 172, bottom: 144 }, 'Move selection shifts the committed selection bounds');
   await command({ op: 'undo' });
   await command({ op: 'undo' });
+  const canvasSnapshot = () => page.locator('#canvas').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 320, 240).data]);
+  const overlaySnapshot = () => page.locator('#overlay').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 320, 240).data]);
+  const clickTool = async (tool) => {
+    await page.locator(`[data-tool="${tool}"]`).evaluate((button) => button.click());
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+  };
+  await clickTool('hand');
+  const beforeToolSwitch = { history: (await state()).history_id, pixels: await canvasSnapshot(), overlay: await overlaySnapshot() };
+  for (const [tool, target, start, end] of [
+    ['line', 'hand', [120, 100], [200, 150]],
+    ['gradient', 'hand', [120, 100], [200, 150]],
+    ['move_pixels', 'rectangle', [60, 60], [100, 90]],
+  ]) {
+    await clickTool(tool);
+    await page.mouse.move(bounds.x + start[0], bounds.y + start[1]);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + end[0], bounds.y + end[1], { steps: 3 });
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await clickTool(target);
+    assert.equal(await page.evaluate(() => window.paintZ.getTool()), target, `Switching away from ${tool} selects the new tool`);
+    await page.mouse.up();
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.equal((await state()).history_id, beforeToolSwitch.history, `Switching tools during a ${tool} drag does not commit history`);
+    assert.deepEqual(await canvasSnapshot(), beforeToolSwitch.pixels, `Switching tools during a ${tool} drag does not change pixels`);
+    assert.deepEqual(await overlaySnapshot(), beforeToolSwitch.overlay, `Switching tools during a ${tool} drag clears its live overlay`);
+  }
+  await clickTool('line');
+  const beforeReselect = (await state()).undo;
+  await page.mouse.move(bounds.x + 120, bounds.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 200, bounds.y + 150, { steps: 3 });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await clickTool('line');
+  await page.mouse.up();
+  assert.equal((await state()).undo, beforeReselect + 1, 'Reselecting the active tool keeps the in-progress gesture');
+  await command({ op: 'undo' });
+  await clickTool('hand');
+  const beforeCommandCases = { history: (await state()).history_id, pixels: await canvasSnapshot() };
+  for (const [tool, start, end, key] of [
+    ['line', [120, 100], [200, 150], 'z'],
+    ['line', [120, 100], [200, 150], 'y'],
+    ['gradient', [120, 100], [200, 150], 'z'],
+    ['move_pixels', [60, 60], [100, 90], 'z'],
+  ]) {
+    await clickTool(tool);
+    await command({ op: 'rectangle', horizontal: 10, vertical: 10, right: 20, bottom: 20, filled: true, color: '#123456' });
+    if (key === 'y') await command({ op: 'undo' });
+    await page.mouse.move(bounds.x + start[0], bounds.y + start[1]);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + end[0], bounds.y + end[1], { steps: 3 });
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    const beforeCommand = await state();
+    await page.evaluate(() => document.activeElement?.blur?.());
+    await page.keyboard.press(`Control+${key}`);
+    const afterCommand = await state();
+    assert.notEqual(afterCommand.history_id, beforeCommand.history_id, `Ctrl+${key} during a ${tool} drag runs immediately`);
+    const afterCommandPixels = await canvasSnapshot();
+    await page.mouse.up();
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.equal((await state()).history_id, afterCommand.history_id, `Releasing after Ctrl+${key} during a ${tool} drag does not commit the stale gesture`);
+    assert.deepEqual(await canvasSnapshot(), afterCommandPixels, `Releasing after Ctrl+${key} during a ${tool} drag leaves command pixels intact`);
+    if (key === 'y') await command({ op: 'undo' });
+    assert.equal((await state()).history_id, beforeCommandCases.history, `History returns after the ${tool} Ctrl+${key} probe`);
+    assert.deepEqual(await canvasSnapshot(), beforeCommandCases.pixels, `History restores the pixels after the ${tool} Ctrl+${key} probe`);
+  }
+  await clickTool('gradient');
+  await page.mouse.move(bounds.x + 120, bounds.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 200, bounds.y + 150, { steps: 3 });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await page.evaluate(() => {
+    window.unregisterSwitchExtensionTool = window.paintZ.registerTool({ id: 'switch-extension-tool', label: '切换扩展', select() {} });
+  });
+  await clickTool('switch-extension-tool');
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'switch-extension-tool', 'Switching to an extension tool during a drag selects it');
+  const afterExtensionSwitch = (await state()).history_id;
+  await page.mouse.up();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal((await state()).history_id, afterExtensionSwitch, 'Switching to an extension tool during a drag does not commit the old gesture');
+  await page.evaluate(() => window.unregisterSwitchExtensionTool());
+  await clickTool('gradient');
+  await page.mouse.move(bounds.x + 120, bounds.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 200, bounds.y + 150, { steps: 3 });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await page.evaluate(() => {
+    window.unregisterFailingSwitchTool = window.paintZ.registerTool({ id: 'failing-switch-tool', label: '失败切换扩展', select() { throw new Error('switch failed'); } });
+  });
+  await clickTool('failing-switch-tool');
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'gradient', 'A failing extension switch keeps the active tool');
+  const beforeFailedSwitchRelease = (await state()).undo;
+  await page.mouse.up();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal((await state()).undo, beforeFailedSwitchRelease + 1, 'A failing extension switch preserves the in-progress gesture');
+  await page.evaluate(() => window.unregisterFailingSwitchTool());
   await page.evaluate(() => {
     window.unregisterCursorCheckTool = window.paintZ.registerTool({ id: 'cursor-check-tool', label: '光标检查扩展', select() {}, options: document.createElement('span'), cursor: 'help' });
   });

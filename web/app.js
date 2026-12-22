@@ -220,6 +220,7 @@ function send(command, rgba, preview = false) {
 }
 
 function command(command, rgba, message) {
+  if (gesture) endGesture(null, true);
   const renderImage = commandChangesImage(command);
   try {
     invalidatePreview();
@@ -946,6 +947,7 @@ function selectTool(tool) {
       if (activationError) status(`无法选择扩展工具：${extensionErrorMessage(activationError.error)}`, true);
       return false;
     }
+    if (gesture) endGesture(null, true);
     currentTool = tool;
     for (const button of element('tools').querySelectorAll('[data-tool]')) {
       const selected = button.dataset.tool === tool;
@@ -963,6 +965,7 @@ function selectTool(tool) {
   }
   if (!applyingPreferences) pendingExtensionTool = null;
   const changed = currentTool !== tool;
+  if (changed && gesture) endGesture(null, true);
   clearExtensionOptions();
   if (tool !== currentTool && tool !== 'gradient') gradientHandles = null;
   currentTool = tool;
