@@ -130,3 +130,4 @@ dt { font-family: Consolas, monospace; color: #f1b2a5; }
 dd { margin: 0; color: #abb1b8; }
 @media (max-width: 1050px) { header { gap: 12px; } .brand small, #filename, .canvas-format { display: none; } .inspector { width: 220px; } .options { gap: 9px; } }
 @media (max-width: 720px) { .inspector { width: 180px; } .brand span { display: none; } header { padding: 6px; } .toolbox { width: 60px; } footer span:not(:first-child) { display: none; } }
+@media (max-width: 480px) { .inspector { width: 116px; } .inspector section { padding: 7px; } .toolbox { width: 46px; padding: 8px 4px; } .layer-preview { width: 24px; height: 24px; flex-basis: 24px; } .layer-row { gap: 3px; padding: 4px; } .layer-row small { display: none; } }

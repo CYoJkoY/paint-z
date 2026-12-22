@@ -98,6 +98,13 @@ try {
   await page.locator('[data-tool="stroke"]').click();
   resumeWasmRequest();
   await page.waitForFunction(() => typeof window.paintZ?.getState === 'function');
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.deepEqual(await page.evaluate(() => [
+    Math.round(document.querySelector('.toolbox').getBoundingClientRect().width),
+    Math.round(document.querySelector('.inspector').getBoundingClientRect().width),
+    Math.round(document.querySelector('.workbench').getBoundingClientRect().width),
+  ]), [46, 116, 228], 'phone layout preserves a wider canvas workspace by compacting both sidebars');
+  await page.setViewportSize({ width: 1440, height: 960 });
   assert.deepEqual(await page.evaluate(() => window.initialRefreshStates), [800], 'pre-initialization refresh listeners can read editor state');
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('paint-z.preferences')).tool), 'late-browser-test-tool', 'applying saved zoom preserves an unregistered extension tool preference');
   assert.match(await page.locator('#status').textContent(), /saved extension startup failure/, 'session recovery does not hide a saved extension activation error');
