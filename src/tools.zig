@@ -415,6 +415,8 @@ noinline fn geometricShape(surface: *Surface, bounds: Rect, kind: Shape, filled:
                     result.alpha = scale(result.alpha, 255 - @as(u32, scale(opacity, brush.color.alpha)));
                     if (result.alpha == 0) result = .transparent;
                     pixel.* = result;
+                } else if (opacity == 255 and brush.color.alpha == 255) {
+                    pixel.* = brush.color;
                 } else {
                     pixel.* = blend.composite(original, brush.color, .normal, opacity);
                 }
@@ -1104,6 +1106,8 @@ test "tile-row shape writing matches the per-pixel reference model" {
     const cases = [_]struct { bounds: Rect, kind: Shape, filled: bool, brush: Brush }{
         .{ .bounds = .{ .left = 3, .top = 2, .right = 64, .bottom = 39 }, .kind = .rectangle, .filled = true, .brush = .{ .color = Color.rgba(20, 200, 90, 255), .diameter = 4 } },
         .{ .bounds = .{ .left = -5, .top = 9, .right = 40, .bottom = 52 }, .kind = .ellipse, .filled = true, .brush = .{ .color = Color.rgba(240, 30, 10, 180), .diameter = 7, .opacity = 160 } },
+        .{ .bounds = .{ .left = 2, .top = 3, .right = 68, .bottom = 42 }, .kind = .ellipse, .filled = true, .brush = .{ .color = Color.rgba(240, 30, 10, 255) } },
+        .{ .bounds = .{ .left = 2, .top = 3, .right = 68, .bottom = 42 }, .kind = .ellipse, .filled = false, .brush = .{ .color = Color.rgba(240, 30, 10, 255), .diameter = 1 } },
         .{ .bounds = .{ .left = 10, .top = -3, .right = 69, .bottom = 30 }, .kind = .ellipse, .filled = false, .brush = .{ .color = Color.rgba(10, 20, 250, 255), .diameter = 3, .hardness = 0.8 } },
         .{ .bounds = .{ .left = 30, .top = 12, .right = 33, .bottom = 15 }, .kind = .rectangle, .filled = false, .brush = .{ .color = Color.rgba(255, 255, 255, 255), .diameter = 2, .erase = true } },
         .{ .bounds = .{ .left = -2, .top = 5, .right = 68, .bottom = 44 }, .kind = .rectangle, .filled = true, .brush = .{ .color = Color.rgba(200, 120, 40, 200), .diameter = 6, .opacity = 90, .erase = true } },

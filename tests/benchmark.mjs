@@ -523,6 +523,85 @@ async function benchmarkSolidRectModules(baselineModule, candidateModule) {
   return candidateWins;
 }
 
+async function benchmarkOpaqueShapeModules(baselineModule, candidateModule) {
+  const width = 1024;
+  const height = 1024;
+  const source = new Uint8Array(width * height * 4);
+  for (let index = 0; index < source.length; index += 4) {
+    const pixel = index >>> 2;
+    source[index] = (Math.imul(pixel, 17) + 11) & 255;
+    source[index + 1] = (Math.imul(pixel, 73) + 29) & 255;
+    source[index + 2] = (Math.imul(pixel, 151) + 47) & 255;
+    source[index + 3] = (Math.imul(pixel, 29) + 83) & 255;
+  }
+  const operation = { op: 'ellipse', horizontal: 24, vertical: 40, right: 1000, bottom: 984, filled: true, color: '#36c877' };
+  const createRunner = async (module) => {
+    const { exports: isolatedWasm } = await WebAssembly.instantiate(module, {});
+    const run = (value, rgba = new Uint8Array()) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(value));
+      const pointer = isolatedWasm.pz_alloc(bytes.length);
+      if (!pointer) throw new Error('Wasm allocation failed');
+      const rgbaPointer = rgba.length > 0 ? isolatedWasm.pz_alloc(rgba.length) : 0;
+      if (rgba.length > 0 && !rgbaPointer) {
+        isolatedWasm.pz_free(pointer, bytes.length);
+        throw new Error('Wasm RGBA allocation failed');
+      }
+      try {
+        new Uint8Array(isolatedWasm.memory.buffer, pointer, bytes.length).set(bytes);
+        if (rgba.length > 0) new Uint8Array(isolatedWasm.memory.buffer, rgbaPointer, rgba.length).set(rgba);
+        if (!isolatedWasm.pz_apply(pointer, bytes.length, rgbaPointer, rgba.length)) {
+          throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+        }
+      } finally {
+        isolatedWasm.pz_free(pointer, bytes.length);
+        if (rgba.length > 0) isolatedWasm.pz_free(rgbaPointer, rgba.length);
+      }
+    };
+    const prepare = () => {
+      run({ op: 'new', width, height });
+      run({ op: 'image', width, height }, source);
+    };
+    const measure = () => {
+      prepare();
+      const start = performance.now();
+      run(operation);
+      return performance.now() - start;
+    };
+    const output = () => {
+      prepare();
+      run(operation);
+      if (!isolatedWasm.pz_render()) {
+        throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+      }
+      return new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length()).slice();
+    };
+    return { measure, output };
+  };
+  const baseline = await createRunner(baselineModule);
+  const candidate = await createRunner(candidateModule);
+  assert.deepEqual(candidate.output(), baseline.output(), 'opaque filled ellipse output differs');
+  const baselineSamples = [];
+  const candidateSamples = [];
+  let candidateWins = 0;
+  for (let round = 0; round < 8; round += 1) {
+    const order = round % 2 === 0
+      ? [[baseline.measure, baselineSamples], [candidate.measure, candidateSamples]]
+      : [[candidate.measure, candidateSamples], [baseline.measure, baselineSamples]];
+    const roundMedians = [];
+    for (const [measure, samples] of order) {
+      const value = median(Array.from({ length: 5 }, measure));
+      samples.push(value);
+      roundMedians.push(value);
+    }
+    const candidateIndex = round % 2 === 0 ? 1 : 0;
+    if (roundMedians[candidateIndex] < roundMedians[1 - candidateIndex]) candidateWins += 1;
+  }
+  process.stdout.write(`opaque ellipse baseline rounds(ms): ${baselineSamples.map((value) => value.toFixed(4)).join(', ')}\n`);
+  process.stdout.write(`opaque ellipse candidate rounds(ms): ${candidateSamples.map((value) => value.toFixed(4)).join(', ')}\n`);
+  process.stdout.write(`opaque ellipse candidateWins=${candidateWins}/8; baselineMedian=${median(baselineSamples).toFixed(4)}ms candidateMedian=${median(candidateSamples).toFixed(4)}ms\n`);
+  return candidateWins;
+}
+
 const measureFreshEffect = (name, effect, iterations) => measureFresh(name, 512, (run) => run(effect), iterations);
 const measureFreshFill = (name, side, operation, iterations, lateDifference = false) => {
   const fill = operation === 'flood'
@@ -597,6 +676,15 @@ if (process.argv.includes('--solid-rect-ab')) {
   if (!baselinePath) throw new Error('PAINTZ_SOLID_RECT_BASELINE_WASM is required');
   const baselineModule = await WebAssembly.compile(await readFile(baselinePath));
   if (await benchmarkSolidRectModules(baselineModule, wasmModule) < 7) process.exitCode = 1;
+  wasm.pz_dispose();
+  process.exit(process.exitCode || 0);
+}
+
+if (process.argv.includes('--opaque-shape-ab')) {
+  const baselinePath = process.env.PAINTZ_SHAPE_BASELINE_WASM;
+  if (!baselinePath) throw new Error('PAINTZ_SHAPE_BASELINE_WASM is required');
+  const baselineModule = await WebAssembly.compile(await readFile(baselinePath));
+  if (await benchmarkOpaqueShapeModules(baselineModule, wasmModule) < 7) process.exitCode = 1;
   wasm.pz_dispose();
   process.exit(process.exitCode || 0);
 }
