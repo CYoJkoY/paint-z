@@ -513,7 +513,7 @@ pub const Selection = struct {
         const height: usize = self.mask.height;
         const diameter: usize = @as(usize, radius) * 2 + 1;
         const area: u32 = @intCast(diameter * diameter);
-        const quotients = if (@as(usize, area) <= max_quotient_table_area) try allocator.alloc(u8, 256 * @as(usize, area)) else null;
+        const quotients = if (@as(usize, area) <= max_quotient_table_area) allocator.alloc(u8, 256 * @as(usize, area)) catch null else null;
         defer if (quotients) |table| allocator.free(table);
         if (quotients) |table| for (0..256) |quotient| @memset(table[quotient * area ..][0..area], @intCast(quotient));
         const source_row = try allocator.alloc(u8, width);
