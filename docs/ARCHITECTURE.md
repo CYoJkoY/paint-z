@@ -438,6 +438,18 @@ local 512x512 ReleaseFast Wasm runs, the baseline/candidate medians were
 2.0335/0.4238ms and 2.0137/0.4483ms (candidate won 8/8 rounds in both). These
 timings are directional and not CI thresholds.
 
+`gridWarp` precomputes each cell's affine and twist coefficients once, and
+skips cells whose bounding box (expanded by 0.001 to cover the inverse-bilinear
+residual tolerance) cannot contain the target pixel before running Newton
+iteration. The `--grid-warp-ab` benchmark checks rendered-byte parity for a
+warped 2x2 mesh, an identity 4x4 mesh, overlapping mesh rows, and pixel-center
+boundaries with all three sampling filters. It warms each timed operation
+before alternating eight baseline/candidate rounds, and disposes both Wasm
+sessions on completion or failure. On a local 512x512 ReleaseFast Wasm run,
+the baseline/candidate medians were 58.2747/29.3824ms for 2x2 and
+64.6944/24.9713ms for 4x4 (candidate won 8/8 rounds in both). These timings
+are directional and not CI thresholds.
+
 `curves` is also available: `curveTable` validates 2–32 monotonic control
 points that span input 0 to 255 and interpolates them with monotone cubic
 Hermite tangents into a 256-entry lookup. The `channel` option (`rgb`, `red`,
