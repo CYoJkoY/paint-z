@@ -104,13 +104,19 @@ try {
     Math.round(document.querySelector('.inspector').getBoundingClientRect().width),
     Math.round(document.querySelector('.workbench').getBoundingClientRect().width),
   ]), [46, 116, 228], 'phone layout preserves a wider canvas workspace by compacting both sidebars');
-  assert.equal(await page.evaluate(() => {
+  const phoneControlsFit = () => page.evaluate(() => {
     const actions = document.querySelector('.layer-actions');
     const bar = document.querySelector('.canvas-bar');
     const viewport = document.querySelector('#viewport');
     const actionButtonsFit = [...actions.children].every((button) => button.getBoundingClientRect().right <= actions.getBoundingClientRect().right);
-    return actions.scrollWidth <= actions.clientWidth && actionButtonsFit && bar.scrollWidth <= bar.clientWidth && viewport.clientWidth > 0;
-  }), true, 'phone layout keeps layer actions and canvas controls reachable without horizontal overflow');
+    const toolButtonsReachable = [...document.querySelectorAll('.toolbox > button')].every((button) => button.getBoundingClientRect().width >= 36);
+    return actions.scrollWidth <= actions.clientWidth && actionButtonsFit && bar.scrollWidth <= bar.clientWidth && viewport.clientWidth > 0 && toolButtonsReachable;
+  });
+  assert.equal(await phoneControlsFit(), true, '390px phone layout keeps layer actions and canvas controls reachable without horizontal overflow');
+  await page.setViewportSize({ width: 320, height: 640 });
+  assert.equal(await phoneControlsFit(), true, '320px phone layout keeps layer actions and canvas controls reachable without horizontal overflow');
+  await page.setViewportSize({ width: 481, height: 720 });
+  assert.equal(await phoneControlsFit(), true, '481px narrow tablet layout keeps canvas controls reachable without horizontal overflow');
   await page.setViewportSize({ width: 1440, height: 960 });
   assert.deepEqual(await page.evaluate(() => window.initialRefreshStates), [800], 'pre-initialization refresh listeners can read editor state');
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('paint-z.preferences')).tool), 'late-browser-test-tool', 'applying saved zoom preserves an unregistered extension tool preference');
