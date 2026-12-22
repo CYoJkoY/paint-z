@@ -512,6 +512,9 @@ pub const Selection = struct {
         const height: usize = self.mask.height;
         const diameter: usize = @as(usize, radius) * 2 + 1;
         const area: u32 = @intCast(diameter * diameter);
+        const quotients = try allocator.alloc(u8, 256 * @as(usize, area));
+        defer allocator.free(quotients);
+        for (0..256) |quotient| @memset(quotients[quotient * area ..][0..area], @intCast(quotient));
         const source_row = try allocator.alloc(u8, width);
         defer allocator.free(source_row);
         const output_row = try allocator.alloc(u8, width);
@@ -555,7 +558,7 @@ pub const Selection = struct {
                     if (column +| @as(usize, radius) < width) total += verticals[column + radius];
                     if (column > radius) total -= verticals[column - radius - 1];
                 }
-                output_row[column] = @intCast(total / area);
+                output_row[column] = quotients[total];
             }
             const tile_row = row / tile_side;
             const local_row = row % tile_side;
