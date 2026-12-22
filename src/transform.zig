@@ -422,15 +422,22 @@ pub fn gridWarp(source: *Document, operation: GridWarp) !void {
     const original_document = source.*;
     _ = try source.editablePixels();
     const stride = operation.columns + 1;
-    const cells = try original_document.allocator.alloc(GridCell, operation.rows * operation.columns);
-    defer original_document.allocator.free(cells);
     for (0..operation.rows) |row| for (0..operation.columns) |column| {
         const top_left = operation.points[row * stride + column];
         const top_right = operation.points[row * stride + column + 1];
         const bottom_right = operation.points[(row + 1) * stride + column + 1];
         const bottom_left = operation.points[(row + 1) * stride + column];
         try Perspective.validate(.{ top_left, top_right, bottom_right, bottom_left });
-        cells[row * operation.columns + column] = GridCell.init(top_left, top_right, bottom_right, bottom_left);
+    };
+    const cells = try original_document.allocator.alloc(GridCell, operation.rows * operation.columns);
+    defer original_document.allocator.free(cells);
+    for (0..operation.rows) |row| for (0..operation.columns) |column| {
+        cells[row * operation.columns + column] = GridCell.init(
+            operation.points[row * stride + column],
+            operation.points[row * stride + column + 1],
+            operation.points[(row + 1) * stride + column + 1],
+            operation.points[(row + 1) * stride + column],
+        );
     };
     var working = try original_document.clone();
     errdefer working.deinit();
@@ -646,6 +653,20 @@ test "a dense mesh warp is identity when untouched" {
     try lattice(&points, 4, 3, 12, 9);
     try gridWarp(&canvas, .{ .columns = 4, .rows = 3, .points = &points, .filter = .nearest });
     for (0..9) |row| for (0..12) |column| try std.testing.expect(canvas.activePixels().get(@intCast(column), @intCast(row)).eql(before.activePixels().get(@intCast(column), @intCast(row))));
+}
+
+test "grid warp validates cell geometry before allocating its cache" {
+    var canvas = try Document.init(std.testing.allocator, 12, 12);
+    defer canvas.deinit();
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    canvas.allocator = failing.allocator();
+    defer canvas.allocator = std.testing.allocator;
+    var points: [4]Point = undefined;
+    try lattice(&points, 1, 1, 12, 12);
+    points[3] = points[2];
+    try std.testing.expectError(error.InvalidTransform, gridWarp(&canvas, .{ .columns = 1, .rows = 1, .points = &points }));
+    try lattice(&points, 1, 1, 12, 12);
+    try std.testing.expectError(error.OutOfMemory, gridWarp(&canvas, .{ .columns = 1, .rows = 1, .points = &points }));
 }
 
 test "grid warp cell bounds preserve deformed mesh sampling" {
