@@ -5,6 +5,7 @@ const tools = @import("tools.zig");
 const tile_side = @import("surface.zig").tile_side;
 
 pub const Combine = enum { replace, add, subtract, intersect, xor };
+const max_quotient_table_area: usize = 1 << 12;
 
 fn combineAlpha(mode: Combine, first: u8, second: u8) u8 {
     return switch (mode) {
@@ -512,9 +513,9 @@ pub const Selection = struct {
         const height: usize = self.mask.height;
         const diameter: usize = @as(usize, radius) * 2 + 1;
         const area: u32 = @intCast(diameter * diameter);
-        const quotients = try allocator.alloc(u8, 256 * @as(usize, area));
-        defer allocator.free(quotients);
-        for (0..256) |quotient| @memset(quotients[quotient * area ..][0..area], @intCast(quotient));
+        const quotients = if (@as(usize, area) <= max_quotient_table_area) try allocator.alloc(u8, 256 * @as(usize, area)) else null;
+        defer if (quotients) |table| allocator.free(table);
+        if (quotients) |table| for (0..256) |quotient| @memset(table[quotient * area ..][0..area], @intCast(quotient));
         const source_row = try allocator.alloc(u8, width);
         defer allocator.free(source_row);
         const output_row = try allocator.alloc(u8, width);
@@ -558,7 +559,7 @@ pub const Selection = struct {
                     if (column +| @as(usize, radius) < width) total += verticals[column + radius];
                     if (column > radius) total -= verticals[column - radius - 1];
                 }
-                output_row[column] = quotients[total];
+                output_row[column] = if (quotients) |table| table[total] else @intCast(total / area);
             }
             const tile_row = row / tile_side;
             const local_row = row % tile_side;
@@ -1069,6 +1070,40 @@ test "feather limits work to sparse selection bounds without changing pixels" {
         for (64..101) |row| for (96..133) |column| {
             if ((column * 13 + row * 7) % 5 != 0) continue;
             try source.set(@intCast(column), @intCast(row), .{ .alpha = @truncate(32 + (column * 17 + row * 19) % 224) });
+        };
+        var expected = try source.clone();
+        defer expected.deinit();
+        const diameter: i32 = @as(i32, radius) * 2 + 1;
+        const area: u32 = @intCast(diameter * diameter);
+        for (0..height) |row| for (0..width) |column| {
+            var total: u32 = 0;
+            var offset_vertical: i32 = -@as(i32, radius);
+            while (offset_vertical <= @as(i32, radius)) : (offset_vertical += 1) {
+                var offset_horizontal: i32 = -@as(i32, radius);
+                while (offset_horizontal <= @as(i32, radius)) : (offset_horizontal += 1) {
+                    total += source.get(@as(i32, @intCast(column)) + offset_horizontal, @as(i32, @intCast(row)) + offset_vertical).alpha;
+                }
+            }
+            try expected.set(@intCast(column), @intCast(row), .{ .alpha = @intCast(total / area) });
+        };
+        var selection = Selection{ .mask = try source.clone() };
+        defer selection.deinit();
+        try selection.feather(radius);
+        for (0..height) |row| for (0..width) |column| {
+            try std.testing.expectEqual(expected.get(@intCast(column), @intCast(row)), selection.mask.get(@intCast(column), @intCast(row)));
+        };
+    }
+}
+
+test "feather matches the reference with and without the quotient table" {
+    const width = 9;
+    const height = 8;
+    for ([_]u8{ 31, 32 }) |radius| {
+        var source = try Surface.init(std.testing.allocator, width, height);
+        defer source.deinit();
+        for (0..height) |row| for (0..width) |column| {
+            const alpha: u8 = @truncate(17 + (column * 37 + row * 53) % 239);
+            try source.set(@intCast(column), @intCast(row), .{ .alpha = alpha });
         };
         var expected = try source.clone();
         defer expected.deinit();
