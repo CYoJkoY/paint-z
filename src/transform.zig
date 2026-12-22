@@ -116,39 +116,77 @@ const Mapping = struct {
     }
 };
 
-fn inverseBilinear(top_left: Point, top_right: Point, bottom_right: Point, bottom_left: Point, target: Point) ?Point {
-    const horizontal = top_right.horizontal - top_left.horizontal;
-    const vertical = top_right.vertical - top_left.vertical;
-    const down_horizontal = bottom_left.horizontal - top_left.horizontal;
-    const down_vertical = bottom_left.vertical - top_left.vertical;
-    var u: f64 = 0.5;
-    var v: f64 = 0.5;
-    for (0..12) |_| {
-        const twist_horizontal = top_left.horizontal - top_right.horizontal + bottom_right.horizontal - bottom_left.horizontal;
-        const twist_vertical = top_left.vertical - top_right.vertical + bottom_right.vertical - bottom_left.vertical;
+const GridCell = struct {
+    top_left: Point,
+    horizontal: f64,
+    vertical: f64,
+    down_horizontal: f64,
+    down_vertical: f64,
+    twist_horizontal: f64,
+    twist_vertical: f64,
+    minimum_horizontal: f64,
+    minimum_vertical: f64,
+    maximum_horizontal: f64,
+    maximum_vertical: f64,
+
+    fn init(top_left: Point, top_right: Point, bottom_right: Point, bottom_left: Point) GridCell {
+        return .{
+            .top_left = top_left,
+            .horizontal = top_right.horizontal - top_left.horizontal,
+            .vertical = top_right.vertical - top_left.vertical,
+            .down_horizontal = bottom_left.horizontal - top_left.horizontal,
+            .down_vertical = bottom_left.vertical - top_left.vertical,
+            .twist_horizontal = top_left.horizontal - top_right.horizontal + bottom_right.horizontal - bottom_left.horizontal,
+            .twist_vertical = top_left.vertical - top_right.vertical + bottom_right.vertical - bottom_left.vertical,
+            .minimum_horizontal = @min(@min(top_left.horizontal, top_right.horizontal), @min(bottom_right.horizontal, bottom_left.horizontal)),
+            .minimum_vertical = @min(@min(top_left.vertical, top_right.vertical), @min(bottom_right.vertical, bottom_left.vertical)),
+            .maximum_horizontal = @max(@max(top_left.horizontal, top_right.horizontal), @max(bottom_right.horizontal, bottom_left.horizontal)),
+            .maximum_vertical = @max(@max(top_left.vertical, top_right.vertical), @max(bottom_right.vertical, bottom_left.vertical)),
+        };
+    }
+
+    fn contains(self: GridCell, target: Point) bool {
+        return target.horizontal >= self.minimum_horizontal - 0.001 and target.horizontal <= self.maximum_horizontal + 0.001 and
+            target.vertical >= self.minimum_vertical - 0.001 and target.vertical <= self.maximum_vertical + 0.001;
+    }
+
+    fn inverse(self: GridCell, target: Point) ?Point {
+        const top_left = self.top_left;
+        const horizontal = self.horizontal;
+        const vertical = self.vertical;
+        const down_horizontal = self.down_horizontal;
+        const down_vertical = self.down_vertical;
+        const twist_horizontal = self.twist_horizontal;
+        const twist_vertical = self.twist_vertical;
+        var u: f64 = 0.5;
+        var v: f64 = 0.5;
+        for (0..12) |_| {
+            const mapped_horizontal = top_left.horizontal + horizontal * u + down_horizontal * v + twist_horizontal * u * v;
+            const mapped_vertical = top_left.vertical + vertical * u + down_vertical * v + twist_vertical * u * v;
+            const error_horizontal = mapped_horizontal - target.horizontal;
+            const error_vertical = mapped_vertical - target.vertical;
+            if (@max(@abs(error_horizontal), @abs(error_vertical)) < 0.000001) return .{ .horizontal = u, .vertical = v };
+            const derivative_uu = horizontal + twist_horizontal * v;
+            const derivative_uv = down_horizontal + twist_horizontal * u;
+            const derivative_vu = vertical + twist_vertical * v;
+            const derivative_vv = down_vertical + twist_vertical * u;
+            const determinant = derivative_uu * derivative_vv - derivative_uv * derivative_vu;
+            if (!std.math.isFinite(determinant) or @abs(determinant) < 0.000000000001) return null;
+            const delta_u = (error_horizontal * derivative_vv - error_vertical * derivative_uv) / determinant;
+            const delta_v = (derivative_uu * error_vertical - derivative_vu * error_horizontal) / determinant;
+            u -= delta_u;
+            v -= delta_v;
+            if (!std.math.isFinite(u) or !std.math.isFinite(v) or @abs(u) > 4 or @abs(v) > 4) return null;
+        }
         const mapped_horizontal = top_left.horizontal + horizontal * u + down_horizontal * v + twist_horizontal * u * v;
         const mapped_vertical = top_left.vertical + vertical * u + down_vertical * v + twist_vertical * u * v;
-        const error_horizontal = mapped_horizontal - target.horizontal;
-        const error_vertical = mapped_vertical - target.vertical;
-        if (@max(@abs(error_horizontal), @abs(error_vertical)) < 0.000001) return .{ .horizontal = u, .vertical = v };
-        const derivative_uu = horizontal + twist_horizontal * v;
-        const derivative_uv = down_horizontal + twist_horizontal * u;
-        const derivative_vu = vertical + twist_vertical * v;
-        const derivative_vv = down_vertical + twist_vertical * u;
-        const determinant = derivative_uu * derivative_vv - derivative_uv * derivative_vu;
-        if (!std.math.isFinite(determinant) or @abs(determinant) < 0.000000000001) return null;
-        const delta_u = (error_horizontal * derivative_vv - error_vertical * derivative_uv) / determinant;
-        const delta_v = (derivative_uu * error_vertical - derivative_vu * error_horizontal) / determinant;
-        u -= delta_u;
-        v -= delta_v;
-        if (!std.math.isFinite(u) or !std.math.isFinite(v) or @abs(u) > 4 or @abs(v) > 4) return null;
+        if (@max(@abs(mapped_horizontal - target.horizontal), @abs(mapped_vertical - target.vertical)) > 0.0001) return null;
+        return .{ .horizontal = u, .vertical = v };
     }
-    const twist_horizontal = top_left.horizontal - top_right.horizontal + bottom_right.horizontal - bottom_left.horizontal;
-    const twist_vertical = top_left.vertical - top_right.vertical + bottom_right.vertical - bottom_left.vertical;
-    const mapped_horizontal = top_left.horizontal + horizontal * u + down_horizontal * v + twist_horizontal * u * v;
-    const mapped_vertical = top_left.vertical + vertical * u + down_vertical * v + twist_vertical * u * v;
-    if (@max(@abs(mapped_horizontal - target.horizontal), @abs(mapped_vertical - target.vertical)) > 0.0001) return null;
-    return .{ .horizontal = u, .vertical = v };
+};
+
+fn inverseBilinear(top_left: Point, top_right: Point, bottom_right: Point, bottom_left: Point, target: Point) ?Point {
+    return GridCell.init(top_left, top_right, bottom_right, bottom_left).inverse(target);
 }
 
 pub const Operation = union(enum) {
@@ -391,6 +429,16 @@ pub fn gridWarp(source: *Document, operation: GridWarp) !void {
         const bottom_left = operation.points[(row + 1) * stride + column];
         try Perspective.validate(.{ top_left, top_right, bottom_right, bottom_left });
     };
+    const cells = try original_document.allocator.alloc(GridCell, operation.rows * operation.columns);
+    defer original_document.allocator.free(cells);
+    for (0..operation.rows) |row| for (0..operation.columns) |column| {
+        cells[row * operation.columns + column] = GridCell.init(
+            operation.points[row * stride + column],
+            operation.points[row * stride + column + 1],
+            operation.points[(row + 1) * stride + column + 1],
+            operation.points[(row + 1) * stride + column],
+        );
+    };
     var working = try original_document.clone();
     errdefer working.deinit();
     const active = original_document.active;
@@ -404,11 +452,9 @@ pub fn gridWarp(source: *Document, operation: GridWarp) !void {
         var value = original_document.layers.items[active].pixels.get(@intCast(column), @intCast(row));
         var found = false;
         for (0..operation.rows) |grid_y| for (0..operation.columns) |grid_x| {
-            const top_left = operation.points[grid_y * stride + grid_x];
-            const top_right = operation.points[grid_y * stride + grid_x + 1];
-            const bottom_right = operation.points[(grid_y + 1) * stride + grid_x + 1];
-            const bottom_left = operation.points[(grid_y + 1) * stride + grid_x];
-            const uv = inverseBilinear(top_left, top_right, bottom_right, bottom_left, target) orelse continue;
+            const cell = cells[grid_y * operation.columns + grid_x];
+            if (!cell.contains(target)) continue;
+            const uv = cell.inverse(target) orelse continue;
             if (uv.horizontal < 0 or uv.horizontal > 1 or uv.vertical < 0 or uv.vertical > 1) continue;
             const source_x = (@as(f64, @floatFromInt(grid_x)) + uv.horizontal) * @as(f64, @floatFromInt(original_document.width)) / @as(f64, @floatFromInt(operation.columns)) - 0.5 - @as(f64, @floatFromInt(offset.horizontal));
             const source_y = (@as(f64, @floatFromInt(grid_y)) + uv.vertical) * @as(f64, @floatFromInt(original_document.height)) / @as(f64, @floatFromInt(operation.rows)) - 0.5 - @as(f64, @floatFromInt(offset.vertical));
@@ -607,6 +653,54 @@ test "a dense mesh warp is identity when untouched" {
     try lattice(&points, 4, 3, 12, 9);
     try gridWarp(&canvas, .{ .columns = 4, .rows = 3, .points = &points, .filter = .nearest });
     for (0..9) |row| for (0..12) |column| try std.testing.expect(canvas.activePixels().get(@intCast(column), @intCast(row)).eql(before.activePixels().get(@intCast(column), @intCast(row))));
+}
+
+test "grid warp validates cell geometry before allocating its cache" {
+    var canvas = try Document.init(std.testing.allocator, 12, 12);
+    defer canvas.deinit();
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    canvas.allocator = failing.allocator();
+    defer canvas.allocator = std.testing.allocator;
+    var points: [4]Point = undefined;
+    try lattice(&points, 1, 1, 12, 12);
+    points[3] = points[2];
+    try std.testing.expectError(error.InvalidTransform, gridWarp(&canvas, .{ .columns = 1, .rows = 1, .points = &points }));
+    try lattice(&points, 1, 1, 12, 12);
+    try std.testing.expectError(error.OutOfMemory, gridWarp(&canvas, .{ .columns = 1, .rows = 1, .points = &points }));
+}
+
+test "grid warp cell bounds preserve deformed mesh sampling" {
+    var canvas = try Document.init(std.testing.allocator, 12, 12);
+    defer canvas.deinit();
+    for (0..12) |row| for (0..12) |column| try canvas.activePixels().set(@intCast(column), @intCast(row), Color.rgba(@intCast(column * 17), @intCast(row * 19), @intCast((column + row) * 7), 255));
+    var before = try canvas.clone();
+    defer before.deinit();
+    var points: [25]Point = undefined;
+    try lattice(&points, 4, 4, 12, 12);
+    points[2 * 5 + 2].horizontal = 7;
+    points[2 * 5 + 2].vertical = 5;
+    for ([_]Filter{ .nearest, .bilinear, .bicubic }) |filter| {
+        var warped = try before.clone();
+        defer warped.deinit();
+        try gridWarp(&warped, .{ .columns = 4, .rows = 4, .points = &points, .filter = filter });
+        for (0..12) |row| for (0..12) |column| {
+            const target: Point = .{ .horizontal = @as(f64, @floatFromInt(column)) + 0.5, .vertical = @as(f64, @floatFromInt(row)) + 0.5 };
+            var expected = before.activePixels().get(@intCast(column), @intCast(row));
+            for (0..4) |grid_y| for (0..4) |grid_x| {
+                const top_left = points[grid_y * 5 + grid_x];
+                const top_right = points[grid_y * 5 + grid_x + 1];
+                const bottom_right = points[(grid_y + 1) * 5 + grid_x + 1];
+                const bottom_left = points[(grid_y + 1) * 5 + grid_x];
+                const uv = inverseBilinear(top_left, top_right, bottom_right, bottom_left, target) orelse continue;
+                if (uv.horizontal < 0 or uv.horizontal > 1 or uv.vertical < 0 or uv.vertical > 1) continue;
+                const source_x = (@as(f64, @floatFromInt(grid_x)) + uv.horizontal) * 12 / 4 - 0.5;
+                const source_y = (@as(f64, @floatFromInt(grid_y)) + uv.vertical) * 12 / 4 - 0.5;
+                expected = sample(before.activePixels().*, source_x, source_y, filter, .transparent);
+                break;
+            };
+            try std.testing.expect(warped.activePixels().get(@intCast(column), @intCast(row)).eql(expected));
+        };
+    }
 }
 
 test "a denser mesh confines an interior handle move to its own quad" {

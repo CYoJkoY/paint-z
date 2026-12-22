@@ -378,6 +378,109 @@ async function benchmarkPixelateModules(baselineModule, candidateModule) {
   return candidateWins;
 }
 
+async function benchmarkGridWarpModules(baselineModule, candidateModule) {
+  const side = 512;
+  const createRunner = async (module) => {
+    const { exports: isolatedWasm } = await WebAssembly.instantiate(module, {});
+    const run = (value) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(value));
+      const pointer = isolatedWasm.pz_alloc(bytes.length);
+      if (!pointer) throw new Error('Wasm allocation failed');
+      try {
+        new Uint8Array(isolatedWasm.memory.buffer, pointer, bytes.length).set(bytes);
+        if (!isolatedWasm.pz_apply(pointer, bytes.length, 0, 0)) {
+          throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+        }
+      } finally {
+        isolatedWasm.pz_free(pointer, bytes.length);
+      }
+    };
+    const prepare = () => {
+      run({ op: 'new', width: side, height: side });
+      run({ op: 'gradient', horizontal: 0, vertical: 0, right: side, bottom: side, color: '#ff8844', secondary: '#223388' });
+      run({ op: 'stroke', diameter: 24, color: '#ffffff', points: [{ horizontal: 8, vertical: 8 }, { horizontal: side - 8, vertical: side - 8 }] });
+    };
+    const measure = (operation) => {
+      prepare();
+      const start = performance.now();
+      run(operation);
+      return performance.now() - start;
+    };
+    const render = (operation) => {
+      prepare();
+      run(operation);
+      if (!isolatedWasm.pz_render()) {
+        throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+      }
+      return new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length()).slice();
+    };
+    return { measure, render, dispose: () => isolatedWasm.pz_dispose() };
+  };
+  const baseline = await createRunner(baselineModule);
+  let candidate;
+  const cases = [
+    ['grid warp 2x2', { op: 'grid_warp', grid_columns: 2, grid_rows: 2, grid_points: [
+      { horizontal: 0, vertical: 0 }, { horizontal: 256, vertical: 0 }, { horizontal: 512, vertical: 0 },
+      { horizontal: 0, vertical: 256 }, { horizontal: 270, vertical: 270 }, { horizontal: 512, vertical: 256 },
+      { horizontal: 0, vertical: 512 }, { horizontal: 256, vertical: 512 }, { horizontal: 512, vertical: 512 },
+    ] }],
+    ['grid warp 4x4 identity', { op: 'grid_warp', grid_columns: 4, grid_rows: 4, grid_points: Array.from({ length: 25 }, (_, index) => ({ horizontal: (index % 5) * (side / 4), vertical: Math.floor(index / 5) * (side / 4) })) }],
+  ];
+  try {
+    candidate = await createRunner(candidateModule);
+    const parityCases = [
+      ...cases,
+      ['grid warp overlapping rows', { op: 'grid_warp', grid_columns: 1, grid_rows: 2, grid_points: [
+        { horizontal: 0, vertical: 0 }, { horizontal: side, vertical: 0 },
+        { horizontal: 0, vertical: side }, { horizontal: side, vertical: side },
+        { horizontal: 0, vertical: 0 }, { horizontal: side, vertical: 0 },
+      ] }],
+      ['grid warp pixel-center boundaries', { op: 'grid_warp', grid_columns: 1, grid_rows: 1, grid_points: [
+        { horizontal: 0.5, vertical: 0.5 }, { horizontal: side - 0.5, vertical: 0.5 },
+        { horizontal: 0.5, vertical: side - 0.5 }, { horizontal: side - 0.5, vertical: side - 0.5 },
+      ] }],
+    ];
+    for (const [name, operation] of parityCases) {
+      for (const filter of ['nearest', 'bilinear', 'bicubic']) {
+        const filtered = { ...operation, filter };
+        assert.deepEqual(candidate.render(filtered), baseline.render(filtered), `${name} ${filter} output differs`);
+      }
+    }
+    process.stdout.write('grid warp parity: four meshes across nearest/bilinear/bicubic passed\n');
+    let allWins = true;
+    for (const [name, operation] of cases) {
+      for (let warmup = 0; warmup < 2; warmup += 1) {
+        baseline.measure(operation);
+        candidate.measure(operation);
+      }
+      const baselineSamples = [];
+      const candidateSamples = [];
+      let candidateWins = 0;
+      for (let round = 0; round < 8; round += 1) {
+        const order = round % 2 === 0
+          ? [[baseline.measure, baselineSamples], [candidate.measure, candidateSamples]]
+          : [[candidate.measure, candidateSamples], [baseline.measure, baselineSamples]];
+        const roundMedians = [];
+        for (const [measure, samples] of order) {
+          const value = median(Array.from({ length: 5 }, () => measure(operation)));
+          samples.push(value);
+          roundMedians.push(value);
+        }
+        const candidateIndex = round % 2 === 0 ? 1 : 0;
+        if (roundMedians[candidateIndex] < roundMedians[1 - candidateIndex]) candidateWins += 1;
+      }
+      process.stdout.write(`${name} baseline rounds(ms): ${baselineSamples.map((value) => value.toFixed(4)).join(', ')}\n`);
+      process.stdout.write(`${name} candidate rounds(ms): ${candidateSamples.map((value) => value.toFixed(4)).join(', ')}\n`);
+      process.stdout.write(`${name} candidateWins=${candidateWins}/8; baselineMedian=${median(baselineSamples).toFixed(4)}ms candidateMedian=${median(candidateSamples).toFixed(4)}ms\n`);
+      if (candidateWins < 7) allWins = false;
+    }
+    return allWins;
+  } finally {
+    candidate?.dispose();
+    baseline.dispose();
+  }
+}
+
 async function benchmarkSelectionGrowModules(baselineModule, candidateModule) {
   const side = 512;
   const createRunner = async (module) => {
@@ -864,6 +967,15 @@ if (process.argv.includes('--pixelate-ab')) {
   if (!baselinePath) throw new Error('PAINTZ_PIXELATE_BASELINE_WASM is required');
   const baselineModule = await WebAssembly.compile(await readFile(baselinePath));
   if (await benchmarkPixelateModules(baselineModule, wasmModule) < 7) process.exitCode = 1;
+  wasm.pz_dispose();
+  process.exit(process.exitCode || 0);
+}
+
+if (process.argv.includes('--grid-warp-ab')) {
+  const baselinePath = process.env.PAINTZ_GRID_WARP_BASELINE_WASM;
+  if (!baselinePath) throw new Error('PAINTZ_GRID_WARP_BASELINE_WASM is required');
+  const baselineModule = await WebAssembly.compile(await readFile(baselinePath));
+  if (!(await benchmarkGridWarpModules(baselineModule, wasmModule))) process.exitCode = 1;
   wasm.pz_dispose();
   process.exit(process.exitCode || 0);
 }
