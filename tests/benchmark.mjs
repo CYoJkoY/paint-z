@@ -488,7 +488,7 @@ async function benchmarkFullFeatherModules(baselineModule, candidateModule) {
     const baselineSamples = [];
     const candidateSamples = [];
     let candidateWins = 0;
-    for (let round = 0; round < 8; round += 1) {
+    for (let round = 0; round < 16; round += 1) {
       const order = round % 2 === 0
         ? [[baseline.measure, baselineSamples], [candidate.measure, candidateSamples]]
         : [[candidate.measure, candidateSamples], [baseline.measure, baselineSamples]];
@@ -503,7 +503,7 @@ async function benchmarkFullFeatherModules(baselineModule, candidateModule) {
     }
     process.stdout.write(`full feather radius ${radius} baseline rounds(ms): ${baselineSamples.map((value) => value.toFixed(4)).join(', ')}\n`);
     process.stdout.write(`full feather radius ${radius} candidate rounds(ms): ${candidateSamples.map((value) => value.toFixed(4)).join(', ')}\n`);
-    process.stdout.write(`full feather radius ${radius} candidateWins=${candidateWins}/8; baselineMedian=${median(baselineSamples).toFixed(4)}ms candidateMedian=${median(candidateSamples).toFixed(4)}ms\n`);
+    process.stdout.write(`full feather radius ${radius} candidateWins=${candidateWins}/16; baselineMedian=${median(baselineSamples).toFixed(4)}ms candidateMedian=${median(candidateSamples).toFixed(4)}ms\n`);
     winsByRadius.push(candidateWins);
   }
   return winsByRadius;
@@ -832,7 +832,7 @@ if (process.argv.includes('--feather-full-ab')) {
   if (!baselinePath) throw new Error('PAINTZ_FEATHER_BASELINE_WASM is required');
   const baselineModule = await WebAssembly.compile(await readFile(baselinePath));
   const winsByRadius = await benchmarkFullFeatherModules(baselineModule, wasmModule);
-  if (winsByRadius.some((wins) => wins < 7)) process.exitCode = 1;
+  if (winsByRadius.some((wins) => wins < 14)) process.exitCode = 1;
   wasm.pz_dispose();
   process.exit(process.exitCode || 0);
 }
