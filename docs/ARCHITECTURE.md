@@ -888,10 +888,11 @@ or mask, retain the general connected-component path. An alternating local Wasm
 comparison on a fully connected uniform canvas measured 2048x2048 fill at 71.3ms
 baseline and 5.6ms with the fast path, and 4096x4096 at 515.7ms and 40.5ms.
 Alternating 2048x2048 runs at tolerance 1 measured uniform wand medians of
-14.88ms baseline versus 11.37ms candidate, late-difference wand 18.81ms versus
-14.56ms, uniform fill 62.61ms versus 5.45ms, and late-difference fill 65.73ms
-versus 56.93ms, each winning 8 of 8 rounds with byte-identical mask and render
-output (`node tests/benchmark.mjs --contiguous-fill-ab`). A cross-tile
+13.44ms baseline versus 11.23ms candidate, late-difference wand 20.30ms versus
+16.34ms, uniform fill 59.00ms versus 5.33ms, and late-difference fill 55.02ms
+versus 43.63ms, winning 8 of 8 rounds except 7 of 8 for the late-difference
+wand, with byte-identical mask and render output
+(`node tests/benchmark.mjs --contiguous-fill-ab`). A cross-tile
 reference test compares normal, erasing and zero-opacity brushes pixel by pixel;
 timings are directional and not CI thresholds.
 
