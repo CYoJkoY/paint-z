@@ -98,26 +98,6 @@ try {
   await page.locator('[data-tool="stroke"]').click();
   resumeWasmRequest();
   await page.waitForFunction(() => typeof window.paintZ?.getState === 'function');
-  await page.setViewportSize({ width: 390, height: 844 });
-  assert.deepEqual(await page.evaluate(() => [
-    Math.round(document.querySelector('.toolbox').getBoundingClientRect().width),
-    Math.round(document.querySelector('.inspector').getBoundingClientRect().width),
-    Math.round(document.querySelector('.workbench').getBoundingClientRect().width),
-  ]), [46, 116, 228], 'phone layout preserves a wider canvas workspace by compacting both sidebars');
-  const phoneControlsFit = () => page.evaluate(() => {
-    const actions = document.querySelector('.layer-actions');
-    const bar = document.querySelector('.canvas-bar');
-    const viewport = document.querySelector('#viewport');
-    const actionButtonsFit = [...actions.children].every((button) => button.getBoundingClientRect().right <= actions.getBoundingClientRect().right);
-    const toolButtonsReachable = [...document.querySelectorAll('.toolbox > button')].every((button) => button.getBoundingClientRect().width >= 36);
-    return actions.scrollWidth <= actions.clientWidth && actionButtonsFit && bar.scrollWidth <= bar.clientWidth && viewport.clientWidth > 0 && toolButtonsReachable;
-  });
-  assert.equal(await phoneControlsFit(), true, '390px phone layout keeps layer actions and canvas controls reachable without horizontal overflow');
-  await page.setViewportSize({ width: 320, height: 640 });
-  assert.equal(await phoneControlsFit(), true, '320px phone layout keeps layer actions and canvas controls reachable without horizontal overflow');
-  await page.setViewportSize({ width: 481, height: 720 });
-  assert.equal(await phoneControlsFit(), true, '481px narrow tablet layout keeps canvas controls reachable without horizontal overflow');
-  await page.setViewportSize({ width: 1440, height: 960 });
   assert.deepEqual(await page.evaluate(() => window.initialRefreshStates), [800], 'pre-initialization refresh listeners can read editor state');
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('paint-z.preferences')).tool), 'late-browser-test-tool', 'applying saved zoom preserves an unregistered extension tool preference');
   assert.match(await page.locator('#status').textContent(), /saved extension startup failure/, 'session recovery does not hide a saved extension activation error');
@@ -138,6 +118,43 @@ try {
   await page.evaluate(() => { window.unregisterEarlyExtension(); window.unregisterEarlyExtension(); });
   assert.equal(await page.locator('[data-tool="early-browser-test-tool"]').count(), 0, 'an early extension is removed from the toolbox');
   assert.equal(await page.locator('[data-tool="hand"]').count(), 1, 'unregistering an early extension preserves the final built-in tool');
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.deepEqual(await page.evaluate(() => [
+    Math.round(document.querySelector('.toolbox').getBoundingClientRect().width),
+    Math.round(document.querySelector('.inspector').getBoundingClientRect().width),
+    Math.round(document.querySelector('.workbench').getBoundingClientRect().width),
+  ]), [46, 116, 228], 'phone layout preserves a wider canvas workspace by compacting both sidebars');
+  const phoneControlsFit = () => page.evaluate(() => {
+    const actions = document.querySelector('.layer-actions');
+    const bar = document.querySelector('.canvas-bar');
+    const viewport = document.querySelector('#viewport');
+    const actionButtonsFit = [...actions.children].every((button) => button.getBoundingClientRect().right <= actions.getBoundingClientRect().right);
+    const toolbox = document.querySelector('.toolbox');
+    const toolButtonsFit = [...toolbox.querySelectorAll('button[data-tool]')].every((button) => button.getBoundingClientRect().left >= toolbox.getBoundingClientRect().left && button.getBoundingClientRect().right <= toolbox.getBoundingClientRect().right && button.getBoundingClientRect().width >= 36);
+    return {
+      layerActionsFit: actions.scrollWidth <= actions.clientWidth && actionButtonsFit,
+      canvasBarFits: bar.scrollWidth <= bar.clientWidth,
+      viewportVisible: viewport.clientWidth > 0,
+      toolboxFits: toolbox.scrollWidth <= toolbox.clientWidth && toolButtonsFit,
+    };
+  });
+  const assertPhoneControlsFit = async (width, height, label) => {
+    await page.setViewportSize({ width, height });
+    const layout = await phoneControlsFit();
+    assert.ok(layout.layerActionsFit && layout.canvasBarFits && layout.viewportVisible && layout.toolboxFits, `${label}: ${JSON.stringify(layout)}`);
+  };
+  await assertPhoneControlsFit(390, 844, '390px phone layout keeps layer actions and canvas controls reachable without horizontal overflow');
+  await assertPhoneControlsFit(320, 640, '320px phone layout keeps layer actions and canvas controls reachable without horizontal overflow');
+  await assertPhoneControlsFit(481, 720, '481px narrow tablet layout keeps canvas controls reachable without horizontal overflow');
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.locator('[data-tool="grid_warp"]').click();
+  assert.equal(await page.evaluate(() => {
+    const controls = document.querySelector('.grid-warp-controls');
+    const buttons = [...controls.querySelectorAll('button')];
+    return !controls.hidden && controls.scrollWidth <= controls.clientWidth && buttons.every((button) => button.getBoundingClientRect().width >= 36 && button.getBoundingClientRect().height >= 36 && button.getBoundingClientRect().right <= controls.getBoundingClientRect().right);
+  }), true, '320px phone layout keeps grid-warp controls contained and touch-sized');
+  await page.locator('[data-tool="stroke"]').click();
+  await page.setViewportSize({ width: 1440, height: 960 });
   assert.equal((await state()).width, 800);
   const jpegBytes = await page.evaluate(async () => {
     const source = document.createElement('canvas');
