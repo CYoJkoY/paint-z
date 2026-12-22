@@ -84,6 +84,7 @@ pub const Command = struct {
     name: ?[]const u8 = null,
     visible: ?bool = null,
     locked: ?bool = null,
+    select: bool = true,
     mode: ?core.blend.Mode = null,
     clipping: ?bool = null,
     content: []const u8 = "",
@@ -392,7 +393,7 @@ pub const Session = struct {
             .layer => {
                 const index = command.index orelse document.active;
                 if (index >= document.layers.items.len) return error.InvalidLayer;
-                document.active = index;
+                if (command.select) document.active = index;
                 if (command.name) |name| try document.renameLayer(index, name);
                 if (command.ungroup or command.parent != null) try document.setParent(index, if (command.ungroup) null else command.parent);
                 const layer = &document.layers.items[index];
@@ -1015,4 +1016,43 @@ test "mask grips keep locked pixels fixed while pixel grips reject locks" {
     try std.testing.expectEqual(8, session.editor.document.selection.?.bounds().?.right);
     try std.testing.expectEqual(0, session.editor.document.activePixels().get(6, 2).alpha);
     try std.testing.expectError(error.LayerLocked, session.apply(.{ .op = .move_pixels, .horizontal = 2 }, &.{}));
+}
+
+test "layer edits without select keep the active layer while toggling visibility" {
+    var session = try Session.init(std.testing.allocator, 8, 8);
+    defer session.deinit();
+    try session.apply(.{ .op = .rectangle, .right = 8, .bottom = 8, .filled = true, .color = "#ff0000" }, &.{});
+    try session.apply(.{ .op = .add_layer, .name = "Top" }, &.{});
+    try session.apply(.{ .op = .rectangle, .right = 4, .bottom = 4, .filled = true, .color = "#00ff00" }, &.{});
+    try std.testing.expectEqual(@as(usize, 1), session.editor.document.active);
+    const rendered = try session.render(std.testing.allocator);
+    defer std.testing.allocator.free(rendered);
+    const bottom_pixel = (7 * 8 + 7) * 4;
+    try std.testing.expectEqual(@as(u8, 255), rendered[bottom_pixel]);
+    try std.testing.expectEqual(@as(u8, 0), rendered[bottom_pixel + 1]);
+    try std.testing.expectEqual(@as(u8, 255), rendered[bottom_pixel + 3]);
+
+    try session.apply(.{ .op = .layer, .index = 0, .name = "Base", .select = false }, &.{});
+    try std.testing.expectEqual(@as(usize, 1), session.editor.document.active);
+    try std.testing.expectEqualStrings("Base", session.editor.document.layers.items[0].name);
+
+    const history = session.editor.undoCount();
+    try session.apply(.{ .op = .layer, .index = 0, .visible = false, .select = false }, &.{});
+    try std.testing.expectEqual(@as(usize, 1), session.editor.document.active);
+    try std.testing.expect(!session.editor.document.layers.items[0].visible);
+    try std.testing.expectEqual(history + 1, session.editor.undoCount());
+    try std.testing.expectEqual(true, session.editor.document.layers.items[1].visible);
+    const toggled = try session.render(std.testing.allocator);
+    defer std.testing.allocator.free(toggled);
+    try std.testing.expectEqual(@as(u8, 0), toggled[bottom_pixel + 3]);
+    try std.testing.expectEqual(@as(u8, 255), toggled[1]);
+    try std.testing.expectEqual(@as(u8, 255), toggled[3]);
+
+    try std.testing.expectError(error.InvalidLayer, session.apply(.{ .op = .layer, .index = 9, .select = false }, &.{}));
+
+    try session.apply(.{ .op = .layer, .index = 0 }, &.{});
+    try std.testing.expectEqual(@as(usize, 0), session.editor.document.active);
+    const selected = try session.render(std.testing.allocator);
+    defer std.testing.allocator.free(selected);
+    try std.testing.expectEqual(@as(u8, 0), selected[bottom_pixel + 3]);
 }

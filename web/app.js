@@ -760,13 +760,15 @@ function updateLayers() {
       row = document.createElement('div');
       row.setAttribute('role', 'listitem');
       row.dataset.layerId = String(layer.id);
-      row.tabIndex = 0;
+      row.tabIndex = -1;
       const visibility = document.createElement('button');
+      visibility.type = 'button';
       visibility.onclick = (event) => {
         event.stopPropagation();
         const currentIndex = state.layers.findIndex((item) => item.id === layer.id);
-        if (currentIndex >= 0) command({ op: 'layer', index: currentIndex, visible: !state.layers[currentIndex].visible });
+        if (currentIndex >= 0) command({ op: 'layer', index: currentIndex, visible: !state.layers[currentIndex].visible, select: false });
       };
+      visibility.onkeydown = (event) => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); };
       const preview = document.createElement('canvas');
       preview.className = 'layer-preview';
       preview.width = preview.height = 32;
@@ -777,11 +779,34 @@ function updateLayers() {
         const currentIndex = state.layers.findIndex((item) => item.id === layer.id);
         if (currentIndex >= 0) command({ op: 'layer', index: currentIndex });
       };
-      row.onkeydown = (event) => { if (event.key === 'Enter') row.click(); };
+      row.onkeydown = (event) => {
+        if (event.target !== row) return;
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          row.click();
+          return;
+        }
+        const rows = [...list.querySelectorAll('[role="listitem"]')];
+        const index = rows.indexOf(row);
+        const targetIndex = event.key === 'ArrowUp' ? Math.max(0, index - 1)
+          : event.key === 'ArrowDown' ? Math.min(rows.length - 1, index + 1)
+            : event.key === 'Home' ? 0
+              : event.key === 'End' ? rows.length - 1 : -1;
+        if (targetIndex < 0) return;
+        event.preventDefault();
+        const target = rows[targetIndex];
+        if (target === row) return;
+        target.click();
+        target.focus();
+      };
       row.ondblclick = () => { if (state.layers.find((item) => item.id === layer.id)?.text) openText(null, false); };
       layerRows.set(layer.id, row);
     }
-    row.className = `layer-row${index === state.active ? ' active' : ''}`;
+    const isActive = index === state.active;
+    row.className = `layer-row${isActive ? ' active' : ''}`;
+    row.tabIndex = isActive ? 0 : -1;
+    if (isActive) row.setAttribute('aria-current', 'true');
+    else row.removeAttribute('aria-current');
     const visibility = row.firstElementChild;
     visibility.textContent = layer.visible ? '●' : '○';
     visibility.title = layer.visible ? '隐藏图层' : '显示图层';
