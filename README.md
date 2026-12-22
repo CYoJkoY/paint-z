@@ -76,9 +76,9 @@ node web/serve.mjs 8080
 # open http://127.0.0.1:8080
 ```
 
-Zoom, the pixel grid, grid-warp subdivision, foreground/background colours,
-the selected tool and the shared tool options are kept in `localStorage` and
-restored on reload; named
+Zoom, the pixel grid, inspector collapse state, grid-warp subdivision,
+foreground/background colours, the selected tool and the shared tool options
+are kept in `localStorage` and restored on reload; named
 brush presets are stored separately. Open up to 32 tabs. Each keeps its own
 undo branches, current history position and selection. Copy or cut in one
 tab and paste in another. Closing a document releases its history. IndexedDB

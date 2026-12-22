@@ -70,8 +70,9 @@ Named curve presets (per-channel control points) live in browser
 invalid entries are ignored, and like brush presets they only fill the curve
 editor and never enter the document or its history.
 
-Session preferences live under `paint-z.preferences`: zoom, pixel grid, the
-foreground/background colours, the selected tool, and the shared tool options
+Session preferences live under `paint-z.preferences`: zoom, pixel grid,
+inspector collapse state, the foreground/background colours, the selected tool,
+and the shared tool options
 (diameter, hardness, opacity, tolerance, fill mode, sample mode, dodge/burn
 strength and tonal range, liquify mode, grid-warp subdivision, selection
 combine mode). They restore on load and never enter the document or its
