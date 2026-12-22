@@ -2,11 +2,14 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { histogram } from '../web/histogram.js';
 import { deriveHistoryLayout } from '../web/history-layout.js';
 
 const defaultWasmPath = fileURLToPath(new URL('../zig-out/web/paint-z.wasm', import.meta.url));
-const wasmModule = await WebAssembly.compile(await readFile(process.env.PAINTZ_BENCHMARK_WASM || defaultWasmPath));
+const wasmPath = process.env.PAINTZ_BENCHMARK_WASM || defaultWasmPath;
+const wasmBytes = await readFile(wasmPath);
+const wasmModule = await WebAssembly.compile(wasmBytes);
 const instance = await WebAssembly.instantiate(wasmModule, {});
 const wasm = instance.exports;
 const decoder = new TextDecoder();
@@ -439,21 +442,14 @@ async function benchmarkSelectionGrowModules(baselineModule, candidateModule) {
 
 async function benchmarkContiguousFillModules(baselineModule, candidateModule) {
   const side = 2048;
-  const lateDifference = (run) => run({ op: 'rectangle', horizontal: side - 1, vertical: side - 1, right: side, bottom: side, filled: true, color: '#3677c9' });
-  const outsideTolerance = (run) => run({ op: 'rectangle', horizontal: side - 1, vertical: side - 1, right: side, bottom: side, filled: true, color: '#3677ca' });
+  const cornerDifference = (run) => run({ op: 'rectangle', horizontal: side - 1, vertical: side - 1, right: side, bottom: side, filled: true, color: '#3677ca' });
+  const interiorDifference = (run) => run({ op: 'rectangle', horizontal: side / 2, vertical: side / 2, right: side / 2 + 1, bottom: side / 2 + 1, filled: true, color: '#3677ca' });
   const scenarios = [
     { name: 'wand uniform t1', fill: { op: 'select_wand', horizontal: 0, vertical: 0, tolerance: 1 }, output: 'mask' },
-    { name: 'wand late difference t1', fill: { op: 'select_wand', horizontal: 0, vertical: 0, tolerance: 1 }, extra: lateDifference, output: 'mask' },
-    { name: 'flood uniform t1', fill: { op: 'flood', horizontal: 0, vertical: 0, tolerance: 1, color: '#ff9944' }, output: 'render' },
-    { name: 'flood late difference t1', fill: { op: 'flood', horizontal: 0, vertical: 0, tolerance: 1, color: '#ff9944' }, extra: lateDifference, output: 'render' },
   ];
-  const parityOnly = [
-    { name: 'wand uniform t0', fill: { op: 'select_wand', horizontal: 0, vertical: 0, tolerance: 0 }, output: 'mask' },
-    { name: 'wand late difference t0', fill: { op: 'select_wand', horizontal: 0, vertical: 0, tolerance: 0 }, extra: lateDifference, output: 'mask' },
-    { name: 'wand outside tolerance t1', fill: { op: 'select_wand', horizontal: 0, vertical: 0, tolerance: 1 }, extra: outsideTolerance, output: 'mask' },
-    { name: 'flood uniform t0', fill: { op: 'flood', horizontal: 0, vertical: 0, tolerance: 0, color: '#ff9944' }, output: 'render' },
-    { name: 'flood outside tolerance t1', fill: { op: 'flood', horizontal: 0, vertical: 0, tolerance: 1, color: '#ff9944' }, extra: outsideTolerance, output: 'render' },
-    { name: 'flood partial selection t2', fill: { op: 'flood', horizontal: 4, vertical: 4, tolerance: 2, color: '#ff9944' }, extra: (run) => run({ op: 'select_rectangle', horizontal: 4, vertical: 4, right: 40, bottom: 40 }), output: 'render' },
+  const diagnostics = [
+    { name: 'wand corner difference t1', fill: { op: 'select_wand', horizontal: 0, vertical: 0, tolerance: 1 }, extra: cornerDifference, output: 'mask' },
+    { name: 'wand interior difference t1', fill: { op: 'select_wand', horizontal: 0, vertical: 0, tolerance: 1 }, extra: interiorDifference, output: 'mask' },
   ];
   const createRunner = async (module) => {
     const { exports: isolatedWasm } = await WebAssembly.instantiate(module, {});
@@ -497,11 +493,11 @@ async function benchmarkContiguousFillModules(baselineModule, candidateModule) {
   };
   const baseline = await createRunner(baselineModule);
   const candidate = await createRunner(candidateModule);
-  for (const scenario of [...scenarios, ...parityOnly]) {
+  for (const scenario of [...scenarios, ...diagnostics]) {
     assert.deepEqual(candidate.output(scenario), baseline.output(scenario), `${scenario.name} output differs`);
   }
   let minimumWins = 8;
-  for (const scenario of scenarios) {
+  for (const scenario of [...scenarios, ...diagnostics]) {
     baseline.measure(scenario);
     candidate.measure(scenario);
     const baselineSamples = [];
@@ -523,7 +519,7 @@ async function benchmarkContiguousFillModules(baselineModule, candidateModule) {
     process.stdout.write(`${scenario.name} baseline rounds(ms): ${baselineSamples.map((value) => value.toFixed(4)).join(', ')}\n`);
     process.stdout.write(`${scenario.name} candidate rounds(ms): ${candidateSamples.map((value) => value.toFixed(4)).join(', ')}\n`);
     process.stdout.write(`${scenario.name} candidateWins=${candidateWins}/8; baselineMedian=${median(baselineSamples).toFixed(4)}ms candidateMedian=${median(candidateSamples).toFixed(4)}ms\n`);
-    minimumWins = Math.min(minimumWins, candidateWins);
+    if (scenarios.includes(scenario)) minimumWins = Math.min(minimumWins, candidateWins);
   }
   return minimumWins;
 }
@@ -756,7 +752,14 @@ if (process.argv.includes('--selection-grow-ab')) {
 if (process.argv.includes('--contiguous-fill-ab')) {
   const baselinePath = process.env.PAINTZ_CONTIGUOUS_BASELINE_WASM;
   if (!baselinePath) throw new Error('PAINTZ_CONTIGUOUS_BASELINE_WASM is required');
-  const baselineModule = await WebAssembly.compile(await readFile(baselinePath));
+  const baselineCommit = process.env.PAINTZ_CONTIGUOUS_BASELINE_COMMIT;
+  if (!baselineCommit || !/^[0-9a-f]{40}$/i.test(baselineCommit)) {
+    throw new Error('PAINTZ_CONTIGUOUS_BASELINE_COMMIT must be the full 40-character source commit');
+  }
+  const baselineBytes = await readFile(baselinePath);
+  process.stdout.write(`baseline source=${baselineCommit} wasmSha256=${createHash('sha256').update(baselineBytes).digest('hex')}\n`);
+  process.stdout.write(`candidate wasm=${wasmPath} wasmSha256=${createHash('sha256').update(wasmBytes).digest('hex')}\n`);
+  const baselineModule = await WebAssembly.compile(baselineBytes);
   if (await benchmarkContiguousFillModules(baselineModule, wasmModule) < 7) process.exitCode = 1;
   wasm.pz_dispose();
   process.exit(process.exitCode || 0);

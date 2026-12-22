@@ -125,12 +125,7 @@ pub const Selection = struct {
         if (source.width != self.mask.width or source.height != self.mask.height) return error.DimensionMismatch;
         if (horizontal < 0 or vertical < 0 or horizontal >= source.width or vertical >= source.height) return error.InvalidCoordinate;
         const target = source.get(horizontal, vertical);
-        const last_horizontal: i32 = @intCast(source.width - 1);
-        const last_vertical: i32 = @intCast(source.height - 1);
-        const uniform_corners = similar(source.get(0, last_vertical), target, tolerance) and
-            similar(source.get(last_horizontal, 0), target, tolerance) and
-            similar(source.get(last_horizontal, last_vertical), target, tolerance);
-        if (uniform_corners and tools.withinTolerance(source, target, tolerance)) {
+        if (tools.withinToleranceCorners(source, target, tolerance) and tools.withinTolerance(source, target, tolerance)) {
             try self.mask.fill(.white);
             return;
         }

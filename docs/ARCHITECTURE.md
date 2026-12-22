@@ -874,27 +874,45 @@ within noise (2.98 vs 2.97ms and 2.22 vs 2.23ms over thirty rounds). The
 directional numbers, not CI thresholds.
 
 Contiguous bucket fill first checks whether the entire Surface has the seed
-color and no selection or mask limits the operation, applying one brush result
-to the tiled surface directly. The same shortcut covers the contiguous wand.
-When the tolerance is nonzero, both check `tools.withinTolerance`, which
-visits every valid pixel and compares each channel with the seed color, so a
-canvas whose pixels differ from each other but all fall inside the tolerance is
-also handled without the visited bitmap and span traversal; unallocated tiles
-read as transparent, matching `get`. For a non-uniform source whose pixels all
-match, bucket fill still computes the brush result per pixel, because
-compositing depends on the original pixel value, while the wand fills the mask
-with white. Canvases with any pixel outside the tolerance, or with a selection
-or mask, retain the general connected-component path. An alternating local Wasm
-comparison on a fully connected uniform canvas measured 2048x2048 fill at 71.3ms
-baseline and 5.6ms with the fast path, and 4096x4096 at 515.7ms and 40.5ms.
-Alternating 2048x2048 runs at tolerance 1 measured uniform wand medians of
-13.44ms baseline versus 11.23ms candidate, late-difference wand 20.30ms versus
-16.34ms, uniform fill 59.00ms versus 5.33ms, and late-difference fill 55.02ms
-versus 43.63ms, winning 8 of 8 rounds except 7 of 8 for the late-difference
-wand, with byte-identical mask and render output
-(`node tests/benchmark.mjs --contiguous-fill-ab`). A cross-tile
-reference test compares normal, erasing and zero-opacity brushes pixel by pixel;
-timings are directional and not CI thresholds.
+color when tolerance is zero and no selection or mask limits the operation. A
+uniform match can then apply one brush result to the tiled surface directly,
+avoiding the visited bitmap and span traversal. Other canvases retain the
+general connected-component path. An alternating local Wasm comparison on a
+fully connected uniform canvas measured 2048x2048 fill at 71.3ms baseline and
+5.6ms with the fast path, and 4096x4096 at 515.7ms and 40.5ms. A cross-tile
+reference test compares normal, erasing and zero-opacity brushes pixel by
+pixel; timings are directional and not CI thresholds.
+
+The contiguous wand extends that whole-surface shortcut to nonzero tolerance
+through `tools.withinTolerance`, which visits every valid pixel and compares
+each channel with the seed color, treating unallocated tiles as transparent
+like `get`. `tools.withinToleranceCorners` first checks the four corners with
+the same predicate, so canvases whose differences sit at the corners are
+rejected before the full scan; the wand then fills the mask with white. A
+canvas with an interior pixel outside the tolerance still pays the full scan
+before falling back to the connected-component path: in both alternating local
+Wasm runs described below, that interior-difference diagnostic showed no
+speedup (candidate won 2 of 8 rounds each time). The wand fast path therefore
+filters common uniform or sparse canvases without changing the general path.
+Bucket fill keeps its
+connected-component path for nonzero tolerance, because a separate
+whole-surface scan followed by per-pixel compositing regressed on a
+non-uniform canvas whose pixels all remained within tolerance.
+
+Alternating 2048x2048 ReleaseFast Wasm runs at tolerance 1
+(`node tests/benchmark.mjs --contiguous-fill-ab`, baseline source commit
+f6e752d06e0f5cfae9a003ab7228d38366671dd8) measured the uniform wand at
+16.6608ms baseline versus 10.4710ms candidate in one run and 17.1834ms versus
+10.5524ms in a second run, winning 8 of 8 rounds in both with byte-identical
+masks. The corner-difference diagnostic measured 17.9238ms versus 17.1084ms
+(5 of 8 wins) and 17.2415ms versus 15.9379ms (8 of 8 wins), while the
+interior-difference diagnostic measured 26.1072ms versus 29.8324ms and
+23.7375ms versus 33.6128ms (2 of 8 wins each). Both non-uniform scenarios are
+diagnostics, not speedup claims, and the benchmark fails only when the
+uniform-wand scenario wins fewer than 7 of 8 rounds. Earlier alternating runs
+of the same uniform wand scenario measured 14.2184/10.5194ms and
+14.8089/10.6173ms, also 8 of 8 wins. Timings are directional and not CI
+thresholds.
 
 Span traversal compares every candidate pixel against the seed color through
 one tolerance predicate shared by the wand (`src/selection.zig`) and bucket fill

@@ -491,6 +491,15 @@ pub fn withinTolerance(surface: Surface, value: Color, tolerance: u8) bool {
     return true;
 }
 
+pub fn withinToleranceCorners(surface: Surface, value: Color, tolerance: u8) bool {
+    const last_horizontal: i32 = @intCast(surface.width - 1);
+    const last_vertical: i32 = @intCast(surface.height - 1);
+    return similar(surface.get(0, 0), value, tolerance) and
+        similar(surface.get(last_horizontal, 0), value, tolerance) and
+        similar(surface.get(0, last_vertical), value, tolerance) and
+        similar(surface.get(last_horizontal, last_vertical), value, tolerance);
+}
+
 test "tolerance check compares every valid source channel and treats empty tiles as transparent" {
     const target = Color.rgba(100, 50, 200, 255);
     const cases = [_]struct { value: Color, tolerance: u8, expected: bool }{
@@ -610,24 +619,9 @@ pub fn floodFill(surface: *Surface, horizontal: i32, vertical: i32, brush: Brush
     if (horizontal < 0 or vertical < 0 or horizontal >= surface.width or vertical >= surface.height) return 0;
     if (brush.selection) |selection| if (!selection.contains(horizontal, vertical)) return 0;
     const target = surface.get(horizontal, vertical);
-    if (brush.selection == null and brush.mask == null) {
-        if (surface.isUniform(target)) {
-            try surface.fill(brushResult(target, brush, brush.opacity));
-            return @as(usize, surface.width) * surface.height;
-        }
-        if (tolerance != 0 and withinTolerance(surface.*, target, tolerance)) {
-            for (0..surface.height) |row| {
-                var column: usize = 0;
-                while (column < surface.width) {
-                    const tile_column = column / tile_side;
-                    const end = @min(@as(usize, surface.width), (tile_column + 1) * tile_side);
-                    const segment = try surface.rowSlice((row / tile_side) * surface.columns + tile_column, row % tile_side, column % tile_side, end - column);
-                    for (segment) |*pixel| pixel.* = brushResult(pixel.*, brush, brush.opacity);
-                    column = end;
-                }
-            }
-            return @as(usize, surface.width) * surface.height;
-        }
+    if (tolerance == 0 and brush.selection == null and brush.mask == null and surface.isUniform(target)) {
+        try surface.fill(brushResult(target, brush, brush.opacity));
+        return @as(usize, surface.width) * surface.height;
     }
     const count = @as(usize, surface.width) * surface.height;
     const visited = try surface.allocator.alloc(bool, count);
@@ -1057,73 +1051,6 @@ test "uniform zero-tolerance flood uses the same brush result across tiles" {
             try std.testing.expect(expected.get(@intCast(column), @intCast(row)).eql(actual.get(@intCast(column), @intCast(row))));
         };
     }
-}
-
-test "tolerance flood fast path matches the per-pixel reference" {
-    const width = 71;
-    const height = 39;
-    const original = Color.rgba(54, 119, 200, 255);
-    const brushes = [_]Brush{
-        .{ .color = Color.rgba(230, 40, 120, 190), .opacity = 173 },
-        .{ .color = Color.rgba(12, 190, 70, 128), .opacity = 91, .erase = true },
-        .{ .color = .white, .opacity = 0 },
-    };
-    for (brushes) |brush| {
-        for ([_]struct { tolerance: u8, marker: ?Color, expected_full: bool }{
-            .{ .tolerance = 2, .marker = .{ .red = 56, .green = 117, .blue = 198, .alpha = 253 }, .expected_full = true },
-            .{ .tolerance = 2, .marker = .{ .red = 57, .green = 119, .blue = 200, .alpha = 255 }, .expected_full = false },
-            .{ .tolerance = 0, .marker = .{ .red = 54, .green = 119, .blue = 200, .alpha = 254 }, .expected_full = false },
-        }) |case| {
-            var actual = try Surface.init(std.testing.allocator, width, height);
-            defer actual.deinit();
-            try actual.fill(original);
-            if (case.marker) |marker| try actual.set(70, 38, marker);
-            var expected = try actual.clone();
-            defer expected.deinit();
-            for (0..height) |row| for (0..width) |column| {
-                if (similar(expected.get(@intCast(column), @intCast(row)), original, case.tolerance)) {
-                    try apply(&expected, @intCast(column), @intCast(row), brush, 255);
-                }
-            };
-            const expected_changed: usize = if (case.expected_full) width * height else width * height - 1;
-            try std.testing.expectEqual(expected_changed, try floodFill(&actual, 0, 0, brush, case.tolerance));
-            for (0..height) |row| for (0..width) |column| {
-                try std.testing.expect(expected.get(@intCast(column), @intCast(row)).eql(actual.get(@intCast(column), @intCast(row))));
-            };
-        }
-    }
-    var sparse = try Surface.init(std.testing.allocator, width, height);
-    defer sparse.deinit();
-    try sparse.set(70, 38, .{ .red = 3, .alpha = 2 });
-    try std.testing.expectEqual(@as(usize, width * height), try floodFill(&sparse, 0, 0, .{ .color = Color.rgba(90, 60, 30, 200), .opacity = 128 }, 3));
-    try std.testing.expect(sparse.get(0, 0).eql(.{ .red = 90, .green = 60, .blue = 30, .alpha = 100 }));
-    var limited = try Surface.init(std.testing.allocator, width, height);
-    defer limited.deinit();
-    try limited.fill(original);
-    try std.testing.expectEqual(@as(usize, 0), try floodFill(&limited, 0, 0, .{ .color = .white, .selection = .{ .left = 1, .top = 0, .right = 2, .bottom = 1 } }, 2));
-}
-
-test "tolerance flood honours selection and mask limits instead of the fast path" {
-    const Selection = @import("selection.zig").Selection;
-    const width = 71;
-    const height = 39;
-    const original = Color.rgba(54, 119, 200, 255);
-    var surface = try Surface.init(std.testing.allocator, width, height);
-    defer surface.deinit();
-    try surface.fill(original);
-    var mask = try Selection.init(std.testing.allocator, width, height);
-    defer mask.deinit();
-    try mask.mask.set(5, 5, .{ .alpha = 128 });
-    const brush: Brush = .{
-        .color = Color.rgba(230, 40, 120, 190),
-        .opacity = 173,
-        .selection = .{ .left = 4, .top = 4, .right = 8, .bottom = 8 },
-        .mask = &mask,
-    };
-    try std.testing.expectEqual(@as(usize, 1), try floodFill(&surface, 5, 5, brush, 2));
-    try std.testing.expect(!surface.get(5, 5).eql(original));
-    try std.testing.expect(surface.get(4, 4).eql(original));
-    try std.testing.expectEqual(@as(usize, 0), try floodFill(&surface, 0, 0, brush, 2));
 }
 
 test "span flood fill matches the per-pixel reference across tiles and clips" {
