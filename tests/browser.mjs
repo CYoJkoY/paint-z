@@ -104,6 +104,9 @@ try {
   await page.evaluate(() => window.removeInitialRefreshListener());
   const state = () => page.evaluate(() => window.paintZ.getState());
   const command = (operation) => page.evaluate((operation) => window.paintZ.command(operation), operation);
+  const overlayHasInk = (horizontal, vertical, width, height) => page.locator('#overlay').evaluate((canvas, area) =>
+    canvas.getContext('2d').getImageData(...area).data.some((value, index) => index % 4 === 3 && value > 0),
+  [horizontal, vertical, width, height]);
   await page.evaluate(() => window.unregisterStartupFailureTool());
   assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'a failed late extension activation keeps the brush selected');
   await page.evaluate(() => {
@@ -506,9 +509,6 @@ try {
     await page.evaluate(() => new Promise(requestAnimationFrame));
   }
   assert.deepEqual(await page.evaluate(() => window.liveOverlayPaths.map((path) => path.segments)), [4], 'Separate pointer frames append exactly one segment per brush sample');
-  const overlayHasInk = (horizontal, vertical, width, height) => page.locator('#overlay').evaluate((canvas, area) =>
-    canvas.getContext('2d').getImageData(...area).data.some((value, index) => index % 4 === 3 && value > 0),
-  [horizontal, vertical, width, height]);
   assert.ok(await overlayHasInk(60, 45, 30, 30), 'Brush feedback is visible while all worker previews are held');
   await page.evaluate(() => window.releaseHeldPreviewDispatch());
   await page.waitForFunction(() => window.previewResults === 1 && window.heldPreviewDispatches.length === 1);
@@ -596,6 +596,30 @@ try {
   await page.mouse.up();
   assert.equal(await overlayHasInk(41, 167, 8, 16), false, 'Cancelling clears the lasso path');
   assert.equal((await state()).undo, 1, 'Cancelling a lasso does not commit a selection');
+  const liveShapeCases = [
+    ['line', [250, 42, 310, 78]],
+    ['rectangle', [250, 92, 310, 138]],
+    ['ellipse', [250, 152, 310, 204]],
+  ];
+  for (const [tool, [startX, startY, endX, endY]] of liveShapeCases) {
+    await page.locator(`[data-tool="${tool}"]`).click();
+    const beforeCancel = (await state()).undo;
+    await page.mouse.move(bounds.x + startX, bounds.y + startY);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + endX, bounds.y + endY, { steps: 3 });
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.ok(await overlayHasInk(startX - 4, startY - 4, endX - startX + 8, endY - startY + 8), `${tool} shows a live outline while dragging`);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    assert.equal(await overlayHasInk(startX - 4, startY - 4, endX - startX + 8, endY - startY + 8), false, `${tool} cancellation clears its live outline`);
+    assert.equal((await state()).undo, beforeCancel, `${tool} cancellation does not commit history`);
+    await page.mouse.move(bounds.x + startX, bounds.y + startY);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + endX, bounds.y + endY, { steps: 3 });
+    await page.mouse.up();
+    assert.equal((await state()).undo, beforeCancel + 1, `${tool} release commits its operation`);
+    await command({ op: 'undo' });
+  }
   await page.evaluate(() => window.restoreLivePathCounter());
   await page.evaluate(() => {
     window.unregisterCursorCheckTool = window.paintZ.registerTool({ id: 'cursor-check-tool', label: '光标检查扩展', select() {}, options: document.createElement('span'), cursor: 'help' });
@@ -1281,6 +1305,16 @@ try {
   await page.locator('#secondary').fill('#ffffff');
   await page.locator('#secondary').press('Tab');
   const gradientBounds = await page.locator('#overlay').boundingBox();
+  const beforeGradientCancel = (await state()).undo;
+  await page.mouse.move(gradientBounds.x + 16 * gradientBounds.width / 320, gradientBounds.y + 16 * gradientBounds.height / 240);
+  await page.mouse.down();
+  await page.mouse.move(gradientBounds.x + 30 * gradientBounds.width / 320, gradientBounds.y + 16 * gradientBounds.height / 240, { steps: 3 });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.ok(await overlayHasInk(12, 12, 24, 10), 'Gradient shows its live line and handles while dragging');
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.equal(await overlayHasInk(12, 12, 24, 10), false, 'Cancelling a new gradient clears its live overlay');
+  assert.equal((await state()).undo, beforeGradientCancel, 'Cancelling a new gradient does not commit history');
   await page.mouse.move(gradientBounds.x + 16 * gradientBounds.width / 320, gradientBounds.y + 16 * gradientBounds.height / 240);
   await page.mouse.down();
   await page.mouse.move(gradientBounds.x + 30 * gradientBounds.width / 320, gradientBounds.y + 16 * gradientBounds.height / 240, { steps: 3 });

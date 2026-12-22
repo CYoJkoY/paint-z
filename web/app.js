@@ -663,10 +663,29 @@ function drawOverlay() {
         overlayContext.stroke();
       }
       overlayContext.setLineDash([]);
+    } else if (['line', 'rectangle', 'ellipse'].includes(gesture.tool)) {
+      const operation = gestureCommand();
+      const start = gesture.points[0];
+      const end = gesture.points.at(-1);
+      overlayContext.strokeStyle = '#d23e36';
+      overlayContext.lineWidth = 1.5 / zoom;
+      overlayContext.setLineDash([5 / zoom, 3 / zoom]);
+      overlayContext.beginPath();
+      if (gesture.tool === 'line') {
+        overlayContext.moveTo(start.horizontal, start.vertical);
+        overlayContext.lineTo(end.horizontal, end.vertical);
+      } else if (gesture.tool === 'ellipse') {
+        overlayContext.ellipse((operation.horizontal + operation.right) / 2, (operation.vertical + operation.bottom) / 2,
+          (operation.right - operation.horizontal) / 2, (operation.bottom - operation.vertical) / 2, 0, 0, Math.PI * 2);
+      } else overlayContext.rect(operation.horizontal, operation.vertical, operation.right - operation.horizontal, operation.bottom - operation.vertical);
+      overlayContext.stroke();
+      overlayContext.setLineDash([]);
     }
   }
-  if (currentTool === 'gradient' && gradientHandles && (!gesture || gesture.pan)) {
-    const { start, end } = gradientHandles;
+  if (currentTool === 'gradient' && (gradientHandles || gesture?.tool === 'gradient') && (!gesture || gesture.pan || gesture.tool === 'gradient')) {
+    const activePoints = gesture?.tool === 'gradient' ? gesture.points : null;
+    const start = activePoints ? activePoints[0] : gradientHandles.start;
+    const end = activePoints ? activePoints.at(-1) : gradientHandles.end;
     overlayContext.strokeStyle = '#d23e36';
     overlayContext.fillStyle = '#fff';
     overlayContext.setLineDash([5 / zoom, 3 / zoom]);
@@ -688,7 +707,8 @@ function drawOverlay() {
     overlayContext.lineWidth = 1.5 / zoom;
     const bounds = state.bounds || { left: 0, top: 0, right: state.width, bottom: state.height };
     const { left, top, right, bottom } = bounds;
-    const corners = currentTool === 'perspective' ? livePerspectiveCorners(bounds) : null;
+    const corners = currentTool === 'perspective' ? livePerspectiveCorners(bounds) :
+      (gesture && !gesture.pan && ['move_pixels', 'move_selection'].includes(currentTool) ? liveMoveCorners(bounds) : null);
     const grid = currentTool === 'grid_warp' ? liveGridPoints() : null;
     if (corners) {
       overlayContext.beginPath();
@@ -981,6 +1001,60 @@ function rectangleCorners({ left, top, right, bottom }) {
   return [[left, top], [right, top], [right, bottom], [left, bottom]];
 }
 
+function liveMoveCorners(bounds) {
+  const initial = rectangleCorners(bounds);
+  if (!gesture || !gesture.points?.length) return initial;
+  const end = gesture.points.at(-1);
+  const start = gesture.points[0];
+  if (!transformCorner) {
+    const horizontal = end.horizontal - start.horizontal;
+    const vertical = end.vertical - start.vertical;
+    return initial.map(([x, y]) => [x + horizontal, y + vertical]);
+  }
+  const width = bounds.right - bounds.left;
+  const height = bounds.bottom - bounds.top;
+  const center = { horizontal: bounds.left + width / 2, vertical: bounds.top + height / 2 };
+  let scaleX = 1;
+  let scaleY = 1;
+  let angle = 0;
+  let horizontal = 0;
+  let vertical = 0;
+  if (transformCorner.rotation) {
+    angle = (Math.atan2(end.vertical - center.vertical, end.horizontal - center.horizontal) -
+      Math.atan2(transformCorner.rotation.vertical - center.vertical, transformCorner.rotation.horizontal - center.horizontal)) * 180 / Math.PI;
+  } else if (transformCorner.corner) {
+    const grip = transformCorner.corner;
+    const spanX = grip.horizontal - grip.anchor_horizontal;
+    const spanY = grip.vertical - grip.anchor_vertical;
+    scaleX = Math.min(1000, Math.max(0.01, Math.abs(spanX) < 0.001 ? 1 : (end.horizontal - grip.anchor_horizontal) / spanX));
+    scaleY = Math.min(1000, Math.max(0.01, Math.abs(spanY) < 0.001 ? 1 : (end.vertical - grip.anchor_vertical) / spanY));
+    const centerHorizontal = grip.anchor_horizontal + spanX / 2;
+    const centerVertical = grip.anchor_vertical + spanY / 2;
+    horizontal = (grip.anchor_horizontal - centerHorizontal) * (1 - scaleX);
+    vertical = (grip.anchor_vertical - centerVertical) * (1 - scaleY);
+  } else if (transformCorner.edge) {
+    const edge = transformCorner.edge;
+    if (edge.side === 'left' || edge.side === 'right') {
+      const anchor = edge.side === 'left' ? bounds.right : bounds.left;
+      scaleX = Math.min(1000, Math.max(0.01, Math.abs(end.horizontal - anchor) / width));
+      horizontal = (anchor - (anchor + (edge.side === 'left' ? -width / 2 : width / 2))) * (1 - scaleX);
+    } else {
+      const anchor = edge.side === 'top' ? bounds.bottom : bounds.top;
+      scaleY = Math.min(1000, Math.max(0.01, Math.abs(end.vertical - anchor) / height));
+      vertical = (anchor - (anchor + (edge.side === 'top' ? -height / 2 : height / 2))) * (1 - scaleY);
+    }
+  }
+  const radians = angle * Math.PI / 180;
+  const cosine = Math.cos(radians);
+  const sine = Math.sin(radians);
+  const translatedCenter = { horizontal: center.horizontal + horizontal, vertical: center.vertical + vertical };
+  return initial.map(([x, y]) => {
+    const localX = (x - center.horizontal) * scaleX;
+    const localY = (y - center.vertical) * scaleY;
+    return [translatedCenter.horizontal + localX * cosine - localY * sine, translatedCenter.vertical + localX * sine + localY * cosine];
+  });
+}
+
 function defaultGridPoints() {
   return Array.from({ length: (gridSubdivision + 1) ** 2 }, (_, index) => ({ horizontal: state.width * (index % (gridSubdivision + 1)) / gridSubdivision, vertical: state.height * Math.floor(index / (gridSubdivision + 1)) / gridSubdivision }));
 }
@@ -1210,7 +1284,11 @@ function endGesture(event, cancel = false) {
     };
     command(operation);
   }
-  else { if (!completedGesture.pan || displayedPreviewRegion) restoreImage(); drawOverlay(); }
+  else {
+    if (cancel && completedGesture.tool === 'gradient' && !completedGesture.gradientHandle) gradientHandles = null;
+    if (!completedGesture.pan || displayedPreviewRegion) restoreImage();
+    drawOverlay();
+  }
 }
 
 function pointerButtonMask(button) {

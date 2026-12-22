@@ -685,6 +685,14 @@ child layers are no longer separately editable in Paint.NET.
   brush width so pointer-down feedback
   appears before the first move event. The
   lasso draws a closed copy so that subsequent samples extend its open path.
+  Line, rectangle and ellipse gestures draw a dashed live outline from the
+  same geometry that `gestureCommand()` will commit. Gradient gestures draw
+  their live endpoints and keep completed handles editable. Pixel moves show
+  the translated or transformed outline, while perspective and grid-warp
+  gestures redraw their live corners or mesh points. Escape invalidates the
+  preview, clears a newly started live gradient, restores the committed image,
+  and leaves history unchanged; pointer release uses the same operation as the
+  final overlay geometry.
   On release, the selection core sorts edge crossings per intersecting row and
   fills even-odd spans in tile-sized segments, using the same pixel-center rule.
   Canvas rulers are redrawn only when document dimensions or zoom changes;
