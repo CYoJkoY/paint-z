@@ -123,7 +123,19 @@ try {
     Math.round(document.querySelector('.toolbox').getBoundingClientRect().width),
     Math.round(document.querySelector('.inspector').getBoundingClientRect().width),
     Math.round(document.querySelector('.workbench').getBoundingClientRect().width),
-  ]), [46, 116, 228], 'phone layout preserves a wider canvas workspace by compacting both sidebars');
+  ]), [60, 116, 214], 'phone layout preserves a wider canvas workspace by compacting the inspector');
+  const inspectorToggle = page.getByRole('checkbox', { name: '收起面板' });
+  const inspectorLayers = page.locator('.layers-section');
+  assert.ok(await inspectorLayers.isVisible(), 'the inspector is expanded by default on phones');
+  await inspectorToggle.press('Space');
+  assert.ok(await inspectorToggle.isChecked(), 'Space toggles the focused inspector control');
+  assert.ok(await inspectorLayers.isHidden(), 'collapsed controls are hidden from the layout and keyboard navigation');
+  assert.deepEqual(await page.evaluate(() => [
+    Math.round(document.querySelector('.inspector').getBoundingClientRect().width),
+    Math.round(document.querySelector('.workbench').getBoundingClientRect().width),
+  ]), [44, 286], 'collapsing the inspector reclaims phone workspace width while keeping the toggle visible');
+  await inspectorToggle.press('Space');
+  assert.ok(await inspectorLayers.isVisible(), 'the inspector can be expanded again with the keyboard');
   const phoneControlsFit = () => page.evaluate(() => {
     const actions = document.querySelector('.layer-actions');
     const bar = document.querySelector('.canvas-bar');
@@ -145,8 +157,18 @@ try {
   };
   await assertPhoneControlsFit(390, 844, '390px phone layout keeps layer actions and canvas controls reachable without horizontal overflow');
   await assertPhoneControlsFit(320, 640, '320px phone layout keeps layer actions and canvas controls reachable without horizontal overflow');
+  assert.ok(await page.locator('#grid').isVisible(), 'the pixel grid remains available in the compact canvas bar');
   await assertPhoneControlsFit(481, 720, '481px narrow tablet layout keeps canvas controls reachable without horizontal overflow');
+  await inspectorToggle.check();
+  assert.deepEqual(await page.evaluate(() => [
+    Math.round(document.querySelector('.inspector').getBoundingClientRect().width),
+    Math.round(document.querySelector('.workbench').getBoundingClientRect().width),
+  ]), [44, 377], 'the inspector collapse control also reclaims workspace width on tablets');
+  await page.setViewportSize({ width: 1440, height: 960 });
+  assert.ok(await inspectorLayers.isVisible(), 'the inspector is visible on desktop even if it was collapsed on tablet');
+  assert.ok(await page.locator('#inspector-toggle').isHidden(), 'desktop keeps the narrow-screen control out of its layout');
   await page.setViewportSize({ width: 320, height: 640 });
+  await inspectorToggle.uncheck();
   await page.locator('[data-tool="grid_warp"]').click();
   assert.equal(await page.evaluate(() => {
     const controls = document.querySelector('.grid-warp-controls');
