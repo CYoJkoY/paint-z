@@ -68,6 +68,7 @@ main { display: flex; flex: 1; min-height: 0; }
 footer { height: 30px; padding: 0 12px; display: flex; align-items: center; gap: 16px; color: #8c9199; background: #1d2023; border-top: 1px solid var(--edge); }
 footer span:first-child { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inspector { width: 254px; flex-shrink: 0; background: #212428; border-left: 1px solid var(--edge); overflow-y: auto; }
+.inspector-toggle { display: none; }
 .inspector section { padding: 12px; border-bottom: 1px solid var(--edge); }
 .inspector-section h2 { position: sticky; top: -12px; z-index: 1; padding: 12px 0 8px; margin: -12px 0 10px; background: #212428; }
 h2 { margin: 0 0 12px; font-size: 13px; letter-spacing: 1px; color: #f3efea; }
@@ -129,4 +130,25 @@ dl { display: grid; grid-template-columns: 1fr 1.4fr; gap: 10px; font-size: 11px
 dt { font-family: Consolas, monospace; color: #f1b2a5; }
 dd { margin: 0; color: #abb1b8; }
 @media (max-width: 1050px) { header { gap: 12px; } .brand small, #filename, .canvas-format { display: none; } .inspector { width: 220px; } .options { gap: 9px; } }
-@media (max-width: 720px) { .inspector { width: 180px; } .brand span { display: none; } header { padding: 6px; } .toolbox { width: 60px; } footer span:not(:first-child) { display: none; } }
+@media (max-width: 720px) {
+  .inspector { width: 180px; }
+  .inspector-toggle { position: sticky; top: 0; z-index: 2; display: flex; min-height: 44px; padding: 8px; background: #292c31; border-bottom: 1px solid var(--edge); cursor: pointer; }
+  .inspector:has(#inspector-toggle:checked) { width: 44px; }
+  .inspector:has(#inspector-toggle:checked) > section { display: none; }
+  .inspector-toggle:has(:checked) { flex-direction: column; text-align: center; }
+  .brand span { display: none; }
+  header { padding: 6px; }
+  .toolbox { width: 60px; min-width: 0; grid-template-columns: minmax(0, 1fr); overflow-x: hidden; overflow-y: auto; }
+  .toolbox button { width: 100%; min-width: 0; }
+  .grid-warp-controls .action-grid { grid-template-columns: minmax(0, 1fr); }
+  .grid-warp-controls .action-grid button { min-height: 36px; padding: 4px 2px; font-size: 9px; line-height: 1.2; white-space: normal; }
+  footer span:not(:first-child) { display: none; }
+  .layer-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px; }
+  .layer-actions button { min-width: 0; padding: 4px 2px; font-size: 9px; white-space: nowrap; }
+  .canvas-bar { height: auto; min-height: 37px; flex-wrap: wrap; gap: 5px; padding: 4px 7px; }
+  .canvas-bar label { margin-left: 0; }
+  .canvas-bar button { padding: 3px 4px; font-size: 10px; }
+  .canvas-bar select { width: 58px; }
+}
+@media (max-width: 480px) { .inspector { width: 116px; } .inspector section { padding: 7px; } .toolbox { padding: 8px 4px; } .layer-preview { width: 24px; height: 24px; flex-basis: 24px; } .layer-row { gap: 3px; padding: 4px; } .layer-row small { display: none; } }
+@media (max-width: 360px) { .canvas-bar { gap: 3px; padding-inline: 4px; } .canvas-bar select { width: 48px; } }

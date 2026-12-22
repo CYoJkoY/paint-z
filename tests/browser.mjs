@@ -118,6 +118,79 @@ try {
   await page.evaluate(() => { window.unregisterEarlyExtension(); window.unregisterEarlyExtension(); });
   assert.equal(await page.locator('[data-tool="early-browser-test-tool"]').count(), 0, 'an early extension is removed from the toolbox');
   assert.equal(await page.locator('[data-tool="hand"]').count(), 1, 'unregistering an early extension preserves the final built-in tool');
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.deepEqual(await page.evaluate(() => [
+    Math.round(document.querySelector('.toolbox').getBoundingClientRect().width),
+    Math.round(document.querySelector('.inspector').getBoundingClientRect().width),
+    Math.round(document.querySelector('.workbench').getBoundingClientRect().width),
+  ]), [60, 116, 214], 'phone layout preserves a wider canvas workspace by compacting the inspector');
+  const inspectorToggle = page.getByRole('checkbox', { name: '折叠面板' });
+  const inspectorLayers = page.locator('.layers-section');
+  assert.ok(await inspectorLayers.isVisible(), 'the inspector is expanded by default on phones');
+  await inspectorToggle.press('Space');
+  assert.ok(await inspectorToggle.isChecked(), 'Space toggles the focused inspector control');
+  assert.ok(await inspectorLayers.isHidden(), 'collapsed controls are hidden from the layout and keyboard navigation');
+  assert.deepEqual(await page.evaluate(() => [
+    Math.round(document.querySelector('.inspector').getBoundingClientRect().width),
+    Math.round(document.querySelector('.workbench').getBoundingClientRect().width),
+  ]), [44, 286], 'collapsing the inspector reclaims phone workspace width while keeping the toggle visible');
+  await inspectorToggle.press('Space');
+  assert.ok(await inspectorLayers.isVisible(), 'the inspector can be expanded again with the keyboard');
+  const phoneControlsFit = () => page.evaluate(() => {
+    const actions = document.querySelector('.layer-actions');
+    const bar = document.querySelector('.canvas-bar');
+    const viewport = document.querySelector('#viewport');
+    const page = document.documentElement;
+    const actionButtonsFit = [...actions.children].every((button) => button.getBoundingClientRect().right <= actions.getBoundingClientRect().right);
+    const toolbox = document.querySelector('.toolbox');
+    const toolButtonsFit = [...toolbox.querySelectorAll('button[data-tool]')].every((button) => button.getBoundingClientRect().left >= toolbox.getBoundingClientRect().left && button.getBoundingClientRect().right <= toolbox.getBoundingClientRect().right && button.getBoundingClientRect().width >= 36);
+    return {
+      layerActionsFit: actions.scrollWidth <= actions.clientWidth && actionButtonsFit,
+      canvasBarFits: bar.scrollWidth <= bar.clientWidth,
+      pageFits: page.scrollWidth <= page.clientWidth,
+      viewportVisible: viewport.clientWidth > 0,
+      toolboxFits: toolbox.scrollWidth <= toolbox.clientWidth && toolButtonsFit,
+    };
+  });
+  const assertPhoneControlsFit = async (width, height, label) => {
+    await page.setViewportSize({ width, height });
+    const layout = await phoneControlsFit();
+    assert.ok(layout.layerActionsFit && layout.canvasBarFits && layout.pageFits && layout.viewportVisible && layout.toolboxFits, `${label}: ${JSON.stringify(layout)}`);
+  };
+  await assertPhoneControlsFit(390, 844, '390px phone layout keeps layer actions and canvas controls reachable without horizontal overflow');
+  await assertPhoneControlsFit(320, 640, '320px phone layout keeps layer actions and canvas controls reachable without horizontal overflow');
+  assert.ok(await page.locator('#grid').isVisible(), 'the pixel grid remains available in the compact canvas bar');
+  await inspectorToggle.check();
+  assert.deepEqual(await page.evaluate(() => [
+    Math.round(document.querySelector('.inspector').getBoundingClientRect().width),
+    Math.round(document.querySelector('.workbench').getBoundingClientRect().width),
+  ]), [44, 216], 'the inspector collapse control reclaims workspace width at the smallest phone width');
+  await inspectorToggle.uncheck();
+  await assertPhoneControlsFit(481, 720, '481px narrow tablet layout keeps canvas controls reachable without horizontal overflow');
+  await inspectorToggle.check();
+  assert.deepEqual(await page.evaluate(() => [
+    Math.round(document.querySelector('.inspector').getBoundingClientRect().width),
+    Math.round(document.querySelector('.workbench').getBoundingClientRect().width),
+  ]), [44, 377], 'the inspector collapse control also reclaims workspace width on tablets');
+  await page.setViewportSize({ width: 1440, height: 960 });
+  assert.ok(await inspectorLayers.isVisible(), 'the inspector is visible on desktop even if it was collapsed on tablet');
+  assert.ok(await page.locator('#inspector-toggle').isHidden(), 'desktop keeps the narrow-screen control out of its layout');
+  assert.deepEqual(await page.evaluate(() => [
+    Math.round(document.querySelector('.toolbox').getBoundingClientRect().width),
+    Math.round(document.querySelector('.workbench').getBoundingClientRect().width),
+    Math.round(document.querySelector('.inspector').getBoundingClientRect().width),
+  ]), [72, 1114, 254], 'desktop retains its original inspector and workspace geometry');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), 'desktop layout has no page-wide horizontal overflow');
+  await page.setViewportSize({ width: 320, height: 640 });
+  await inspectorToggle.uncheck();
+  await page.locator('[data-tool="grid_warp"]').click();
+  assert.equal(await page.evaluate(() => {
+    const controls = document.querySelector('.grid-warp-controls');
+    const buttons = [...controls.querySelectorAll('button')];
+    return !controls.hidden && controls.scrollWidth <= controls.clientWidth && buttons.every((button) => button.getBoundingClientRect().width >= 36 && button.getBoundingClientRect().height >= 36 && button.getBoundingClientRect().right <= controls.getBoundingClientRect().right);
+  }), true, '320px phone layout keeps grid-warp controls contained and touch-sized');
+  await page.locator('[data-tool="stroke"]').click();
+  await page.setViewportSize({ width: 1440, height: 960 });
   assert.equal((await state()).width, 800);
   const jpegBytes = await page.evaluate(async () => {
     const source = document.createElement('canvas');
