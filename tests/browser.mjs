@@ -22,6 +22,8 @@ try {
     window.previewWorkerCreations = 0;
     window.heldPreviewDispatches = [];
     window.holdPreviewDispatch = false;
+    window.holdPreviewResults = false;
+    window.heldPreviewResults = [];
     window.previewResults = 0;
     window.previewMessages = [];
     window.histogramCalls = { full: 0, rgb: 0, refresh: 0, refreshRgb: 0 };
@@ -55,9 +57,15 @@ try {
       constructor(...args) {
         super(...args);
         window.previewWorkerCreations++;
-        this.addEventListener('message', ({ data }) => {
+        this.addEventListener('message', (event) => {
+          const { data } = event;
+          if (window.holdPreviewResults && !data.error && data.session === window.previewCommands.at(-1)?.session) {
+            event.stopImmediatePropagation();
+            window.heldPreviewResults.push({ worker: this, data });
+            return;
+          }
           window.previewResults++;
-          window.previewMessages.push({ region: data.region, width: data.width, height: data.height, append: data.append });
+          window.previewMessages.push({ region: data.region, width: data.width, height: data.height, append: data.append, error: data.error, session: data.session, sequence: data.sequence });
         });
       }
       postMessage(message, transfer) {
@@ -75,6 +83,10 @@ try {
       if (!held) return false;
       window.NativeTestWorker.prototype.postMessage.call(held.worker, held.message, held.transfer);
       return true;
+    };
+    window.releaseHeldPreviewResults = () => {
+      window.holdPreviewResults = false;
+      for (const { worker, data } of window.heldPreviewResults.splice(0)) worker.dispatchEvent(new MessageEvent('message', { data }));
     };
   });
   let resumeWasmRequest;
@@ -628,6 +640,7 @@ try {
   await page.mouse.up();
   assert.equal(await overlayHasInk(41, 167, 8, 16), false, 'Cancelling clears the lasso path');
   assert.equal((await state()).undo, 1, 'Cancelling a lasso does not commit a selection');
+  await page.evaluate(() => window.restoreLivePathCounter());
   const liveShapeCases = [
     ['line', [250, 42, 310, 78]],
     ['rectangle', [250, 92, 310, 138]],
@@ -711,10 +724,10 @@ try {
   assert.deepEqual(await page.locator('#overlay').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 320, 240).data]), moveSelectionOverlayBeforeDrag, 'Cancelling a move selection restores the pre-drag overlay');
   assert.equal((await state()).undo, beforeMoveCancel, 'Cancelling a move keeps history unchanged');
   assert.deepEqual((await state()).bounds, { left: 30, top: 30, right: 150, bottom: 130 }, 'Cancelling a move keeps the original selection bounds');
-  for (const [name, start, end, expected] of [
-    ['corner', [150, 130], [180, 155], [30, 30, 180, 30, 180, 155, 30, 155]],
-    ['edge', [150, 80], [180, 80], [30, 30, 180, 30, 180, 130, 30, 130]],
-    ['rotation', [90, 6], [164, 80], [140, 20, 140, 140, 40, 140, 40, 20]],
+  for (const [name, start, end, expected, committedBounds] of [
+    ['corner', [150, 130], [180, 155], [30, 30, 180, 30, 180, 155, 30, 155], { left: 29, top: 29, right: 181, bottom: 156 }],
+    ['edge', [150, 80], [180, 80], [30, 30, 180, 30, 180, 130, 30, 130], { left: 29, top: 30, right: 181, bottom: 130 }],
+    ['rotation', [90, 6], [164, 80], [140, 20, 140, 140, 40, 140, 40, 20], { left: 40, top: 20, right: 140, bottom: 140 }],
   ]) {
     await page.mouse.move(bounds.x + start[0], bounds.y + start[1]);
     await page.mouse.down();
@@ -729,6 +742,14 @@ try {
     await page.mouse.up();
     assert.deepEqual(await page.locator('#overlay').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 320, 240).data]), moveSelectionOverlayBeforeDrag, `Cancelling ${name} drag restores the original overlay`);
     assert.equal((await state()).undo, beforeMoveCancel, `Cancelling ${name} drag keeps history unchanged`);
+    await page.mouse.move(bounds.x + start[0], bounds.y + start[1]);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + end[0], bounds.y + end[1], { steps: 3 });
+    await page.mouse.up();
+    assert.equal((await state()).undo, beforeMoveCancel + 1, `Releasing ${name} drag commits one operation`);
+    assert.deepEqual((await state()).bounds, committedBounds, `Releasing ${name} drag commits the transformed mask including its bilinear fringe`);
+    await command({ op: 'undo' });
+    assert.deepEqual((await state()).bounds, { left: 30, top: 30, right: 150, bottom: 130 }, `Undoing ${name} drag restores the original bounds`);
   }
   await page.mouse.move(bounds.x + 60, bounds.y + 60);
   await page.mouse.down();
@@ -738,7 +759,6 @@ try {
   assert.deepEqual((await state()).bounds, { left: 52, top: 44, right: 172, bottom: 144 }, 'Move selection shifts the committed selection bounds');
   await command({ op: 'undo' });
   await command({ op: 'undo' });
-  await page.evaluate(() => window.restoreLivePathCounter());
   await page.evaluate(() => {
     window.unregisterCursorCheckTool = window.paintZ.registerTool({ id: 'cursor-check-tool', label: '光标检查扩展', select() {}, options: document.createElement('span'), cursor: 'help' });
   });
@@ -1446,10 +1466,21 @@ try {
   assertCoordinates(await gradientGeometry(), [16, 16, 30, 16, 16, 16, 30, 16], 'Committed gradient endpoints match its handle centers');
   for (const cancellation of ['Escape', 'pointercancel', 'lostpointercapture']) {
     const beforeReplacement = (await state()).undo;
+    if (cancellation === 'Escape') {
+      assert.equal(await page.evaluate(() => window.heldPreviewResults.length), 0, 'No held result remains before the gradient cancellation probe');
+      await page.evaluate(() => { window.holdPreviewResults = true; });
+    }
     await page.mouse.move(gradientBounds.x + 80, gradientBounds.y + 60);
     await page.mouse.down();
     await page.mouse.move(gradientBounds.x + 120, gradientBounds.y + 80, { steps: 3 });
     await page.evaluate(() => new Promise(requestAnimationFrame));
+    const delayedPreview = cancellation === 'Escape'
+      ? await page.waitForFunction(() => window.heldPreviewResults.some(({ data }) => !data.error && data.width === 320 && data.height === 240))
+        .then(() => page.evaluate(() => {
+          const { data } = window.heldPreviewResults.find(({ data }) => !data.error && data.width === 320 && data.height === 240);
+          return { session: data.session, sequence: data.sequence };
+        }))
+      : null;
     assertCoordinates(await gradientGeometry(), [80, 60, 120, 80, 80, 60, 120, 80], 'Replacement gradient shows only its own endpoints');
     if (cancellation === 'Escape') await page.keyboard.press('Escape');
     else await page.locator('#overlay').dispatchEvent(cancellation, { pointerId: 1, buttons: 0, bubbles: true });
@@ -1457,6 +1488,18 @@ try {
     assertCoordinates(await gradientGeometry(), [16, 16, 30, 16, 16, 16, 30, 16], `${cancellation} restores the previous gradient handles`);
     assert.equal((await state()).undo, beforeReplacement, `${cancellation} keeps replacement history unchanged`);
     assert.deepEqual(await page.locator('#canvas').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 320, 240).data]), gradientPixels, `${cancellation} restores the committed gradient pixels`);
+    if (delayedPreview) {
+      await page.evaluate(() => window.releaseHeldPreviewResults());
+      await page.waitForFunction(({ session, sequence }) => window.previewMessages.some((message) => message.session === session && message.sequence === sequence), delayedPreview);
+      const lateMessage = await page.evaluate(({ session, sequence }) => window.previewMessages.find((message) => message.session === session && message.sequence === sequence), delayedPreview);
+      assert.equal(lateMessage.error, undefined, 'The cancelled gradient receives a successful late worker result');
+      assert.deepEqual([lateMessage.width, lateMessage.height], [320, 240], 'The late result contains a complete gradient frame');
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      assertCoordinates(await gradientGeometry(), [16, 16, 30, 16, 16, 16, 30, 16], 'A late gradient result cannot restore cancelled handles');
+      assert.equal((await state()).undo, beforeReplacement, 'A late gradient result cannot change history');
+      assert.deepEqual(await page.locator('#canvas').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 320, 240).data]), gradientPixels, 'A late gradient result cannot repaint the cancelled preview');
+      assert.equal(await page.evaluate(() => window.heldPreviewResults.length), 0, 'The gradient cancellation probe drains its held results');
+    }
   }
   await command({ op: 'layer', locked: true });
   const beforeFailedGradient = (await state()).undo;
