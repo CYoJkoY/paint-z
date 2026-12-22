@@ -1053,6 +1053,31 @@ test "uniform zero-tolerance flood uses the same brush result across tiles" {
     }
 }
 
+test "nonzero-tolerance flood matches a per-pixel reference on a uniform region" {
+    const width = 71;
+    const height = 39;
+    const brush: Brush = .{ .color = Color.rgba(220, 40, 120, 190), .opacity = 173 };
+    var actual = try Surface.init(std.testing.allocator, width, height);
+    defer actual.deinit();
+    for (0..height) |row| for (0..width) |column| {
+        try actual.set(@intCast(column), @intCast(row), .{
+            .red = 100 + @as(u8, @intCast((column + row) % 4)),
+            .green = 80,
+            .blue = 60,
+            .alpha = 255,
+        });
+    };
+    var expected = try actual.clone();
+    defer expected.deinit();
+    for (0..height) |row| for (0..width) |column| {
+        try apply(&expected, @intCast(column), @intCast(row), brush, 255);
+    };
+    try std.testing.expectEqual(@as(usize, width * height), try floodFill(&actual, 0, 0, brush, 3));
+    for (0..height) |row| for (0..width) |column| {
+        try std.testing.expect(expected.get(@intCast(column), @intCast(row)).eql(actual.get(@intCast(column), @intCast(row))));
+    };
+}
+
 test "span flood fill matches the per-pixel reference across tiles and clips" {
     const Selection = @import("selection.zig").Selection;
     const width = 71;

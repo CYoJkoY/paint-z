@@ -902,10 +902,13 @@ non-uniform canvas whose pixels all remained within tolerance.
 Alternating 2048x2048 ReleaseFast Wasm runs at tolerance 1
 (`node tests/benchmark.mjs --contiguous-fill-ab`, baseline source commit
 f6e752d06e0f5cfae9a003ab7228d38366671dd8 with pinned Wasm SHA-256
-8060402805f81301ba311e230189729526b57dce91c1251df79c369f8b46fd2c) measured the uniform wand at
+8060402805f81301ba311e230189729526b57dce91c1251df79c369f8b46fd2c; the
+script checks that the pinned source commit is an ancestor of the current
+HEAD and that the supplied baseline Wasm matches that SHA-256) measured the uniform wand at
 16.6608ms baseline versus 10.4710ms candidate in one run and 17.1834ms versus
 10.5524ms in a second run, winning 8 of 8 rounds in both with byte-identical
-masks. The corner-difference diagnostic measured 17.9238ms versus 17.1084ms
+masks; the benchmark also clears through the resulting selection and asserts
+byte-identical rendered output for every scenario. The corner-difference diagnostic measured 17.9238ms versus 17.1084ms
 (5 of 8 wins) and 17.2415ms versus 15.9379ms (8 of 8 wins), while the
 interior-difference diagnostic measured 26.1072ms versus 29.8324ms and
 23.7375ms versus 33.6128ms (2 of 8 wins each); a third run measured

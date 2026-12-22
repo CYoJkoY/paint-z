@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { histogram } from '../web/histogram.js';
 import { deriveHistoryLayout } from '../web/history-layout.js';
 
@@ -477,15 +478,18 @@ async function benchmarkContiguousFillModules(baselineModule, candidateModule) {
       run(scenario.fill);
       return performance.now() - start;
     };
-    const output = (scenario) => {
+    const output = (scenario, kind = scenario.output) => {
       prepare(scenario.extra);
       run(scenario.fill);
-      if (scenario.output === 'mask') {
+      if (kind === 'mask') {
         if (!isolatedWasm.pz_mask()) {
           throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
         }
-      } else if (!isolatedWasm.pz_render()) {
-        throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+      } else {
+        run({ op: 'clear' });
+        if (!isolatedWasm.pz_render()) {
+          throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+        }
       }
       return new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length()).slice();
     };
@@ -493,9 +497,15 @@ async function benchmarkContiguousFillModules(baselineModule, candidateModule) {
   };
   const baseline = await createRunner(baselineModule);
   const candidate = await createRunner(candidateModule);
+  const renderedHashes = new Set();
   for (const scenario of [...scenarios, ...diagnostics]) {
-    assert.deepEqual(candidate.output(scenario), baseline.output(scenario), `${scenario.name} output differs`);
+    assert.deepEqual(candidate.output(scenario, 'mask'), baseline.output(scenario, 'mask'), `${scenario.name} mask differs`);
+    const rendered = candidate.output(scenario, 'render');
+    assert.deepEqual(rendered, baseline.output(scenario, 'render'), `${scenario.name} rendered output differs`);
+    renderedHashes.add(createHash('sha256').update(rendered).digest('hex'));
   }
+  assert.equal(renderedHashes.size, scenarios.length + diagnostics.length, 'rendered outputs must differ between scenarios');
+  process.stdout.write(`mask and rendered-output parity verified for ${scenarios.length + diagnostics.length} scenarios\n`);
   let minimumWins = 8;
   for (const scenario of [...scenarios, ...diagnostics]) {
     baseline.measure(scenario);
@@ -756,16 +766,14 @@ if (process.argv.includes('--contiguous-fill-ab')) {
   };
   const baselinePath = process.env.PAINTZ_CONTIGUOUS_BASELINE_WASM;
   if (!baselinePath) throw new Error('PAINTZ_CONTIGUOUS_BASELINE_WASM is required');
-  const baselineCommit = process.env.PAINTZ_CONTIGUOUS_BASELINE_COMMIT;
-  if (baselineCommit !== baselineIdentity.commit) {
-    throw new Error(`PAINTZ_CONTIGUOUS_BASELINE_COMMIT must be ${baselineIdentity.commit}`);
-  }
+  const currentCommit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  execFileSync('git', ['merge-base', '--is-ancestor', baselineIdentity.commit, currentCommit]);
   const baselineBytes = await readFile(baselinePath);
   const baselineSha256 = createHash('sha256').update(baselineBytes).digest('hex');
   if (baselineSha256 !== baselineIdentity.wasmSha256) {
     throw new Error(`Baseline Wasm SHA-256 mismatch: expected ${baselineIdentity.wasmSha256}, received ${baselineSha256}`);
   }
-  process.stdout.write(`baseline source=${baselineCommit} wasmSha256=${baselineSha256}\n`);
+  process.stdout.write(`baseline source=${baselineIdentity.commit} ancestorOf=${currentCommit} wasmSha256=${baselineSha256}\n`);
   process.stdout.write(`candidate wasm=${wasmPath} wasmSha256=${createHash('sha256').update(wasmBytes).digest('hex')}\n`);
   const baselineModule = await WebAssembly.compile(baselineBytes);
   if (await benchmarkContiguousFillModules(baselineModule, wasmModule) < 7) process.exitCode = 1;
