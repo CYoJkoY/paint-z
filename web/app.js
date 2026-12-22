@@ -220,6 +220,7 @@ function send(command, rgba, preview = false) {
 }
 
 function command(command, rgba, message) {
+  if (gesture) endGesture(null, true);
   const renderImage = commandChangesImage(command);
   try {
     invalidatePreview();
@@ -663,10 +664,33 @@ function drawOverlay() {
         overlayContext.stroke();
       }
       overlayContext.setLineDash([]);
+    } else if (['line', 'rectangle', 'ellipse'].includes(gesture.tool)) {
+      const operation = gestureCommand();
+      const start = gesture.points[0];
+      const end = gesture.points.at(-1);
+      overlayContext.strokeStyle = '#d23e36';
+      overlayContext.lineWidth = 1.5 / zoom;
+      overlayContext.setLineDash([5 / zoom, 3 / zoom]);
+      overlayContext.beginPath();
+      if (gesture.tool === 'line') {
+        overlayContext.moveTo(start.horizontal, start.vertical);
+        overlayContext.lineTo(end.horizontal, end.vertical);
+      } else if (gesture.tool === 'ellipse') {
+        overlayContext.ellipse((operation.horizontal + operation.right) / 2, (operation.vertical + operation.bottom) / 2,
+          (operation.right - operation.horizontal) / 2, (operation.bottom - operation.vertical) / 2, 0, 0, Math.PI * 2);
+      } else overlayContext.rect(operation.horizontal, operation.vertical, operation.right - operation.horizontal, operation.bottom - operation.vertical);
+      overlayContext.stroke();
+      overlayContext.setLineDash([]);
     }
   }
-  if (currentTool === 'gradient' && gradientHandles && (!gesture || gesture.pan)) {
-    const { start, end } = gradientHandles;
+  if (currentTool === 'gradient' && (gradientHandles || gesture?.tool === 'gradient') && (!gesture || gesture.pan || gesture.tool === 'gradient')) {
+    const activePoints = gesture?.tool === 'gradient' ? gesture.points : null;
+    const start = activePoints
+      ? { horizontal: Math.round(activePoints[0].horizontal), vertical: Math.round(activePoints[0].vertical) }
+      : gradientHandles.start;
+    const end = activePoints
+      ? { horizontal: Math.round(activePoints.at(-1).horizontal), vertical: Math.round(activePoints.at(-1).vertical) }
+      : gradientHandles.end;
     overlayContext.strokeStyle = '#d23e36';
     overlayContext.fillStyle = '#fff';
     overlayContext.setLineDash([5 / zoom, 3 / zoom]);
@@ -688,7 +712,8 @@ function drawOverlay() {
     overlayContext.lineWidth = 1.5 / zoom;
     const bounds = state.bounds || { left: 0, top: 0, right: state.width, bottom: state.height };
     const { left, top, right, bottom } = bounds;
-    const corners = currentTool === 'perspective' ? livePerspectiveCorners(bounds) : null;
+    const corners = currentTool === 'perspective' ? livePerspectiveCorners(bounds) :
+      (gesture && !gesture.pan && ['move_pixels', 'move_selection'].includes(currentTool) ? liveMoveCorners(bounds) : null);
     const grid = currentTool === 'grid_warp' ? liveGridPoints() : null;
     if (corners) {
       overlayContext.beginPath();
@@ -709,7 +734,7 @@ function drawOverlay() {
         overlayContext.stroke();
       }
     } else overlayContext.strokeRect(left, top, right - left, bottom - top);
-    const handles = corners ? corners.map(([horizontal, vertical]) => ({ horizontal, vertical })) : grid ? grid : selectionHandles(bounds);
+    const handles = corners ? (currentTool === 'perspective' ? corners.map(([horizontal, vertical]) => ({ horizontal, vertical })) : liveMoveHandles(bounds, corners)) : grid ? grid : selectionHandles(bounds);
     for (const { horizontal, vertical } of handles) {
       overlayContext.beginPath();
       overlayContext.arc(horizontal, vertical, (currentTool === 'perspective' ? 5 : 4) / zoom, 0, Math.PI * 2);
@@ -922,6 +947,7 @@ function selectTool(tool) {
       if (activationError) status(`无法选择扩展工具：${extensionErrorMessage(activationError.error)}`, true);
       return false;
     }
+    if (gesture) endGesture(null, true);
     currentTool = tool;
     for (const button of element('tools').querySelectorAll('[data-tool]')) {
       const selected = button.dataset.tool === tool;
@@ -939,6 +965,7 @@ function selectTool(tool) {
   }
   if (!applyingPreferences) pendingExtensionTool = null;
   const changed = currentTool !== tool;
+  if (changed && gesture) endGesture(null, true);
   clearExtensionOptions();
   if (tool !== currentTool && tool !== 'gradient') gradientHandles = null;
   currentTool = tool;
@@ -979,6 +1006,76 @@ function selectionHandles({ left, top, right, bottom }) {
 
 function rectangleCorners({ left, top, right, bottom }) {
   return [[left, top], [right, top], [right, bottom], [left, bottom]];
+}
+
+function liveMoveCorners(bounds) {
+  const initial = rectangleCorners(bounds);
+  if (!gesture || !gesture.points?.length) return initial;
+  const end = gesture.points.at(-1);
+  const start = gesture.points[0];
+  if (!transformCorner) {
+    const horizontal = Math.round(end.horizontal - start.horizontal);
+    const vertical = Math.round(end.vertical - start.vertical);
+    return initial.map(([x, y]) => [x + horizontal, y + vertical]);
+  }
+  const width = bounds.right - bounds.left;
+  const height = bounds.bottom - bounds.top;
+  const center = { horizontal: bounds.left + width / 2, vertical: bounds.top + height / 2 };
+  let scaleX = 1;
+  let scaleY = 1;
+  let angle = 0;
+  let horizontal = 0;
+  let vertical = 0;
+  if (transformCorner.rotation) {
+    angle = (Math.atan2(end.vertical - center.vertical, end.horizontal - center.horizontal) -
+      Math.atan2(transformCorner.rotation.vertical - center.vertical, transformCorner.rotation.horizontal - center.horizontal)) * 180 / Math.PI;
+  } else if (transformCorner.corner) {
+    const grip = transformCorner.corner;
+    const spanX = grip.horizontal - grip.anchor_horizontal;
+    const spanY = grip.vertical - grip.anchor_vertical;
+    scaleX = Math.min(1000, Math.max(0.01, Math.abs(spanX) < 0.001 ? 1 : (end.horizontal - grip.anchor_horizontal) / spanX));
+    scaleY = Math.min(1000, Math.max(0.01, Math.abs(spanY) < 0.001 ? 1 : (end.vertical - grip.anchor_vertical) / spanY));
+    const centerHorizontal = grip.anchor_horizontal + spanX / 2;
+    const centerVertical = grip.anchor_vertical + spanY / 2;
+    horizontal = (grip.anchor_horizontal - centerHorizontal) * (1 - scaleX);
+    vertical = (grip.anchor_vertical - centerVertical) * (1 - scaleY);
+  } else if (transformCorner.edge) {
+    const edge = transformCorner.edge;
+    if (edge.side === 'left' || edge.side === 'right') {
+      const anchor = edge.side === 'left' ? bounds.right : bounds.left;
+      scaleX = Math.min(1000, Math.max(0.01, Math.abs(end.horizontal - anchor) / width));
+      horizontal = (anchor - (anchor + (edge.side === 'left' ? -width / 2 : width / 2))) * (1 - scaleX);
+    } else {
+      const anchor = edge.side === 'top' ? bounds.bottom : bounds.top;
+      scaleY = Math.min(1000, Math.max(0.01, Math.abs(end.vertical - anchor) / height));
+      vertical = (anchor - (anchor + (edge.side === 'top' ? -height / 2 : height / 2))) * (1 - scaleY);
+    }
+  }
+  const radians = angle * Math.PI / 180;
+  const cosine = Math.cos(radians);
+  const sine = Math.sin(radians);
+  const translatedCenter = { horizontal: center.horizontal + horizontal, vertical: center.vertical + vertical };
+  return initial.map(([x, y]) => {
+    const localX = (x - center.horizontal) * scaleX;
+    const localY = (y - center.vertical) * scaleY;
+    return [translatedCenter.horizontal + localX * cosine - localY * sine, translatedCenter.vertical + localX * sine + localY * cosine];
+  });
+}
+
+function liveMoveHandles(bounds, corners) {
+  const width = bounds.right - bounds.left;
+  const height = bounds.bottom - bounds.top;
+  const topLeft = corners[0];
+  const horizontalBasis = [corners[1][0] - topLeft[0], corners[1][1] - topLeft[1]];
+  const verticalBasis = [corners[3][0] - topLeft[0], corners[3][1] - topLeft[1]];
+  return selectionHandles(bounds).map(({ horizontal, vertical }) => {
+    const horizontalRatio = width ? (horizontal - bounds.left) / width : 0;
+    const verticalRatio = height ? (vertical - bounds.top) / height : 0;
+    return {
+      horizontal: topLeft[0] + horizontalBasis[0] * horizontalRatio + verticalBasis[0] * verticalRatio,
+      vertical: topLeft[1] + horizontalBasis[1] * horizontalRatio + verticalBasis[1] * verticalRatio,
+    };
+  });
 }
 
 function defaultGridPoints() {
@@ -1203,14 +1300,22 @@ function endGesture(event, cancel = false) {
   const extension = toolExtensions.find((item) => item.id === currentTool);
   overlay.style.cursor = extension ? (extension.cursor ?? 'crosshair') : currentTool === 'hand' ? 'grab' : currentTool === 'text' ? 'text' : 'crosshair';
   if (operation && !cancel) {
+    const previousGradientHandles = gradientHandles;
     if (completedGesture.tool === 'gradient') gradientHandles = {
       start: { horizontal: operation.horizontal, vertical: operation.vertical },
       end: { horizontal: operation.right, vertical: operation.bottom },
       options: { color: operation.color, secondary: operation.secondary, gradient_kind: operation.gradient_kind, gradient_repeat: operation.gradient_repeat, gradient_stops: operation.gradient_stops, gradient_dither: operation.gradient_dither, gradient_transparency: operation.gradient_transparency, gradient_reverse: operation.gradient_reverse },
     };
-    command(operation);
+    const committed = command(operation);
+    if (!committed) {
+      if (completedGesture.tool === 'gradient') gradientHandles = previousGradientHandles;
+      drawOverlay();
+    }
   }
-  else { if (!completedGesture.pan || displayedPreviewRegion) restoreImage(); drawOverlay(); }
+  else {
+    if (!completedGesture.pan || displayedPreviewRegion) restoreImage();
+    drawOverlay();
+  }
 }
 
 function pointerButtonMask(button) {

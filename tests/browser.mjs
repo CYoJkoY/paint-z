@@ -22,6 +22,8 @@ try {
     window.previewWorkerCreations = 0;
     window.heldPreviewDispatches = [];
     window.holdPreviewDispatch = false;
+    window.holdPreviewResults = false;
+    window.heldPreviewResults = [];
     window.previewResults = 0;
     window.previewMessages = [];
     window.histogramCalls = { full: 0, rgb: 0, refresh: 0, refreshRgb: 0 };
@@ -55,9 +57,15 @@ try {
       constructor(...args) {
         super(...args);
         window.previewWorkerCreations++;
-        this.addEventListener('message', ({ data }) => {
+        this.addEventListener('message', (event) => {
+          const { data } = event;
+          if (window.holdPreviewResults && !data.error && data.session === window.previewCommands.at(-1)?.session) {
+            event.stopImmediatePropagation();
+            window.heldPreviewResults.push({ worker: this, data });
+            return;
+          }
           window.previewResults++;
-          window.previewMessages.push({ region: data.region, width: data.width, height: data.height, append: data.append });
+          window.previewMessages.push({ region: data.region, width: data.width, height: data.height, append: data.append, error: data.error, session: data.session, sequence: data.sequence });
         });
       }
       postMessage(message, transfer) {
@@ -75,6 +83,10 @@ try {
       if (!held) return false;
       window.NativeTestWorker.prototype.postMessage.call(held.worker, held.message, held.transfer);
       return true;
+    };
+    window.releaseHeldPreviewResults = () => {
+      window.holdPreviewResults = false;
+      for (const { worker, data } of window.heldPreviewResults.splice(0)) worker.dispatchEvent(new MessageEvent('message', { data }));
     };
   });
   let resumeWasmRequest;
@@ -104,6 +116,14 @@ try {
   await page.evaluate(() => window.removeInitialRefreshListener());
   const state = () => page.evaluate(() => window.paintZ.getState());
   const command = (operation) => page.evaluate((operation) => window.paintZ.command(operation), operation);
+  const overlayHasInk = (horizontal, vertical, width, height) => page.locator('#overlay').evaluate((canvas, area) =>
+    canvas.getContext('2d').getImageData(...area).data.some((value, index) => index % 4 === 3 && value > 0),
+  [horizontal, vertical, width, height]);
+  const assertCoordinates = (actual, expected, message) => {
+    assert.equal(actual.length, expected.length, message);
+    actual.forEach((value, index) => assert.ok(Math.abs(value - expected[index]) < 0.05, `${message}: coordinate ${index}, expected ${expected[index]}, got ${value}`));
+  };
+  const overlayCalls = () => page.evaluate(() => window.overlayDrawCalls);
   await page.evaluate(() => window.unregisterStartupFailureTool());
   assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'a failed late extension activation keeps the brush selected');
   await page.evaluate(() => {
@@ -350,6 +370,7 @@ try {
     await page.mouse.move(horizontal, vertical);
     await page.evaluate(() => new Promise(requestAnimationFrame));
   }
+  assert.ok(await overlayHasInk(0, 0, 30, 25), 'Perspective shows live corners while dragging');
   assert.equal(await page.evaluate(() => window.previewCommands.length), 1, 'pointer frames remain queued while the worker is busy');
   await page.evaluate(() => window.releaseHeldPreviewDispatch());
   await page.waitForFunction(() => window.previewCommands.length === 2 && window.heldPreviewDispatches.length === 1);
@@ -361,6 +382,19 @@ try {
   assert.equal((await state()).undo, 1, 'dragging a perspective corner commits one undoable transform');
   await command({ op: 'undo' });
   assert.equal((await state()).undo, 0);
+  await page.mouse.move(bounds.x + 1, bounds.y + 1);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  const perspectiveOverlayBeforeDrag = await page.locator('#overlay').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 40, 30).data]);
+  await page.mouse.down();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.notDeepEqual(await page.locator('#overlay').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 40, 30).data]), perspectiveOverlayBeforeDrag, 'Pressing a perspective corner moves the live overlay before dragging');
+  await page.mouse.move(bounds.x + 20, bounds.y + 14, { steps: 3 });
+  const perspectiveUndoBeforeCancel = (await state()).undo;
+  await page.evaluate(() => document.getElementById('overlay').dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1, bubbles: true })));
+  await page.mouse.up();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.deepEqual(await page.locator('#overlay').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 40, 30).data]), perspectiveOverlayBeforeDrag, 'Cancelling perspective restores the static transform overlay');
+  assert.equal((await state()).undo, perspectiveUndoBeforeCancel, 'Cancelling perspective does not commit history');
   const scrollableZoom = '4';
   await page.locator('#zoom').selectOption(scrollableZoom);
   const panBounds = await page.locator('#overlay').boundingBox();
@@ -476,6 +510,19 @@ try {
   assert.ok(await page.evaluate(() => window.cancelledPreviewWrites > 0), 'Cancelling a drawing restores the committed canvas after its preview');
   await page.evaluate(() => { delete document.getElementById('canvas').getContext('2d').putImageData; });
   await page.evaluate(() => {
+    window.overlayDrawCalls = [];
+    const overlayContext = document.getElementById('overlay').getContext('2d');
+    const originals = new Map();
+    for (const method of ['clearRect', 'moveTo', 'lineTo', 'rect', 'ellipse', 'arc']) {
+      const original = overlayContext[method];
+      originals.set(method, original);
+      overlayContext[method] = (...args) => {
+        if (method === 'clearRect') window.overlayDrawCalls = [];
+        else if (overlayContext.strokeStyle === '#d23e36') window.overlayDrawCalls.push({ method, args });
+        return CanvasRenderingContext2D.prototype[method].apply(overlayContext, args);
+      };
+    }
+    window.restoreOverlayDrawCounter = () => { for (const [method, original] of originals) overlayContext[method] = original; };
     const NativePath = window.Path2D;
     window.liveOverlayPaths = [];
     window.Path2D = class extends NativePath {
@@ -506,9 +553,6 @@ try {
     await page.evaluate(() => new Promise(requestAnimationFrame));
   }
   assert.deepEqual(await page.evaluate(() => window.liveOverlayPaths.map((path) => path.segments)), [4], 'Separate pointer frames append exactly one segment per brush sample');
-  const overlayHasInk = (horizontal, vertical, width, height) => page.locator('#overlay').evaluate((canvas, area) =>
-    canvas.getContext('2d').getImageData(...area).data.some((value, index) => index % 4 === 3 && value > 0),
-  [horizontal, vertical, width, height]);
   assert.ok(await overlayHasInk(60, 45, 30, 30), 'Brush feedback is visible while all worker previews are held');
   await page.evaluate(() => window.releaseHeldPreviewDispatch());
   await page.waitForFunction(() => window.previewResults === 1 && window.heldPreviewDispatches.length === 1);
@@ -597,6 +641,219 @@ try {
   assert.equal(await overlayHasInk(41, 167, 8, 16), false, 'Cancelling clears the lasso path');
   assert.equal((await state()).undo, 1, 'Cancelling a lasso does not commit a selection');
   await page.evaluate(() => window.restoreLivePathCounter());
+  const liveShapeCases = [
+    ['line', [250, 42, 310, 78]],
+    ['rectangle', [250, 92, 310, 138]],
+    ['ellipse', [250, 152, 310, 204]],
+  ];
+  for (const [tool, [startX, startY, endX, endY]] of liveShapeCases) {
+    await page.locator(`[data-tool="${tool}"]`).click();
+    const beforeCancel = (await state()).undo;
+    await page.evaluate(() => { window.overlayDrawCalls = []; });
+    await page.mouse.move(bounds.x + startX + 0.25, bounds.y + startY + 0.25);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + endX + 0.25, bounds.y + endY + 0.25, { steps: 3 });
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.ok(await overlayHasInk(startX - 4, startY - 4, endX - startX + 8, endY - startY + 8), `${tool} shows a live outline while dragging`);
+    const outlineCalls = await overlayCalls();
+    const drawn = outlineCalls.at(-1);
+    if (tool === 'line') {
+      assert.deepEqual(outlineCalls.map(({ method }) => method), ['moveTo', 'lineTo']);
+      assertCoordinates(outlineCalls.flatMap(({ args }) => args), [startX + 0.25, startY + 0.25, endX + 0.25, endY + 0.25], 'Line preview follows the dragged endpoints');
+    } else if (tool === 'rectangle') {
+      assert.equal(drawn.method, 'rect', 'Rectangle preview draws a rectangle');
+      assert.deepEqual(drawn.args, [startX, startY, endX + 2 - startX, endY + 2 - startY], 'Rectangle preview matches the committed rectangle bounds');
+      const { args: [left, top, width, height] } = drawn;
+      assert.equal(await overlayHasInk(left + width / 2 - 2, top + height / 2 - 2, 4, 4), false, 'Rectangle preview leaves its interior clear');
+    } else {
+      assert.equal(drawn.method, 'ellipse', 'Ellipse preview draws an ellipse');
+      assert.deepEqual(drawn.args.slice(0, 5), [
+        (startX + endX + 2) / 2, (startY + endY + 2) / 2,
+        (endX + 2 - startX) / 2, (endY + 2 - startY) / 2, 0,
+      ], 'Ellipse preview matches the committed ellipse bounds');
+      assert.equal(await overlayHasInk(startX + 1, startY + 1, 3, 3), false, 'Ellipse preview leaves the corner outside its curve clear');
+    }
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    assert.equal(await overlayHasInk(startX - 4, startY - 4, endX - startX + 8, endY - startY + 8), false, `${tool} cancellation clears its live outline`);
+    assert.equal((await state()).undo, beforeCancel, `${tool} cancellation does not commit history`);
+    await page.mouse.move(bounds.x + startX, bounds.y + startY);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + endX, bounds.y + endY, { steps: 3 });
+    await page.mouse.up();
+    assert.equal((await state()).undo, beforeCancel + 1, `${tool} release commits its operation`);
+    await command({ op: 'undo' });
+  }
+  await command({ op: 'select_none' });
+  await page.locator('[data-tool="move_pixels"]').click();
+  await page.mouse.move(bounds.x + 70, bounds.y + 70);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  const beforeMovePixelsDrag = await page.locator('#overlay').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 320, 240).data]);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 94, bounds.y + 86, { steps: 3 });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.ok(await overlayHasInk(22, 20, 2, 12), 'Move pixels shows a live transformed outline and handles');
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.deepEqual(await page.locator('#overlay').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 320, 240).data]), beforeMovePixelsDrag, 'Cancelling a move restores the pre-drag overlay');
+  await page.mouse.move(bounds.x + 70, bounds.y + 70);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 94, bounds.y + 86, { steps: 3 });
+  const beforeMovePixels = (await state()).undo;
+  await page.mouse.up();
+  assert.equal((await state()).undo, beforeMovePixels + 1, 'Move pixels commits the transformed layer');
+  await command({ op: 'undo' });
+  await command({ op: 'select_rectangle', horizontal: 30, vertical: 30, right: 150, bottom: 130 });
+  await page.locator('[data-tool="move_selection"]').click();
+  await page.mouse.move(bounds.x + 140, bounds.y + 80);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  const moveSelectionOverlayBeforeDrag = await page.locator('#overlay').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 320, 240).data]);
+  assert.deepEqual((await state()).bounds, { left: 30, top: 30, right: 150, bottom: 130 });
+  await page.mouse.move(bounds.x + 60, bounds.y + 60);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 82, bounds.y + 74, { steps: 3 });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.ok(await overlayHasInk(164, 60, 16, 84), 'Move selection shows a live transformed outline and handles');
+  assert.ok(await overlayHasInk(164, 136, 16, 16), 'Move selection shows the shifted bottom-right handle');
+  assertCoordinates((await overlayCalls()).filter(({ method }) => method === 'moveTo' || method === 'lineTo').flatMap(({ args }) => args), [52, 44, 172, 44, 172, 144, 52, 144], 'Move selection translates every live corner');
+  const beforeMoveCancel = (await state()).undo;
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.deepEqual(await page.locator('#overlay').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 320, 240).data]), moveSelectionOverlayBeforeDrag, 'Cancelling a move selection restores the pre-drag overlay');
+  assert.equal((await state()).undo, beforeMoveCancel, 'Cancelling a move keeps history unchanged');
+  assert.deepEqual((await state()).bounds, { left: 30, top: 30, right: 150, bottom: 130 }, 'Cancelling a move keeps the original selection bounds');
+  for (const [name, start, end, expected, committedBounds] of [
+    ['corner', [150, 130], [180, 155], [30, 30, 180, 30, 180, 155, 30, 155], { left: 29, top: 29, right: 181, bottom: 156 }],
+    ['edge', [150, 80], [180, 80], [30, 30, 180, 30, 180, 130, 30, 130], { left: 29, top: 30, right: 181, bottom: 130 }],
+    ['rotation', [90, 6], [164, 80], [140, 20, 140, 140, 40, 140, 40, 20], { left: 40, top: 20, right: 140, bottom: 140 }],
+  ]) {
+    await page.mouse.move(bounds.x + start[0], bounds.y + start[1]);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + end[0], bounds.y + end[1], { steps: 3 });
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    const calls = await overlayCalls();
+    assertCoordinates(calls.filter(({ method }) => method === 'moveTo' || method === 'lineTo').flatMap(({ args }) => args), expected, `${name} drag transforms every outline corner`);
+    const handles = calls.filter(({ method }) => method === 'arc');
+    assert.equal(handles.length, 9, `${name} drag retains all transform handles`);
+    assertCoordinates(handles.slice(0, 4).flatMap(({ args }) => args.slice(0, 2)), [...expected.slice(0, 4), ...expected.slice(6, 8), ...expected.slice(4, 6)], `${name} drag keeps corner handles on the outline`);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    assert.deepEqual(await page.locator('#overlay').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 320, 240).data]), moveSelectionOverlayBeforeDrag, `Cancelling ${name} drag restores the original overlay`);
+    assert.equal((await state()).undo, beforeMoveCancel, `Cancelling ${name} drag keeps history unchanged`);
+    await page.mouse.move(bounds.x + start[0], bounds.y + start[1]);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + end[0], bounds.y + end[1], { steps: 3 });
+    await page.mouse.up();
+    assert.equal((await state()).undo, beforeMoveCancel + 1, `Releasing ${name} drag commits one operation`);
+    assert.deepEqual((await state()).bounds, committedBounds, `Releasing ${name} drag commits the transformed mask including its bilinear fringe`);
+    await command({ op: 'undo' });
+    assert.deepEqual((await state()).bounds, { left: 30, top: 30, right: 150, bottom: 130 }, `Undoing ${name} drag restores the original bounds`);
+  }
+  await page.mouse.move(bounds.x + 60, bounds.y + 60);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 82, bounds.y + 74, { steps: 3 });
+  await page.mouse.up();
+  assert.equal((await state()).undo, beforeMoveCancel + 1, 'Move selection commits one undoable operation');
+  assert.deepEqual((await state()).bounds, { left: 52, top: 44, right: 172, bottom: 144 }, 'Move selection shifts the committed selection bounds');
+  await command({ op: 'undo' });
+  await command({ op: 'undo' });
+  const canvasSnapshot = () => page.locator('#canvas').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 320, 240).data]);
+  const overlaySnapshot = () => page.locator('#overlay').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 320, 240).data]);
+  const clickTool = async (tool) => {
+    await page.locator(`[data-tool="${tool}"]`).evaluate((button) => button.click());
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+  };
+  await clickTool('hand');
+  const beforeToolSwitch = { history: (await state()).history_id, pixels: await canvasSnapshot(), overlay: await overlaySnapshot() };
+  for (const [tool, target, start, end] of [
+    ['line', 'hand', [120, 100], [200, 150]],
+    ['gradient', 'hand', [120, 100], [200, 150]],
+    ['move_pixels', 'rectangle', [60, 60], [100, 90]],
+  ]) {
+    await clickTool(tool);
+    await page.mouse.move(bounds.x + start[0], bounds.y + start[1]);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + end[0], bounds.y + end[1], { steps: 3 });
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await clickTool(target);
+    assert.equal(await page.evaluate(() => window.paintZ.getTool()), target, `Switching away from ${tool} selects the new tool`);
+    await page.mouse.up();
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.equal((await state()).history_id, beforeToolSwitch.history, `Switching tools during a ${tool} drag does not commit history`);
+    assert.deepEqual(await canvasSnapshot(), beforeToolSwitch.pixels, `Switching tools during a ${tool} drag does not change pixels`);
+    assert.deepEqual(await overlaySnapshot(), beforeToolSwitch.overlay, `Switching tools during a ${tool} drag clears its live overlay`);
+  }
+  await clickTool('line');
+  const beforeReselect = (await state()).undo;
+  await page.mouse.move(bounds.x + 120, bounds.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 200, bounds.y + 150, { steps: 3 });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await clickTool('line');
+  await page.mouse.up();
+  assert.equal((await state()).undo, beforeReselect + 1, 'Reselecting the active tool keeps the in-progress gesture');
+  await command({ op: 'undo' });
+  await clickTool('hand');
+  const beforeCommandCases = { history: (await state()).history_id, pixels: await canvasSnapshot() };
+  for (const [tool, start, end, key] of [
+    ['line', [120, 100], [200, 150], 'z'],
+    ['line', [120, 100], [200, 150], 'y'],
+    ['gradient', [120, 100], [200, 150], 'z'],
+    ['move_pixels', [60, 60], [100, 90], 'z'],
+  ]) {
+    await clickTool(tool);
+    await command({ op: 'rectangle', horizontal: 10, vertical: 10, right: 20, bottom: 20, filled: true, color: '#123456' });
+    if (key === 'y') await command({ op: 'undo' });
+    await page.mouse.move(bounds.x + start[0], bounds.y + start[1]);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + end[0], bounds.y + end[1], { steps: 3 });
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    const beforeCommand = await state();
+    await page.evaluate(() => document.activeElement?.blur?.());
+    await page.keyboard.press(`Control+${key}`);
+    const afterCommand = await state();
+    assert.notEqual(afterCommand.history_id, beforeCommand.history_id, `Ctrl+${key} during a ${tool} drag runs immediately`);
+    const afterCommandPixels = await canvasSnapshot();
+    await page.mouse.up();
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.equal((await state()).history_id, afterCommand.history_id, `Releasing after Ctrl+${key} during a ${tool} drag does not commit the stale gesture`);
+    assert.deepEqual(await canvasSnapshot(), afterCommandPixels, `Releasing after Ctrl+${key} during a ${tool} drag leaves command pixels intact`);
+    if (key === 'y') await command({ op: 'undo' });
+    assert.equal((await state()).history_id, beforeCommandCases.history, `History returns after the ${tool} Ctrl+${key} probe`);
+    assert.deepEqual(await canvasSnapshot(), beforeCommandCases.pixels, `History restores the pixels after the ${tool} Ctrl+${key} probe`);
+  }
+  await clickTool('gradient');
+  await page.mouse.move(bounds.x + 120, bounds.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 200, bounds.y + 150, { steps: 3 });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await page.evaluate(() => {
+    window.unregisterSwitchExtensionTool = window.paintZ.registerTool({ id: 'switch-extension-tool', label: '切换扩展', select() {} });
+  });
+  await clickTool('switch-extension-tool');
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'switch-extension-tool', 'Switching to an extension tool during a drag selects it');
+  const afterExtensionSwitch = (await state()).history_id;
+  await page.mouse.up();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal((await state()).history_id, afterExtensionSwitch, 'Switching to an extension tool during a drag does not commit the old gesture');
+  await page.evaluate(() => window.unregisterSwitchExtensionTool());
+  await clickTool('gradient');
+  await page.mouse.move(bounds.x + 120, bounds.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 200, bounds.y + 150, { steps: 3 });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await page.evaluate(() => {
+    window.unregisterFailingSwitchTool = window.paintZ.registerTool({ id: 'failing-switch-tool', label: '失败切换扩展', select() { throw new Error('switch failed'); } });
+  });
+  await clickTool('failing-switch-tool');
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'gradient', 'A failing extension switch keeps the active tool');
+  const beforeFailedSwitchRelease = (await state()).undo;
+  await page.mouse.up();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal((await state()).undo, beforeFailedSwitchRelease + 1, 'A failing extension switch preserves the in-progress gesture');
+  await page.evaluate(() => window.unregisterFailingSwitchTool());
   await page.evaluate(() => {
     window.unregisterCursorCheckTool = window.paintZ.registerTool({ id: 'cursor-check-tool', label: '光标检查扩展', select() {}, options: document.createElement('span'), cursor: 'help' });
   });
@@ -1281,14 +1538,75 @@ try {
   await page.locator('#secondary').fill('#ffffff');
   await page.locator('#secondary').press('Tab');
   const gradientBounds = await page.locator('#overlay').boundingBox();
+  const beforeGradientCancel = (await state()).undo;
+  await page.mouse.move(gradientBounds.x + 16 * gradientBounds.width / 320, gradientBounds.y + 16 * gradientBounds.height / 240);
+  await page.mouse.down();
+  await page.mouse.move(gradientBounds.x + 30 * gradientBounds.width / 320, gradientBounds.y + 16 * gradientBounds.height / 240, { steps: 3 });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.ok(await overlayHasInk(12, 12, 24, 10), 'Gradient shows its live line and handles while dragging');
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.equal(await overlayHasInk(12, 12, 24, 10), false, 'Cancelling a new gradient clears its live overlay');
+  assert.equal((await state()).undo, beforeGradientCancel, 'Cancelling a new gradient does not commit history');
   await page.mouse.move(gradientBounds.x + 16 * gradientBounds.width / 320, gradientBounds.y + 16 * gradientBounds.height / 240);
   await page.mouse.down();
   await page.mouse.move(gradientBounds.x + 30 * gradientBounds.width / 320, gradientBounds.y + 16 * gradientBounds.height / 240, { steps: 3 });
   await page.mouse.up();
+  assert.ok(await overlayHasInk(12, 12, 24, 10), 'Releasing a new gradient keeps its handles visible');
   const gradientPixels = await page.evaluate(() => [...document.getElementById('canvas').getContext('2d').getImageData(0, 0, 320, 240).data]);
   const gradientLuma = (column) => gradientPixels[(16 * 320 + column) * 4];
   assert.ok(gradientLuma(16) < gradientLuma(24), 'Radial gradient brightens away from the start point');
   assert.ok(gradientLuma(24) < gradientLuma(31), 'Radial gradient keeps rising toward the end point');
+  const gradientGeometry = async () => (await overlayCalls()).filter(({ method }) => ['moveTo', 'lineTo', 'arc'].includes(method)).flatMap(({ method, args }) => method === 'arc' ? args.slice(0, 2) : args);
+  assertCoordinates(await gradientGeometry(), [16, 16, 30, 16, 16, 16, 30, 16], 'Committed gradient endpoints match its handle centers');
+  for (const cancellation of ['Escape', 'pointercancel', 'lostpointercapture']) {
+    const beforeReplacement = (await state()).undo;
+    if (cancellation === 'Escape') {
+      assert.equal(await page.evaluate(() => window.heldPreviewResults.length), 0, 'No held result remains before the gradient cancellation probe');
+      await page.evaluate(() => { window.holdPreviewResults = true; });
+    }
+    await page.mouse.move(gradientBounds.x + 80, gradientBounds.y + 60);
+    await page.mouse.down();
+    await page.mouse.move(gradientBounds.x + 120, gradientBounds.y + 80, { steps: 3 });
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    const delayedPreview = cancellation === 'Escape'
+      ? await page.waitForFunction(() => window.heldPreviewResults.some(({ data }) => !data.error && data.width === 320 && data.height === 240))
+        .then(() => page.evaluate(() => {
+          const { data } = window.heldPreviewResults.find(({ data }) => !data.error && data.width === 320 && data.height === 240);
+          return { session: data.session, sequence: data.sequence };
+        }))
+      : null;
+    assertCoordinates(await gradientGeometry(), [80, 60, 120, 80, 80, 60, 120, 80], 'Replacement gradient shows only its own endpoints');
+    if (cancellation === 'Escape') await page.keyboard.press('Escape');
+    else await page.locator('#overlay').dispatchEvent(cancellation, { pointerId: 1, buttons: 0, bubbles: true });
+    await page.mouse.up();
+    assertCoordinates(await gradientGeometry(), [16, 16, 30, 16, 16, 16, 30, 16], `${cancellation} restores the previous gradient handles`);
+    assert.equal((await state()).undo, beforeReplacement, `${cancellation} keeps replacement history unchanged`);
+    assert.deepEqual(await page.locator('#canvas').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 320, 240).data]), gradientPixels, `${cancellation} restores the committed gradient pixels`);
+    if (delayedPreview) {
+      await page.evaluate(() => window.releaseHeldPreviewResults());
+      await page.waitForFunction(({ session, sequence }) => window.previewMessages.some((message) => message.session === session && message.sequence === sequence), delayedPreview);
+      const lateMessage = await page.evaluate(({ session, sequence }) => window.previewMessages.find((message) => message.session === session && message.sequence === sequence), delayedPreview);
+      assert.equal(lateMessage.error, undefined, 'The cancelled gradient receives a successful late worker result');
+      assert.deepEqual([lateMessage.width, lateMessage.height], [320, 240], 'The late result contains a complete gradient frame');
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      assertCoordinates(await gradientGeometry(), [16, 16, 30, 16, 16, 16, 30, 16], 'A late gradient result cannot restore cancelled handles');
+      assert.equal((await state()).undo, beforeReplacement, 'A late gradient result cannot change history');
+      assert.deepEqual(await page.locator('#canvas').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 320, 240).data]), gradientPixels, 'A late gradient result cannot repaint the cancelled preview');
+      assert.equal(await page.evaluate(() => window.heldPreviewResults.length), 0, 'The gradient cancellation probe drains its held results');
+    }
+  }
+  await command({ op: 'layer', locked: true });
+  const beforeFailedGradient = (await state()).undo;
+  await page.mouse.move(gradientBounds.x + 80, gradientBounds.y + 60);
+  await page.mouse.down();
+  await page.mouse.move(gradientBounds.x + 120, gradientBounds.y + 80, { steps: 3 });
+  await page.mouse.up();
+  assert.match(await page.locator('#status').textContent(), /LayerLocked/, 'A locked layer rejects replacement gradients');
+  assertCoordinates(await gradientGeometry(), [16, 16, 30, 16, 16, 16, 30, 16], 'Failed replacement restores the previous gradient handles');
+  assert.equal((await state()).undo, beforeFailedGradient, 'Failed replacement keeps history unchanged');
+  assert.deepEqual(await page.locator('#canvas').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 320, 240).data]), gradientPixels, 'Failed replacement keeps committed pixels');
+  await command({ op: 'layer', locked: false });
   await page.evaluate(() => {
     const context = document.getElementById('overlay').getContext('2d');
     const stroke = context.stroke;
@@ -1316,10 +1634,27 @@ try {
   await page.mouse.down();
   await page.mouse.move(gradientBounds.x + 40 * gradientBounds.width / 320, gradientBounds.y + 16 * gradientBounds.height / 240, { steps: 3 });
   await page.mouse.up();
+  assert.ok(await overlayHasInk(37, 12, 9, 10), 'Releasing an adjusted gradient redraws its new endpoint immediately');
   const adjustedGradientPixels = await page.evaluate(() => [...document.getElementById('canvas').getContext('2d').getImageData(0, 0, 320, 240).data]);
   assert.notDeepEqual(adjustedGradientPixels, originalGradientPixels, 'Dragging a released gradient endpoint reapplies its saved gradient');
   await command({ op: 'undo' });
   assert.deepEqual(await page.evaluate(() => [...document.getElementById('canvas').getContext('2d').getImageData(0, 0, 320, 240).data]), originalGradientPixels, 'Endpoint adjustment is one undoable history step');
+  await page.locator('#zoom').selectOption('16');
+  await page.locator('#overlay').evaluate(() => document.getElementById('viewport').scrollTo(0, 0));
+  const fractionalGradientBounds = await page.locator('#overlay').boundingBox();
+  await page.mouse.move(fractionalGradientBounds.x + 12.49 * 16, fractionalGradientBounds.y + 12.49 * 16);
+  await page.mouse.down();
+  await page.mouse.move(fractionalGradientBounds.x + 20.49 * 16, fractionalGradientBounds.y + 14.49 * 16, { steps: 3 });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  const liveFractionalGradient = await gradientGeometry();
+  assertCoordinates(liveFractionalGradient, [12, 12, 20, 14, 12, 12, 20, 14], 'High-zoom live gradient uses the same rounded endpoints as its command');
+  await page.mouse.up();
+  assert.deepEqual(await gradientGeometry(), liveFractionalGradient, 'Fractional endpoints do not jump on release at 1600% zoom');
+  await command({ op: 'undo' });
+  await page.locator('#zoom').selectOption('1');
+  await page.evaluate(() => window.restoreOverlayDrawCounter());
+  await command({ op: 'undo' });
+  await command({ op: 'undo' });
   await command({ op: 'undo' });
   await page.locator('#gradient-type').selectOption('diamond');
   await page.locator('#gradient-repeat').selectOption('mirror');
@@ -1684,7 +2019,11 @@ try {
   await page.locator('#grid-controls').getByRole('button', { name: '+ 细分' }).click();
   await page.mouse.move(gridBounds.x + 21, gridBounds.y + 21);
   await page.mouse.down();
+  const gridOverlayBeforeDrag = await page.locator('#overlay').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 32, 32).data]);
   await page.mouse.move(gridBounds.x + 25, gridBounds.y + 21, { steps: 4 });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.ok(await overlayHasInk(18, 18, 14, 10), 'Grid warp shows live mesh points while dragging');
+  assert.notDeepEqual(await page.locator('#overlay').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, 32, 32).data]), gridOverlayBeforeDrag, 'Grid warp moves the live mesh overlay with the dragged point');
   await page.mouse.up();
   assert.equal((await state()).undo, 2, 'grid warp commits a reversible mesh transform');
   const warpHistory = (await state()).history_nodes;
