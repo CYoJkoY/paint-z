@@ -2,11 +2,15 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { histogram } from '../web/histogram.js';
 import { deriveHistoryLayout } from '../web/history-layout.js';
 
 const defaultWasmPath = fileURLToPath(new URL('../zig-out/web/paint-z.wasm', import.meta.url));
-const wasmModule = await WebAssembly.compile(await readFile(process.env.PAINTZ_BENCHMARK_WASM || defaultWasmPath));
+const wasmPath = process.env.PAINTZ_BENCHMARK_WASM || defaultWasmPath;
+const wasmBytes = await readFile(wasmPath);
+const wasmModule = await WebAssembly.compile(wasmBytes);
 const instance = await WebAssembly.instantiate(wasmModule, {});
 const wasm = instance.exports;
 const decoder = new TextDecoder();
@@ -437,6 +441,99 @@ async function benchmarkSelectionGrowModules(baselineModule, candidateModule) {
   return candidateWins;
 }
 
+async function benchmarkContiguousFillModules(baselineModule, candidateModule) {
+  const side = 2048;
+  const cornerDifference = (run) => run({ op: 'rectangle', horizontal: side - 1, vertical: side - 1, right: side, bottom: side, filled: true, color: '#3677ca' });
+  const interiorDifference = (run) => run({ op: 'rectangle', horizontal: side / 2, vertical: side / 2, right: side / 2 + 1, bottom: side / 2 + 1, filled: true, color: '#3677ca' });
+  const scenarios = [
+    { name: 'wand uniform t1', fill: { op: 'select_wand', horizontal: 0, vertical: 0, tolerance: 1 }, output: 'mask' },
+  ];
+  const diagnostics = [
+    { name: 'wand corner difference t1', fill: { op: 'select_wand', horizontal: 0, vertical: 0, tolerance: 1 }, extra: cornerDifference, output: 'mask' },
+    { name: 'wand interior difference t1', fill: { op: 'select_wand', horizontal: 0, vertical: 0, tolerance: 1 }, extra: interiorDifference, output: 'mask' },
+  ];
+  const createRunner = async (module) => {
+    const { exports: isolatedWasm } = await WebAssembly.instantiate(module, {});
+    const run = (value) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(value));
+      const pointer = isolatedWasm.pz_alloc(bytes.length);
+      if (!pointer) throw new Error('Wasm allocation failed');
+      try {
+        new Uint8Array(isolatedWasm.memory.buffer, pointer, bytes.length).set(bytes);
+        if (!isolatedWasm.pz_apply(pointer, bytes.length, 0, 0)) {
+          throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+        }
+      } finally {
+        isolatedWasm.pz_free(pointer, bytes.length);
+      }
+    };
+    const prepare = (extra) => {
+      run({ op: 'new', width: side, height: side });
+      run({ op: 'rectangle', horizontal: 0, vertical: 0, right: side, bottom: side, filled: true, color: '#3677c8' });
+      extra?.(run);
+    };
+    const measure = (scenario) => {
+      prepare(scenario.extra);
+      const start = performance.now();
+      run(scenario.fill);
+      return performance.now() - start;
+    };
+    const output = (scenario, kind = scenario.output) => {
+      prepare(scenario.extra);
+      run(scenario.fill);
+      if (kind === 'mask') {
+        if (!isolatedWasm.pz_mask()) {
+          throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+        }
+      } else {
+        run({ op: 'clear' });
+        if (!isolatedWasm.pz_render()) {
+          throw new Error(new TextDecoder().decode(new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length())));
+        }
+      }
+      return new Uint8Array(isolatedWasm.memory.buffer, isolatedWasm.pz_result(), isolatedWasm.pz_length()).slice();
+    };
+    return { measure, output };
+  };
+  const baseline = await createRunner(baselineModule);
+  const candidate = await createRunner(candidateModule);
+  const renderedHashes = new Set();
+  for (const scenario of [...scenarios, ...diagnostics]) {
+    assert.deepEqual(candidate.output(scenario, 'mask'), baseline.output(scenario, 'mask'), `${scenario.name} mask differs`);
+    const rendered = candidate.output(scenario, 'render');
+    assert.deepEqual(rendered, baseline.output(scenario, 'render'), `${scenario.name} rendered output differs`);
+    renderedHashes.add(createHash('sha256').update(rendered).digest('hex'));
+  }
+  assert.equal(renderedHashes.size, scenarios.length + diagnostics.length, 'rendered outputs must differ between scenarios');
+  process.stdout.write(`mask and rendered-output parity verified for ${scenarios.length + diagnostics.length} scenarios\n`);
+  let minimumWins = 8;
+  for (const scenario of [...scenarios, ...diagnostics]) {
+    baseline.measure(scenario);
+    candidate.measure(scenario);
+    const baselineSamples = [];
+    const candidateSamples = [];
+    let candidateWins = 0;
+    for (let round = 0; round < 8; round += 1) {
+      const order = round % 2 === 0
+        ? [[baseline.measure, baselineSamples], [candidate.measure, candidateSamples]]
+        : [[candidate.measure, candidateSamples], [baseline.measure, baselineSamples]];
+      const roundMedians = [];
+      for (const [measure, samples] of order) {
+        const value = median(Array.from({ length: 5 }, () => measure(scenario)));
+        samples.push(value);
+        roundMedians.push(value);
+      }
+      const candidateIndex = round % 2 === 0 ? 1 : 0;
+      if (roundMedians[candidateIndex] < roundMedians[1 - candidateIndex]) candidateWins += 1;
+    }
+    process.stdout.write(`${scenario.name} baseline rounds(ms): ${baselineSamples.map((value) => value.toFixed(4)).join(', ')}\n`);
+    process.stdout.write(`${scenario.name} candidate rounds(ms): ${candidateSamples.map((value) => value.toFixed(4)).join(', ')}\n`);
+    process.stdout.write(`${scenario.name} candidateWins=${candidateWins}/8; baselineMedian=${median(baselineSamples).toFixed(4)}ms candidateMedian=${median(candidateSamples).toFixed(4)}ms\n`);
+    if (scenarios.includes(scenario)) minimumWins = Math.min(minimumWins, candidateWins);
+  }
+  return minimumWins;
+}
+
 async function benchmarkSolidRectModules(baselineModule, candidateModule) {
   const width = 512;
   const height = 512;
@@ -658,6 +755,28 @@ if (process.argv.includes('--selection-grow-ab')) {
   if (!baselinePath) throw new Error('PAINTZ_GROW_BASELINE_WASM is required');
   const baselineModule = await WebAssembly.compile(await readFile(baselinePath));
   if (await benchmarkSelectionGrowModules(baselineModule, wasmModule) < 7) process.exitCode = 1;
+  wasm.pz_dispose();
+  process.exit(process.exitCode || 0);
+}
+
+if (process.argv.includes('--contiguous-fill-ab')) {
+  const baselineIdentity = {
+    commit: 'f6e752d06e0f5cfae9a003ab7228d38366671dd8',
+    wasmSha256: '8060402805f81301ba311e230189729526b57dce91c1251df79c369f8b46fd2c',
+  };
+  const baselinePath = process.env.PAINTZ_CONTIGUOUS_BASELINE_WASM;
+  if (!baselinePath) throw new Error('PAINTZ_CONTIGUOUS_BASELINE_WASM is required');
+  const currentCommit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  execFileSync('git', ['merge-base', '--is-ancestor', baselineIdentity.commit, currentCommit]);
+  const baselineBytes = await readFile(baselinePath);
+  const baselineSha256 = createHash('sha256').update(baselineBytes).digest('hex');
+  if (baselineSha256 !== baselineIdentity.wasmSha256) {
+    throw new Error(`Baseline Wasm SHA-256 mismatch: expected ${baselineIdentity.wasmSha256}, received ${baselineSha256}`);
+  }
+  process.stdout.write(`baseline source=${baselineIdentity.commit} ancestorOf=${currentCommit} wasmSha256=${baselineSha256}\n`);
+  process.stdout.write(`candidate wasm=${wasmPath} wasmSha256=${createHash('sha256').update(wasmBytes).digest('hex')}\n`);
+  const baselineModule = await WebAssembly.compile(baselineBytes);
+  if (await benchmarkContiguousFillModules(baselineModule, wasmModule) < 7) process.exitCode = 1;
   wasm.pz_dispose();
   process.exit(process.exitCode || 0);
 }

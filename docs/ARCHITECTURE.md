@@ -883,6 +883,44 @@ fully connected uniform canvas measured 2048x2048 fill at 71.3ms baseline and
 reference test compares normal, erasing and zero-opacity brushes pixel by
 pixel; timings are directional and not CI thresholds.
 
+The contiguous wand extends that whole-surface shortcut to nonzero tolerance
+through `tools.withinTolerance`, which visits every valid pixel and compares
+each channel with the seed color, treating unallocated tiles as transparent
+like `get`. `tools.withinToleranceCorners` first checks the four corners with
+the same predicate, so canvases whose differences sit at the corners are
+rejected before the full scan; the wand then fills the mask with white. A
+canvas with an interior pixel outside the tolerance still pays the full scan
+before falling back to the connected-component path: in all three alternating
+local Wasm runs described below, that interior-difference diagnostic showed no
+speedup (candidate won 2, 2, and 0 of 8 rounds). The wand fast path therefore
+filters common uniform or sparse canvases without changing the general path.
+Bucket fill keeps its
+connected-component path for nonzero tolerance, because a separate
+whole-surface scan followed by per-pixel compositing regressed on a
+non-uniform canvas whose pixels all remained within tolerance.
+
+Alternating 2048x2048 ReleaseFast Wasm runs at tolerance 1
+(`node tests/benchmark.mjs --contiguous-fill-ab`, baseline source commit
+f6e752d06e0f5cfae9a003ab7228d38366671dd8 with pinned Wasm SHA-256
+8060402805f81301ba311e230189729526b57dce91c1251df79c369f8b46fd2c; the
+script checks that the pinned source commit is an ancestor of the current
+HEAD and that the supplied baseline Wasm matches that SHA-256) measured the uniform wand at
+16.6608ms baseline versus 10.4710ms candidate in one run and 17.1834ms versus
+10.5524ms in a second run, winning 8 of 8 rounds in both with byte-identical
+masks; the benchmark also clears through the resulting selection and asserts
+byte-identical rendered output for every scenario. The corner-difference diagnostic measured 17.9238ms versus 17.1084ms
+(5 of 8 wins) and 17.2415ms versus 15.9379ms (8 of 8 wins), while the
+interior-difference diagnostic measured 26.1072ms versus 29.8324ms and
+23.7375ms versus 33.6128ms (2 of 8 wins each); a third run measured
+22.6625ms versus 27.2319ms (0 of 8 wins). In that third run, the corner
+diagnostic measured 17.9048ms versus 15.2994ms (6 of 8 wins), and the uniform
+wand measured 14.0976ms versus 10.2418ms (8 of 8 wins). Both non-uniform
+scenarios are diagnostics, not speedup claims, and the benchmark fails only
+when the uniform-wand scenario wins fewer than 7 of 8 rounds. Earlier
+alternating runs of the same uniform wand scenario measured 14.2184/10.5194ms
+and 14.8089/10.6173ms, also 8 of 8 wins. Timings are directional and not CI
+thresholds.
+
 Span traversal compares every candidate pixel against the seed color through
 one tolerance predicate shared by the wand (`src/selection.zig`) and bucket fill
 (`src/tools.zig`). At tolerance zero that predicate is plain RGBA equality, so

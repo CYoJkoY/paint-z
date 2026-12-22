@@ -467,6 +467,69 @@ fn similar(left: Color, right: Color, tolerance: u8) bool {
     return true;
 }
 
+/// Returns true when every valid pixel is within `tolerance` per channel of `value`.
+/// Unallocated tiles read as transparent pixels, matching `Surface.get`.
+pub fn withinTolerance(surface: Surface, value: Color, tolerance: u8) bool {
+    if (tolerance == 0) return surface.isUniform(value);
+    const tolerance_value: i16 = tolerance;
+    const matches_transparent = @max(@max(value.red, value.green), @max(value.blue, value.alpha)) <= tolerance_value;
+    for (surface.tiles, 0..) |tile, index| {
+        const tile_row = index / surface.columns;
+        const tile_column = index % surface.columns;
+        const width = @min(tile_side, @as(usize, surface.width) - tile_column * tile_side);
+        const height = @min(tile_side, @as(usize, surface.height) - tile_row * tile_side);
+        const pixels = if (tile) |present| &present.pixels else null;
+        if (pixels) |tile_pixels| {
+            for (0..height) |row| for (tile_pixels[row * tile_side ..][0..width]) |pixel| {
+                if (@abs(@as(i16, pixel.red) - @as(i16, value.red)) > tolerance_value) return false;
+                if (@abs(@as(i16, pixel.green) - @as(i16, value.green)) > tolerance_value) return false;
+                if (@abs(@as(i16, pixel.blue) - @as(i16, value.blue)) > tolerance_value) return false;
+                if (@abs(@as(i16, pixel.alpha) - @as(i16, value.alpha)) > tolerance_value) return false;
+            };
+        } else if (!matches_transparent) return false;
+    }
+    return true;
+}
+
+pub fn withinToleranceCorners(surface: Surface, value: Color, tolerance: u8) bool {
+    const last_horizontal: i32 = @intCast(surface.width - 1);
+    const last_vertical: i32 = @intCast(surface.height - 1);
+    return similar(surface.get(0, 0), value, tolerance) and
+        similar(surface.get(last_horizontal, 0), value, tolerance) and
+        similar(surface.get(0, last_vertical), value, tolerance) and
+        similar(surface.get(last_horizontal, last_vertical), value, tolerance);
+}
+
+test "tolerance check compares every valid source channel and treats empty tiles as transparent" {
+    const target = Color.rgba(100, 50, 200, 255);
+    const cases = [_]struct { value: Color, tolerance: u8, expected: bool }{
+        .{ .value = target, .tolerance = 0, .expected = true },
+        .{ .value = .{ .red = 101, .green = 50, .blue = 200, .alpha = 255 }, .tolerance = 1, .expected = true },
+        .{ .value = .{ .red = 102, .green = 50, .blue = 200, .alpha = 255 }, .tolerance = 1, .expected = false },
+        .{ .value = .{ .red = 100, .green = 51, .blue = 200, .alpha = 255 }, .tolerance = 1, .expected = true },
+        .{ .value = .{ .red = 100, .green = 52, .blue = 200, .alpha = 255 }, .tolerance = 1, .expected = false },
+        .{ .value = .{ .red = 100, .green = 50, .blue = 201, .alpha = 255 }, .tolerance = 1, .expected = true },
+        .{ .value = .{ .red = 100, .green = 50, .blue = 202, .alpha = 255 }, .tolerance = 1, .expected = false },
+        .{ .value = .{ .red = 100, .green = 50, .blue = 200, .alpha = 254 }, .tolerance = 1, .expected = true },
+        .{ .value = .{ .red = 100, .green = 50, .blue = 200, .alpha = 253 }, .tolerance = 1, .expected = false },
+    };
+    for (cases) |case| {
+        var surface = try Surface.init(std.testing.allocator, 71, 39);
+        defer surface.deinit();
+        try surface.fill(target);
+        try surface.set(70, 38, case.value);
+        try std.testing.expectEqual(case.expected, withinTolerance(surface, target, case.tolerance));
+    }
+    var sparse = try Surface.init(std.testing.allocator, 71, 39);
+    defer sparse.deinit();
+    try std.testing.expect(withinTolerance(sparse, .{ .red = 3, .green = 4, .blue = 5, .alpha = 4 }, 5));
+    try std.testing.expect(withinTolerance(sparse, .transparent, 0));
+    try std.testing.expect(!withinTolerance(sparse, .{ .red = 6, .green = 4, .blue = 5, .alpha = 4 }, 5));
+    try sparse.fill(Color.rgba(250, 10, 20, 255));
+    try std.testing.expect(withinTolerance(sparse, .{ .red = 245, .green = 15, .blue = 15, .alpha = 250 }, 5));
+    try std.testing.expect(!withinTolerance(sparse, .{ .red = 245, .green = 15, .blue = 15, .alpha = 250 }, 4));
+}
+
 test "fill color similarity keeps the inclusive per-channel tolerance boundary" {
     const colors = [_]Color{
         .transparent,
@@ -988,6 +1051,31 @@ test "uniform zero-tolerance flood uses the same brush result across tiles" {
             try std.testing.expect(expected.get(@intCast(column), @intCast(row)).eql(actual.get(@intCast(column), @intCast(row))));
         };
     }
+}
+
+test "nonzero-tolerance flood matches a per-pixel reference on a uniform region" {
+    const width = 71;
+    const height = 39;
+    const brush: Brush = .{ .color = Color.rgba(220, 40, 120, 190), .opacity = 173 };
+    var actual = try Surface.init(std.testing.allocator, width, height);
+    defer actual.deinit();
+    for (0..height) |row| for (0..width) |column| {
+        try actual.set(@intCast(column), @intCast(row), .{
+            .red = 100 + @as(u8, @intCast((column + row) % 4)),
+            .green = 80,
+            .blue = 60,
+            .alpha = 255,
+        });
+    };
+    var expected = try actual.clone();
+    defer expected.deinit();
+    for (0..height) |row| for (0..width) |column| {
+        try apply(&expected, @intCast(column), @intCast(row), brush, 255);
+    };
+    try std.testing.expectEqual(@as(usize, width * height), try floodFill(&actual, 0, 0, brush, 3));
+    for (0..height) |row| for (0..width) |column| {
+        try std.testing.expect(expected.get(@intCast(column), @intCast(row)).eql(actual.get(@intCast(column), @intCast(row))));
+    };
 }
 
 test "span flood fill matches the per-pixel reference across tiles and clips" {
