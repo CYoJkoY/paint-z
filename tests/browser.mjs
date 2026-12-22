@@ -1025,8 +1025,10 @@ try {
   assert.equal(await page.locator('#history-list [role="option"][aria-selected="true"]').evaluate((row) => [...row.parentElement.children].indexOf(row)), historyCount - 1, 'End selects the last history item');
   await historyOptions.nth(selectedHistoryIndex).focus();
   await historyOptions.nth(selectedHistoryIndex).click();
-  await command({ op: 'add_layer', name: 'Stamp target' });
   {
+    await command({ op: 'new', width: 320, height: 240 });
+    await command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 320, bottom: 240, filled: true, color: '#ff0000' });
+    await command({ op: 'add_layer', name: 'Stamp target' });
     await command({ op: 'add_layer', name: 'Keyboard layer' });
     await page.waitForFunction(() => window.paintZ.getState().layers.length === 3);
     const layerRows = page.locator('#layers [role="listitem"]');
@@ -1036,6 +1038,10 @@ try {
     assert.deepEqual(await layerRows.evaluateAll((rows) => rows.map((row) => row.getAttribute('aria-current'))), ['true', null, null], 'Only the active layer row is marked current');
     assert.equal(await layerRows.nth(0).getAttribute('data-layer-id'), String(await activeLayerId()), 'The topmost row is the active layer when a layer is added');
     await layerRows.nth(0).focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('#layers [role="listitem"] button')), true, 'Tab reaches a layer visibility button from the active row');
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('#layers [role="listitem"]')), true, 'Shift+Tab returns from the visibility button to the layer row');
     const colorsBeforeLayerKeys = await page.evaluate(() => [document.getElementById('color').value, document.getElementById('secondary').value]);
     await page.keyboard.press('x');
     assert.deepEqual(await page.evaluate(() => [document.getElementById('color').value, document.getElementById('secondary').value]), colorsBeforeLayerKeys, 'Layer list focus does not trigger editor shortcuts');
@@ -1078,6 +1084,9 @@ try {
     await command({ op: 'delete_layer', index: 2 });
     await page.waitForFunction(() => window.paintZ.getState().layers.length === 2);
     assert.equal(await page.locator('#layers [data-layer-id="1"]').count(), 1, 'Removing the keyboard test layer keeps the base layer');
+    await command({ op: 'new', width: 320, height: 240 });
+    await command({ op: 'rectangle', horizontal: 0, vertical: 0, right: 320, bottom: 240, filled: true, color: '#ff0000' });
+    await command({ op: 'add_layer', name: 'Stamp target' });
   }
   await page.evaluate(() => {
     window.cachedBaseLayerRow = document.querySelector('#layers [data-layer-id="1"]');
@@ -1661,6 +1670,8 @@ try {
   await page.locator('#help').click();
   assert.ok(await page.locator('#help-dialog').getByText('+ / = / - / 0', { exact: true }).isVisible(), 'Keyboard help lists zoom and fit shortcuts');
   assert.ok(await page.locator('#help-dialog').getByText('放大 / 缩小 / 适应窗口', { exact: true }).isVisible(), 'Keyboard help explains zoom and fit shortcuts');
+  assert.ok(await page.locator('#help-dialog').getByText('图层列表', { exact: true }).isVisible(), 'Keyboard help lists the layer-list navigation shortcuts');
+  assert.ok(await page.locator('#help-dialog').getByText('↑ / ↓ 切换；Home / End 跳到最上 / 最下层；Enter / 空格 选中', { exact: true }).isVisible(), 'Keyboard help explains the layer-list navigation keys');
   await page.locator('#help-dialog button').click();
   await command({ op: 'new', width: 32, height: 32 });
   await command({ op: 'rectangle', right: 16, bottom: 16, filled: true, color: '#d23e36' });

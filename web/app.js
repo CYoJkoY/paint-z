@@ -243,7 +243,7 @@ function command(command, rgba, message) {
 function commandChangesImage(value) {
   if (value.op === 'copy') return false;
   if (value.op !== 'layer') return true;
-  return Object.keys(value).some((key) => !['op', 'index', 'name', 'locked'].includes(key));
+  return Object.keys(value).some((key) => !['op', 'index', 'name', 'locked', 'select'].includes(key));
 }
 
 function refresh(renderImage = true) {
