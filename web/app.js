@@ -1591,7 +1591,7 @@ function savePreferences() {
     fields[id] = input.type === 'checkbox' ? input.checked : input.value;
   }
   try {
-    localStorage.setItem(preferenceKey, JSON.stringify({ fields, tool: pendingExtensionTool ?? currentTool, zoom, grid: element('grid').checked, gridSubdivision }));
+    localStorage.setItem(preferenceKey, JSON.stringify({ fields, tool: pendingExtensionTool ?? currentTool, zoom, grid: element('grid').checked, gridSubdivision, inspectorCollapsed: element('inspector-toggle').checked }));
   } catch { /* Storage can be disabled or full; painting must keep working. */ }
 }
 
@@ -1604,6 +1604,7 @@ function applyPreferences() {
     else if (value != null) input.value = String(value);
   }
   element('grid').checked = Boolean(stored.grid);
+  element('inspector-toggle').checked = Boolean(stored.inspectorCollapsed);
   if (Number.isInteger(stored.gridSubdivision)) {
     gridSubdivision = Math.max(2, Math.min(8, stored.gridSubdivision));
     element('grid-subdivision-value').textContent = `${gridSubdivision} × ${gridSubdivision}`;
@@ -1859,6 +1860,7 @@ element('brush-preset-delete').onclick = () => {
 };
 renderBrushPresets();
 element('grid').onchange = () => { overlayStaticKey = null; drawOverlay(); savePreferences(); };
+element('inspector-toggle').addEventListener('change', savePreferences);
 element('fit').onclick = () => setZoom(Math.min((viewport.clientWidth - 120) / state.width, (viewport.clientHeight - 120) / state.height, 1));
 viewport.addEventListener('wheel', (event) => {
   if (!event.ctrlKey || !state || !event.deltaY) return;
