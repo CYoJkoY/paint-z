@@ -61,6 +61,8 @@ const tools = [
   ['ellipse', '椭圆', '', '○'], ['select_rectangle', '矩形选区', 'S', '▧'], ['select_ellipse', '椭圆选区', '', '◌'], ['select_lasso', '套索', 'L', '⌁'],
   ['select_wand', '魔棒', 'W', '\u2727'], ['text', '文字', 'T', 'T'], ['clone_stamp', '仿制图章', 'C', '\u265F'], ['heal', '修复画笔', '', '\u271A'], ['smudge', '涂抹', '', '≈'], ['dodge', '明暗', 'O', '◐'], ['liquify', '液化', 'Q', '◈'], ['move_pixels', '移动像素', 'M', '↔'], ['move_selection', '移动选区', 'V', '⬚'], ['perspective', '透视变形', '', '◇'], ['grid_warp', '网格变形', '', '▦'], ['hand', '抓手', 'H', '\u270B'],
 ];
+const toolShortcutKeys = new Map(tools.map(([id, , shortcut]) => [shortcut.toLowerCase(), id]));
+toolShortcutKeys.set('u', 'dodge');
 const brushPathTools = new Set(['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify']);
 const liveStrokeTools = new Set(['stroke', 'pencil', 'erase']);
 const blendNames = {
@@ -1772,6 +1774,7 @@ function addToolButton(parent, [tool, name, shortcut, icon], tonal = false) {
   button.dataset.tool = tool;
   button.title = `${name}${shortcut ? ` (${shortcut})` : ''}`;
   button.setAttribute('aria-label', name);
+  if (shortcut) button.setAttribute('aria-keyshortcuts', shortcut);
   if (tonal) {
     const symbol = document.createElement('span');
     symbol.className = 'tool-symbol';
@@ -2045,8 +2048,7 @@ window.addEventListener('keydown', (event) => {
   else if (key === '+' || key === '=') setZoom(zoom * 1.25);
   else if (key === '-') setZoom(zoom / 1.25);
   else if (key === '0') element('fit').click();
-  else if (key === 'u') selectTool('dodge');
-  else { const tool = tools.find((entry) => entry[2].toLowerCase() === key); if (tool) selectTool(tool[0]); }
+  else if (toolShortcutKeys.has(key)) selectTool(toolShortcutKeys.get(key));
 });
 window.addEventListener('keyup', (event) => {
   if (event.code !== 'Space') return;

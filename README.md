@@ -327,6 +327,11 @@ selected tool. Event listener failures are reported but do not roll back the
 event's state change. This is a same-origin JavaScript API, not a security
 sandbox.
 
+Every tool button with a shortcut advertises it through `aria-keyshortcuts`:
+built-in tools and extension tools registered with a non-empty `shortcut`
+string. Extension `shortcut` is display metadata only; keyboard activation is
+defined for built-in tools.
+
 ## Architecture
 
 See `docs/ARCHITECTURE.md`. In short:
