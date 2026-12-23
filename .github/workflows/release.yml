@@ -10,7 +10,6 @@ on:
       - 'build.zig'
       - 'build.zig.zon'
       - 'desktop/**'
-      - 'web/**'
 
 permissions:
   contents: read
@@ -52,10 +51,6 @@ jobs:
             artifact: linux-x86_64
           - target: aarch64-linux-gnu
             artifact: linux-aarch64
-          - target: x86_64-macos
-            artifact: macos-x86_64
-          - target: aarch64-macos
-            artifact: macos-aarch64
     steps:
       - uses: actions/checkout@v5
       - uses: mlugg/setup-zig@v2
@@ -80,28 +75,6 @@ jobs:
           path: paint-z-*.tar.gz
           if-no-files-found: error
 
-  web:
-    needs: version
-    name: Build WebAssembly editor
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: ${{ env.ZIG_VERSION }}
-      - run: zig build web
-      - name: Package web editor
-        run: |
-          for file in index.html app.js curve-editor.js preview-worker.js style.css paint-z.wasm; do
-            test -s "zig-out/web/$file"
-          done
-          tar -czf 'paint-z-web-${{ needs.version.outputs.tag }}.tar.gz' LICENSE README.md -C zig-out/web .
-      - uses: actions/upload-artifact@v6
-        with:
-          name: paint-z-web-${{ needs.version.outputs.tag }}
-          path: paint-z-web-*.tar.gz
-          if-no-files-found: error
-
   desktop:
     needs: version
     name: Desktop ${{ matrix.name }}
@@ -113,14 +86,6 @@ jobs:
           - name: windows-x64
             runner: windows-latest
             platform: win
-            arch: x64
-          - name: macos-arm64
-            runner: macos-latest
-            platform: mac
-            arch: arm64
-          - name: macos-x64
-            runner: macos-latest
-            platform: mac
             arch: x64
           - name: linux-x64
             runner: ubuntu-latest
@@ -204,44 +169,6 @@ jobs:
           if ($installedApp.ExitCode -ne 0) {
             throw "Installed Windows app smoke test failed with exit code $($installedApp.ExitCode)"
           }
-      - name: Create macOS app icon
-        if: matrix.platform == 'mac'
-        working-directory: desktop
-        run: sips -s format icns ../assets/icon.png --out icon.icns
-      - name: Package macOS disk image
-        if: matrix.platform == 'mac'
-        working-directory: desktop
-        run: |
-          if [ -z "${CSC_LINK:-}" ]; then
-            unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
-            export CSC_IDENTITY_AUTO_DISCOVERY=false
-          fi
-          npx electron-builder --mac dmg --${{ matrix.arch }} --publish never
-        env:
-          CSC_LINK: ${{ secrets.APPLE_CERTIFICATE }}
-          CSC_KEY_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      - name: Smoke test macOS disk image
-        if: matrix.platform == 'mac'
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ '${{ matrix.arch }}' == 'x64' ]] && ! arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
-            sudo softwareupdate --install-rosetta --agree-to-license
-          fi
-          dmg="$(find desktop/dist -maxdepth 1 -name '*.dmg' -print -quit)"
-          test -n "$dmg"
-          mount="$RUNNER_TEMP/paint-z-dmg"
-          mkdir -p "$mount"
-          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount"
-          trap 'hdiutil detach "$mount" -quiet || true' EXIT
-          app="$(find "$mount" -maxdepth 2 -name '*.app' -print -quit)"
-          test -n "$app"
-          executable="$app/Contents/MacOS/paint-z"
-          test -x "$executable"
-          "$executable" --smoke-test
       - name: Package Linux installers
         if: matrix.platform == 'linux'
         working-directory: desktop
@@ -283,13 +210,6 @@ jobs:
             desktop/dist/*-setup.exe
             desktop/dist/*-portable.exe
           if-no-files-found: error
-      - name: Upload macOS desktop disk image
-        if: matrix.platform == 'mac'
-        uses: actions/upload-artifact@v6
-        with:
-          name: paint-z-desktop-${{ matrix.name }}-${{ needs.version.outputs.tag }}
-          path: desktop/dist/*.dmg
-          if-no-files-found: error
       - name: Upload Linux desktop packages
         if: matrix.platform == 'linux'
         uses: actions/upload-artifact@v6
@@ -302,7 +222,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [version, build, web, desktop]
+    needs: [version, build, desktop]
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -322,13 +242,8 @@ jobs:
             "paint-z-windows-aarch64-$GITHUB_REF_NAME.tar.gz"
             "paint-z-linux-x86_64-$GITHUB_REF_NAME.tar.gz"
             "paint-z-linux-aarch64-$GITHUB_REF_NAME.tar.gz"
-            "paint-z-macos-x86_64-$GITHUB_REF_NAME.tar.gz"
-            "paint-z-macos-aarch64-$GITHUB_REF_NAME.tar.gz"
-            "paint-z-web-$GITHUB_REF_NAME.tar.gz"
             "paint-z-$version-windows-x64-setup.exe"
             "paint-z-$version-windows-x64-portable.exe"
-            "paint-z-$version-macos-arm64.dmg"
-            "paint-z-$version-macos-x64.dmg"
             "paint-z-$version-linux-x64.AppImage"
             "paint-z-$version-linux-x64.deb"
           )

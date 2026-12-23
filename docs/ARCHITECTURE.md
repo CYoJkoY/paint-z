@@ -476,30 +476,26 @@ their standard optimization mode.
 
 `.github/workflows/release.yml` requires a `vMAJOR.MINOR.PATCH` tag matching
 `build.zig.zon` on push. PRs changing the build or release workflow rehearse
-the same matrix with the manifest version. On tag pushes, native runner jobs
-also package the editor in an Electron desktop shell. The shell serves the
-existing WebAssembly UI on a dedicated loopback port and opens it directly in
-a single-instance window; the stable origin preserves browser storage across
+the same matrix with the manifest version. Tag builds include the CLI for
+Windows and Linux (x86_64 and ARM64), plus Windows and Linux desktop packages.
+The desktop packages embed the WebAssembly UI as a local application resource;
+the release does not build or publish a standalone browser bundle. The shell
+serves the UI on a dedicated loopback port and opens it directly in a
+single-instance window; the stable origin preserves browser storage across
 launches. It does not require a separately installed Node.js runtime. Windows
-produces per-user setup and portable executables, macOS produces x64 and arm64
-DMGs, and Linux produces AppImage and deb packages. A Windows smoke test opens
-the unpacked, portable, and installed applications and waits for the Wasm
-editor to initialize. The macOS job mounts each DMG and runs the bundled app,
-while the Linux job launches the AppImage and the deb-installed executable
-under Xvfb.
+produces per-user setup and portable executables, while Linux produces AppImage
+and deb packages. Smoke tests open the Windows unpacked, portable, and installed
+applications and run the Linux AppImage and deb-installed executable under
+Xvfb.
 
-The final job waits for all six CLI targets, the WebAssembly bundle and all
-desktop packages, then verifies all thirteen expected release assets before
-publishing only those assets to GitHub Releases; intermediate unpacked apps,
-blockmaps, and packaging metadata are excluded. Reruns replace matching assets. Windows
-packages are signed when `WINDOWS_CERTIFICATE` (base64 PFX) and
+The final job waits for all four CLI targets and both desktop packages, then
+verifies the eight expected release assets before publishing only those assets
+to GitHub Releases; intermediate unpacked apps, blockmaps, and packaging
+metadata are excluded. Reruns replace matching assets. Windows packages are
+signed when `WINDOWS_CERTIFICATE` (base64 PFX) and
 `WINDOWS_CERTIFICATE_PASSWORD` are configured; otherwise SmartScreen may ask
-for approval on first launch. macOS packages are signed and notarized when the
-repository secrets `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`,
-`APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID` are configured;
-without them, the first launch needs user approval in macOS Privacy & Security. See
-[Build](../README.md#build) for artifact names and installation steps. The CLI
-embeds that version for `--version`.
+for approval on first launch. See [Build](../README.md#build) for artifact
+names and installation steps. The CLI embeds that version for `--version`.
 
 ## Colour management
 

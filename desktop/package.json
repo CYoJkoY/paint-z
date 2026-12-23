@@ -1,6 +1,6 @@
 {
   "name": "paint-z-desktop",
-  "version": "0.7.37",
+  "version": "0.7.38",
   "private": true,
   "description": "Desktop shell for the paint-z WebAssembly editor",
   "author": "paint-z contributors",
@@ -8,7 +8,6 @@
   "main": "main.mjs",
   "scripts": {
     "build:win": "electron-builder --win nsis portable --x64",
-    "build:mac": "electron-builder --mac dmg",
     "build:linux": "electron-builder --linux AppImage deb"
   },
   "devDependencies": {
@@ -35,11 +34,6 @@
       "maintainer": "paint-z contributors <CYoJkoY/paint-z@users.noreply.github.com>",
       "category": "Graphics",
       "artifactName": "${productName}-${version}-linux-x64.${ext}"
-    },
-    "mac": {
-      "icon": "icon.icns",
-      "target": ["dmg"],
-      "artifactName": "${productName}-${version}-macos-${arch}.${ext}"
     },
     "extraResources": [
       {

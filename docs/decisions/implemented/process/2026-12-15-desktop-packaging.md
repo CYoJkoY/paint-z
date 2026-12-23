@@ -13,10 +13,9 @@ Status: implemented
 `electron-builder` 在原生运行器上产出：
 
 - Windows x86_64：NSIS 免管理员、按用户安装的安装版，以及便携版可执行文件。
-- macOS：x86_64 与 arm64 的 DMG。
 - Linux x86_64：AppImage 与 deb。
 
-所有桌面平台在打包后运行 `--smoke-test`：加载页面后检查编辑器确实初始化，超时或失败即退出非零。Windows 检查解包应用、便携版与安装版；macOS 挂载 DMG 后运行其中的应用；Linux 运行 AppImage 并安装 deb 后运行已安装程序。发布任务只收集十三个明确列出的最终资产，不发布解包目录、blockmap 或打包元数据。空签名配置会在调用 `electron-builder` 前移除，避免被当作证书路径；`--publish never` 阻止构建步骤隐式发布。
+此后按用户要求移除了 macOS 与独立网页版的发布构建，仅保留 Windows 与 Linux。所有桌面平台在打包后运行 `--smoke-test`：加载页面后检查编辑器确实初始化，超时或失败即退出非零。Windows 检查解包应用、便携版与安装版；Linux 运行 AppImage 并安装 deb 后运行已安装程序。发布任务只收集八个明确列出的最终资产，不发布解包目录、blockmap 或打包元数据。空签名配置会在调用 `electron-builder` 前移除，避免被当作证书路径；`--publish never` 阻止构建步骤隐式发布。
 
 ## Alternatives considered
 
@@ -26,4 +25,4 @@ Electron 的特点是其代价：每个安装包携带 Chromium，体积约一�
 
 ## Consequences
 
-标签构建成功后，GitHub Release 同时包含七个原有归档和 Windows 安装版、Windows 便携版、两个 macOS DMG、Linux AppImage 与 deb，且每个桌面资产在 CI 中实际启动过。Windows 与 macOS 的签名、公证仍由仓库维护者提供的 Secret 控制；没有 Secret 时系统会要求用户批准首次运行，Linux 则依赖系统包管理器安装 deb 声明的运行库。AppImage 受发行版系统库影响，固定端口被其他程序占用时应用仍可启动，但此前浏览器源里的文档和偏好不会自动显示。Electron 与 Chromium 需要随版本跟进安全更新。使用与 Secret 说明见[构建说明](../../../../README.md#build)。
+标签构建成功后，GitHub Release 包含 Windows 与 Linux（x86_64 与 arm64）四个命令行归档，以及 Windows 安装版、Windows 便携版、Linux AppImage 与 deb，每个桌面资产都在 CI 中实际启动过；不再发布 macOS DMG 或独立网页版归档。Windows 签名由仓库维护者提供的 Secret 控制，没有 Secret 时系统会要求用户批准首次运行，Linux 则依赖系统包管理器安装 deb 声明的运行库。AppImage 受发行版系统库影响，固定端口被其他程序占用时应用仍可启动，但此前浏览器源里的文档和偏好不会自动显示。Electron 与 Chromium 需要随版本跟进安全更新。使用与 Secret 说明见[构建说明](../../../../README.md#build)。
