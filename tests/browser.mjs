@@ -1790,6 +1790,13 @@ try {
   await page.locator('#export-dialog button[value="ok"]').click();
   const oraDownload = await oraDownloadEvent;
   assert.equal(oraDownload.suggestedFilename(), 'layer-exchange.ora');
+  await page.locator('#export').click();
+  assert.equal(await page.locator('#export-name').inputValue(), 'roundtrip', 'The export dialog defaults to the active document name');
+  await page.locator('#export-name').fill('custom-export-name');
+  await page.locator('#export-dialog button[value="cancel"]').click();
+  await page.locator('#export').click();
+  assert.equal(await page.locator('#export-name').inputValue(), 'roundtrip', 'Reopening the export dialog restores the document name');
+  await page.locator('#export-dialog button[value="cancel"]').click();
   const oraChunks = [];
   for await (const chunk of await oraDownload.createReadStream()) oraChunks.push(chunk);
   const ora = Buffer.concat(oraChunks);
@@ -2062,6 +2069,9 @@ try {
   await page.waitForFunction(() => window.paintZ.getState().layers.length === 3);
   assert.equal((await state()).layers[1].name, '剪贴图层');
   assert.match(await page.locator('#tabs [role="tab"][aria-selected="true"] .tab-title').textContent(), /layer-exchange$/);
+  await page.locator('#export').click();
+  assert.equal(await page.locator('#export-name').inputValue(), 'layer-exchange', 'Switching document tabs updates the default export filename');
+  await page.locator('#export-dialog button[value="cancel"]').click();
   await page.locator('#tabs [role="tab"]', { has: page.locator('.tab-title', { hasText: /roundtrip/ }) }).first().click();
   await page.waitForFunction(() => window.paintZ.getState().width === 320);
   assert.match(await page.locator('#tabs [role="tab"][aria-selected="true"] .tab-title').textContent(), /roundtrip$/);

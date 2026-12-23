@@ -1858,6 +1858,7 @@ element('save').onclick = save;
 element('export-format').onchange = updateExportOptions;
 element('export').onclick = () => {
   updateExportOptions();
+  element('export-name').value = documentName;
   const dialog = element('export-dialog');
   dialog.returnValue = '';
   dialog.showModal();
