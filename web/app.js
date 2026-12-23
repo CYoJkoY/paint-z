@@ -1696,7 +1696,16 @@ function setZoom(value) {
   zoom = Math.min(16, Math.max(0.125, value));
   overlayStaticKey = null;
   const select = element('zoom');
-  if (![...select.options].some((option) => +option.value === zoom)) select.add(new Option(`${Math.round(zoom * 100)}%`, zoom));
+  const custom = [...select.options].filter((option) => option.dataset.custom === 'true');
+  const matchingPreset = [...select.options].some((option) => option.dataset.custom !== 'true' && +option.value === zoom);
+  if (matchingPreset) {
+    for (const option of custom) option.remove();
+  } else if (custom.length !== 1 || +custom[0].value !== zoom) {
+    for (const option of custom) option.remove();
+    const added = new Option(`${Math.round(zoom * 100)}%`, zoom);
+    added.dataset.custom = 'true';
+    select.add(added);
+  }
   select.value = zoom;
   layoutCanvas(); drawOverlay();
   savePreferences();
