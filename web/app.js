@@ -2028,8 +2028,9 @@ window.addEventListener('keydown', (event) => {
   if (event.key === 'Tab') pointerFocusedTool = null;
   if (event.key === 'Escape') { endGesture(null, true); return; }
   if (event.code === 'Space') {
+    const focusedTool = event.target.closest?.('[data-tool]');
     const nativeControl = event.target.matches?.('button, a, summary, [role="button"]');
-    if (nativeControl && event.target.closest?.('[data-tool]') !== pointerFocusedTool) return;
+    if (nativeControl && (!focusedTool || focusedTool !== pointerFocusedTool)) return;
     event.preventDefault();
     spaceDown = true;
     return;

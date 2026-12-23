@@ -138,6 +138,7 @@ try {
   await page.evaluate(() => { window.unregisterEarlyExtension(); window.unregisterEarlyExtension(); });
   assert.equal(await page.locator('[data-tool="early-browser-test-tool"]').count(), 0, 'an early extension is removed from the toolbox');
   assert.equal(await page.locator('[data-tool="hand"]').count(), 1, 'unregistering an early extension preserves the final built-in tool');
+  await page.locator('#viewport').click({ position: { x: 12, y: 12 } });
   await page.setViewportSize({ width: 390, height: 844 });
   assert.deepEqual(await page.evaluate(() => [
     Math.round(document.querySelector('.toolbox').getBoundingClientRect().width),
@@ -191,6 +192,9 @@ try {
   assert.notEqual(await optionsDetails.evaluate((node) => node.open), optionsWasOpen, 'Space toggles a focused native summary control');
   await page.keyboard.press('Space');
   assert.equal(await optionsDetails.evaluate((node) => node.open), optionsWasOpen, 'Space toggles a focused summary control back');
+  await page.locator('[data-tool="perspective"]').focus();
+  await page.keyboard.press('Space');
+  assert.equal(await page.locator('[data-tool="perspective"]').getAttribute('aria-pressed'), 'true', 'Space activates a keyboard-focused tool button');
   await assertPhoneControlsFit(320, 640, '320px phone layout keeps layer actions and canvas controls reachable without horizontal overflow');
   assert.ok(await page.locator('#grid').isVisible(), 'the pixel grid remains available in the compact canvas bar');
   await inspectorToggle.check();
