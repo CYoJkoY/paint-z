@@ -2136,6 +2136,37 @@ try {
   assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'dodge', 'selected tool survives a reload');
   assert.equal(await page.locator('#tone-range').inputValue(), 'highlights');
   assert.equal(await page.locator('#color').inputValue(), '#123456');
+  const zoomOptions = () => page.locator('#zoom option').evaluateAll((options) => options.map((option) => ({ value: option.value, text: option.textContent })));
+  const zoomPresets = await zoomOptions();
+  assert.equal(zoomPresets.length, 10, 'The zoom menu starts with its ten presets');
+  for (let index = 0; index < 6; index += 1) {
+    await page.locator('#zoom-out').click();
+    const current = await page.locator('#zoom').inputValue();
+    const options = await zoomOptions();
+    assert.equal(options.length, 11, `Custom zoom step ${index + 1} keeps at most one extra option`);
+    assert.deepEqual(options.slice(0, 10), zoomPresets, `Custom zoom step ${index + 1} keeps every preset option`);
+    assert.equal(options[10].value, current, `Custom zoom step ${index + 1} keeps the active custom ratio last`);
+    assert.equal(options[10].text, `${Math.round(+current * 100)}%`, `Custom zoom step ${index + 1} labels the custom ratio as a percentage`);
+  }
+  await page.locator('#zoom').selectOption('2');
+  assert.deepEqual(await zoomOptions(), zoomPresets, 'Selecting a preset removes the stale custom option');
+  await page.locator('#zoom').selectOption('1');
+  await page.locator('#zoom-in').click();
+  assert.equal(await page.locator('#zoom').inputValue(), '1.25', 'A wheel-style custom ratio stays selected');
+  const customOptions = await zoomOptions();
+  assert.equal(customOptions.length, 11, 'One custom ratio is available alongside the presets');
+  assert.equal(customOptions.at(-1).value, '1.25', 'The current custom ratio is the only extra option');
+  await page.reload();
+  await page.waitForFunction(() => typeof window.paintZ?.getState === 'function');
+  assert.equal(await page.locator('#zoom').inputValue(), '1.25', 'A custom zoom survives a reload');
+  const reloadedOptions = await zoomOptions();
+  assert.equal(reloadedOptions.length, 11, 'A reloaded custom zoom keeps the menu bounded');
+  assert.equal(reloadedOptions.at(-1).value, '1.25', 'A reloaded custom zoom restores its custom option');
+  await page.locator('#zoom').selectOption('4');
+  await page.reload();
+  await page.waitForFunction(() => typeof window.paintZ?.getState === 'function');
+  assert.equal(await page.locator('#zoom').inputValue(), '4', 'A preset zoom still survives a reload');
+  assert.equal((await zoomOptions()).length, 10, 'A reloaded preset zoom leaves no stale custom option');
   await command({ op: 'new', width: 24, height: 20 });
   await command({ op: 'rectangle', horizontal: 3, vertical: 4, right: 9, bottom: 10, filled: true, color: '#27a45c' });
   await page.waitForTimeout(500);
