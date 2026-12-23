@@ -1318,15 +1318,18 @@ try {
     await page.keyboard.press('ArrowUp');
     assert.equal(await activeLayerId(), (await displayOrderIds())[0], 'ArrowUp at the top layer keeps the selection');
     await page.waitForFunction((id) => document.activeElement?.dataset?.layerId === String(id), await activeLayerId());
-  const layerActionNames = await page.locator('.layer-actions button').evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')));
-  assert.deepEqual(layerActionNames, ['新建图层', '新建图层组', '放入图层组', '移出图层组', '复制图层', '删除图层', '上移图层', '下移图层', '向下合并'], 'Layer action buttons expose descriptive accessible names instead of glyphs');
-  assert.equal(await page.locator('#swap').getAttribute('aria-label'), '交换前景与背景', 'The color swap button exposes a descriptive accessible name');
-  const colorsBeforeSwap = await page.evaluate(() => [document.getElementById('color').value, document.getElementById('secondary').value]);
-  assert.notEqual(colorsBeforeSwap[0], colorsBeforeSwap[1], 'The color swap regression starts with distinct foreground and background colors');
-  await page.getByRole('button', { name: '交换前景与背景', exact: true }).click();
-  assert.deepEqual(await page.evaluate(() => [document.getElementById('color').value, document.getElementById('secondary').value]), [colorsBeforeSwap[1], colorsBeforeSwap[0]], 'Activating the swap button by its accessible name exchanges the foreground and background colors');
-  await page.getByRole('button', { name: '交换前景与背景', exact: true }).click();
-  assert.deepEqual(await page.evaluate(() => [document.getElementById('color').value, document.getElementById('secondary').value]), colorsBeforeSwap, 'Swapping again restores the original colors');
+    const layerActions = page.locator('.layer-actions');
+    for (const name of ['新建图层', '新建图层组', '放入图层组', '移出图层组', '复制图层', '删除图层', '上移图层', '下移图层', '向下合并']) {
+      assert.equal(await layerActions.getByRole('button', { name, exact: true }).count(), 1, `Expected one layer action named ${name}`);
+    }
+    const swapColors = page.getByRole('button', { name: '交换前景与背景', exact: true });
+    const readColors = () => page.evaluate(() => [document.getElementById('color').value, document.getElementById('secondary').value]);
+    const colorsBeforeSwap = await readColors();
+    assert.notEqual(colorsBeforeSwap[0], colorsBeforeSwap[1], 'The color swap regression starts with distinct foreground and background colors');
+    await swapColors.click();
+    assert.deepEqual(await readColors(), [colorsBeforeSwap[1], colorsBeforeSwap[0]], 'Activating the swap button by its accessible name exchanges the foreground and background colors');
+    await swapColors.click();
+    assert.deepEqual(await readColors(), colorsBeforeSwap, 'Swapping again restores the original colors');
     const visibility = layerRows.nth(1).locator('button');
     assert.equal(await visibility.getAttribute('aria-label'), '隐藏图层：Stamp target', 'Visibility controls have a layer-specific accessible action name');
     assert.equal(await visibility.getAttribute('aria-pressed'), 'true', 'Visible layers expose a pressed visibility state');
