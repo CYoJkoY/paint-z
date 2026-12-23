@@ -47,7 +47,7 @@ pub const Text = struct {
             var horizontal = self.horizontal;
             if (self.alignment == .center) horizontal -= @divTrunc(line_width, 2) else if (self.alignment == .right) horizontal -= line_width;
             for (line) |character| {
-                if (character < 32 or character > 126) return error.FontRequiresBrowser;
+                if (character < 32 or character > 126) return error.UnsupportedFontCharacter;
                 const glyph = glyphs(character);
                 for (0..7) |row| for (0..5) |column| {
                     if (glyph[row] & (@as(u5, 16) >> @intCast(column)) == 0) continue;
@@ -138,7 +138,7 @@ test "portable editable text rasterization clips and rejects missing font covera
     try std.testing.expect(image.get(0, 0).eql(.white));
     var unicode = try Text.init(std.testing.allocator, "绘画", 0, 0, 14, .black);
     defer unicode.deinit(std.testing.allocator);
-    try std.testing.expectError(error.FontRequiresBrowser, unicode.render(std.testing.allocator, 10, 10));
+    try std.testing.expectError(error.UnsupportedFontCharacter, unicode.render(std.testing.allocator, 10, 10));
 }
 
 test "portable text aligns every line independently" {

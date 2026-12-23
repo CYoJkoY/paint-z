@@ -5,8 +5,9 @@ feature range of a desktop paint program: sparse copy-on-write surfaces, a
 layer document model with Paint.NET-style blend modes, transactional
 undo/redo, selection masks, editable text layers, an effect pipeline,
 transforms, a multi-format codec and a checksummed project format. It ships as
-a library (`paintz`), a scriptable command line front end (`paint-z`) and a
-browser editor compiled to WebAssembly (`zig build web`).
+a core library, a C ABI shared library (`paintz`), a scriptable command line
+front end (`paint-z`) and a native painting workspace (`paint-z-gui`) for
+Windows and Linux.
 
 Inspired by the architecture of [daijro/paint.rs](https://github.com/daijro/paint.rs),
 [LabyStudio/paintdotjs](https://github.com/LabyStudio/paintdotjs) and
@@ -19,76 +20,95 @@ reference math documented in paint.c's `NOTICE`.
 Requires Zig 0.17.1.
 
 ```sh
-zig build              # build the CLI into zig-out/bin/paint-z
-zig build test         # run every unit test (core library + CLI)
+zig build              # build the CLI, GUI and shared library into zig-out/
+zig build test         # run every unit test (core, CLI, C ABI and GUI)
 zig build run -- help  # run without installing
+zig build gui          # run the native painting workspace
+zig build smoke        # exercise the native UI and shared library headlessly
 zig build --release=safe
-zig build web          # compile the Wasm core and copy the browser UI to zig-out/web
 ```
 
-Push a `vX.Y.Z` tag matching `build.zig.zon` to build the CLI for Windows and
-Linux (x86_64 and ARM64) and create desktop downloads. The GitHub Release
-includes Windows x64 per-user setup and portable apps and Linux x64 AppImage
-and deb packages, alongside the CLI archives. The Windows and Linux desktop
-packages include the WebAssembly editor as an internal application resource;
-the release does not publish a standalone browser bundle. The optional Windows
-Paint.NET host is built separately.
+`zig build` installs:
 
-For most users, download the desktop package for your system from the
-[latest release](https://github.com/CYoJkoY/paint-z/releases/latest):
+- `zig-out/bin/paint-z` (`.exe` on Windows) - the scriptable CLI.
+- `zig-out/bin/paint-z-gui` (`.exe` on Windows) - the native painting
+  workspace, built with Zig and the platform's windowing API (Win32 GDI on
+  Windows, X11 on Linux).
+- `zig-out/lib/libpaintz.so` on Linux or `zig-out/bin/paintz.dll` plus the
+  import library `zig-out/lib/paintz.lib` on Windows - the shared library.
+- `zig-out/include/paint-z.h` - the public C header.
 
-- **Windows:** run the setup file for a per-user install, or double-click the
-  portable `.exe` without installing; its `paint-z-data` folder beside the
-  executable keeps documents and preferences together. Files are named
-  `paint-z-<version>-windows-x64-setup.exe` and
-  `paint-z-<version>-windows-x64-portable.exe`. When Windows signing secrets
-  are not configured, SmartScreen may ask you to approve the first launch.
-- **Linux:** double-click the `.AppImage` after allowing it to run as an
-  application, or open the `.deb` in your desktop package installer, which
-  installs required system libraries and adds a desktop launcher. Downloads
-  are named `paint-z-<version>-linux-x64.AppImage` and
-  `paint-z-<version>-linux-x64.deb`.
+The native UI supports Windows and Linux only. There is no HTML/JavaScript/CSS
+front end, WebAssembly build, Electron shell or web server.
 
-These desktop packages open the drawing workspace directly. You do not need
-to install Zig or Node.js or start a local web server. GitHub Actions launches
-the packaged Windows setup/portable apps and Linux AppImage/deb builds before
-uploading them, so a release is only published after the editor initializes
-in each supported platform package.
+Push a `vX.Y.Z` tag matching `build.zig.zon` to build and publish archives for
+Windows and Linux (x86_64 and ARM64) with the CLI, the native GUI, the shared
+library and the header. See [Release builds](docs/ARCHITECTURE.md#release-builds).
 
-Repository owners can enable trusted Windows installs by adding the signing
-secrets `WINDOWS_CERTIFICATE` (base64 PFX) and
-`WINDOWS_CERTIFICATE_PASSWORD`, as documented in
-[Release builds](docs/ARCHITECTURE.md#release-builds).
+## Native painting workspace
 
-The browser editor is served over HTTP (module scripts and WebAssembly cannot
-be loaded from `file://`):
+`paint-z-gui` opens a pixel canvas with a toolbar and a palette:
 
-```sh
-zig build web
-node web/serve.mjs 8080
-# open http://127.0.0.1:8080
-```
+- Tools: brush, eraser, line, rectangle, ellipse and flood fill. Brush and
+  eraser strokes preview live while dragging; line, rectangle and ellipse show
+  their outline while dragging.
+- Buttons: New, Open, Save, Undo, Redo, add layer, previous layer and next
+  layer.
+- Options: a 10-colour palette, brush diameter and zoom.
+- Keyboard: `B` brush, `E` eraser, `L` line, `R` rectangle, `O` ellipse,
+  `F` fill, `[`/`]` brush diameter, `+`/`-` zoom, arrow keys pan, `Esc`
+  cancels the gesture, and `Ctrl+N`, `Ctrl+O`, `Ctrl+S`, `Ctrl+Z`, `Ctrl+Y`
+  map to the toolbar buttons.
 
-Zoom, the pixel grid, inspector collapse state, grid-warp subdivision,
-foreground/background colours, the selected tool and the shared tool options
-are kept in `localStorage` and restored on reload; named
-brush presets are stored separately. Open up to 32 tabs. Each keeps its own
-undo branches, current history position and selection. Copy or cut in one
-tab and paste in another. Closing a document releases its history. IndexedDB
-snapshots restore open documents on reload, without history or clipboard.
+The GUI is built on the same core as the CLI and talks to it through the
+shared library's C ABI.
+
+The command line flags `--smoke-test`, `--window-smoke-test` and `--help` are
+available for automated checks; `zig build smoke` runs the headless smoke
+test.
+
+## C ABI shared library
+
+The `paintz` shared library (`.dll` on Windows, `.so` on Linux) exposes a
+stable ABI declared in `include/paint-z.h`. It is an extensibility surface for
+hosts written in any language that can call C.
+
+- ABI version 1, `cdecl` calling convention, UTF-8 strings, sizes in bytes.
+- Status codes: `1` success, `0` failure.
+- `pz_abi_version`, `pz_version`, `pz_create`, `pz_destroy`, `pz_error`.
+- `pz_apply` (document frontend JSON command), `pz_open` (image/project bytes),
+  `pz_width`, `pz_height`.
+- `pz_render` (top-down packed RGBA8, including the live draft), `pz_state`,
+  `pz_histogram`, `pz_history_thumbnail`.
+- `pz_encode` (extension-selected export), `pz_result`,
+  `pz_result_clear`.
+- `pz_stroke_begin`, `pz_stroke_point`, `pz_stroke_end` for live-preview
+  strokes that commit one undo transaction (or cancel with `commit = 0`).
+
+Each `pz_context` is independent and results remain valid until the next
+successful result-producing call, `pz_result_clear` or `pz_destroy`. See the
+header for the complete ownership and threading rules. `tests/c_api.c` is the
+executable reference client; `zig build test` builds and runs it.
+
+`pz_state` and `pz_histogram` return UTF-8 JSON whose length is obtained from
+`pz_result`; JSON commands passed to `pz_apply` use the `src/frontend.zig`
+`Command` schema.
+
+The previous browser extension API (`window.paintZ`) was removed with the
+web UI; browser JavaScript tool extensions are no longer supported.
 
 ## .NET effect hosts
 
 `pdn-host/` contains two separate-process hosts:
 
 - `PaintZ.PdnHost` (`.NET 8`) runs paint-z's own `IPaintZEffect` contract with a
-  sample invert plug-in. `node tests/pdn-host.mjs` checks the versioned
+  sample invert plug-in. `python -B tests/pdn_host.py` checks the versioned
   JSON/base64 RGBA protocol, pixel output, length validation and failure
   atomicity.
 - `PaintZ.RealPdnHost` (`.NET 11-windows`) loads an actual Paint.NET classic
   `Effect` assembly against the installed Paint.NET API assemblies, builds
   `Surface`/`RenderArgs`, supplies `EffectEnvironmentParameters` and calls
-  `Render`. `node tests/pdn-real.mjs` flips a 3x2 RGBA image with BoltBait's
+  `Render`. `python -B tests/pdn_real.py` flips a 3x2 RGBA image with BoltBait's
   real `Flip.dll`, checks every output byte plus malformed-input failure, then
   runs the property-based `GaussianBlurPlus.dll` with a radius property and
   checks that red and blue blend across the row.
@@ -109,8 +129,7 @@ snapshots restore open documents on reload, without history or clipboard.
   plugin exercises a one-layer format round trip. The CLI exposes this bridge
   through `pdn-filetype-list`, `pdn-filetype-load` and `pdn-filetype-save`, and
   CI checks that the CLI round trip preserves rendered pixels. This is a usable
-  file conversion path, not full Paint.NET plugin compatibility or a browser
-  file picker.
+  file conversion path, not full Paint.NET plugin compatibility.
 
 The Zig CLI can invoke the real classic effect host with `pdn-effect`, passing
 named effect properties as trailing `name=value` arguments. The host also has
@@ -124,7 +143,7 @@ properties require whole numbers within range, and out-of-range, non-finite,
 wrongly typed strings or undefined enum values fail before rendering instead
 of being rounded or coerced.
 Real discovery is asserted for the sample GaussianBlurPlus plugin in
-`tests/pdn-real.mjs` when Paint.NET 5.x and .NET 11 are installed. This is
+`tests/pdn_real.py` when Paint.NET 5.x and .NET 11 are installed. This is
   not full Paint.NET plugin compatibility: Paint.NET's official v5 SDK presents
   the `Paint.NET.Plugin.SDK` `BitmapEffect` (CPU) as the replacement for the
   classic `Effect` base class and adds `GpuEffect` (Direct2D) APIs, none of
@@ -164,10 +183,9 @@ Paint.NET `.pdn` outputs.
 `--rasterize-groups` is accepted only with a `.pdn` output and writes each
 top-level group as one flattened bitmap layer instead of rejecting it.
 `import-layers` appends layers from a `.pzdoc`, `.pdn`, `.psd`, `.ora` or
-supported raster file to an existing project and saves the result. The browser's
-Import button and Shift-drop use the same transactional core for layered formats;
-they retain layer order, groups, names, visibility, opacity, blend mode and
-offsets, preserve pixels that become visible through negative layer offsets,
+supported raster file to an existing project and saves the result. Layered
+import retains layer order, groups, names, visibility, opacity, blend mode and
+offsets, preserves pixels that become visible through negative layer offsets,
 and keep the target selection/profile. Composition clips the result to the
 target canvas.
 One import is one undo step, and a decode or capacity failure leaves the document
@@ -202,8 +220,7 @@ paint-z custom `IPaintZEffect` host keeps its numeric property protocol.
 IndirectUI settings dialogs, BitmapEffect
 and GPU plugins are not implemented. FileType plugins can be enumerated
 (`pdn-filetype-list`) and loaded/saved through the CLI, within the BGRA32 and
-bitmap-layer limits above. The browser does not yet provide plugin-backed file
-dialogs. Managed plugin dependencies are resolved
+bitmap-layer limits above. Managed plugin dependencies are resolved
 from the plugin directory in a collectible load context. PaintDotNet API assemblies
 stay shared with the default context. Offset layers map the selection into layer coordinates.
 
@@ -251,7 +268,7 @@ committed to the undo history. See `examples/poster.txt`.
 | `effect <name> [amount=<n>] [radius=<n>] [seed=<n>]` | Apply one effect to the active layer |
 | `effect-pipeline <name> ... ; <name> ...` | Chain several effects in one transaction |
 | `clone-stamp <x> <y> ... <offset-x> <offset-y> <diameter> [image|layer=<id>]` | Clone-stamp strokes; append `image` to sample the visible composite or `layer=<id>` to sample any raster layer, hidden or not, with its group offset applied |
-| `dodge` / `burn` | Tonal brush commands that brighten or darken existing pixels; the browser's single 明暗 tool maps left and right mouse buttons to them, with strength and tonal-range controls |
+| `dodge` / `burn` | Tonal brush commands that brighten or darken existing pixels, with strength and tonal-range controls |
 | `liquify <x> <y> ... <diameter> [strength] [mode]` | Warp painted pixels with `push`, `pinch`, `bloat`, `twirl` or `smooth` |
 | `undo`, `redo`, `history <position>` | History navigation; position 0 is the oldest retained state and the current state is the history length |
 
@@ -261,76 +278,17 @@ Colors are `#rrggbb` or `#rrggbbaa`. Blend modes: `normal`, `multiply`,
 `soft_light`, `exclusion`, `subtract`, `divide`, `linear_burn`. Effects are
 listed by `paint-z effects`.
 
-## Browser editor
+## Native painting workspace
 
-`zig build web` produces `zig-out/web`: the Zig core as `paint-z.wasm`, a
-Paint.NET-flavoured dark UI (`index.html`, `style.css`, `app.js`) and a small
-static server. The UI exposes brush, pencil, eraser, colour picker, bucket,
-gradient, line, rectangle, ellipse, rectangular/elliptical/lasso/magic-wand
-selection, text, clone stamp (active layer, visible composite or any reference layer by ID, hidden or not),
-healing brush, and smudge. The left toolbox's **明暗** section has one tool,
-modelled on PixiEditor's Brightness brush: the left mouse button (or pen/touch)
-brightens existing pixels and the right mouse button darkens them as you drag;
-Alt+left (or the pen eraser end) also darkens, so touch and pen-only devices can
-reach both directions; O and U both select it. It retains HSL hue and saturation and preserves alpha,
-defaults to all tones (with optional shadow/midtone/highlight targeting), and
-uses adjustable strength, brush opacity and per-sample pen pressure. Hovering
-shows the current brush diameter. The adjacent `液化` brush can push, pinch,
-bloat, twirl or smooth pixels under the brush; move-pixels,
-move-selection, four-corner perspective and hand tools; layer visibility, name, blend mode, opacity,
-lock and grouping (nest/unnest into groups); ruler, pixel grid, zoom and pan
-(Ctrl+wheel keeps the image point under the cursor in view, within scroll limits);
-the gradient tool keeps its last start/end handles so either endpoint can be
-dragged again with the same colours, geometry, repeat, stops, dithering and
-transparency options, as one undoable step;
-and dialogs for new/resize, text, effects (with a cancellable background
-preview, a shared levels and curves panel, overlaid RGB histogram, independent
-RGB/red/green/blue curves, five built-in presets plus saved custom presets, an
-overlay toggle and black/white/gamma controls), a
-per-channel or luminance histogram of the composite, colour-profile
-assignment/conversion, export and shortcuts. It accepts drag-and-drop files
-(including `.ora`) and applies pen pressure per sample along a stroke.
-
-Browser integrations can register a tool before or after Wasm initialization:
-
-```js
-const stopRefresh = window.paintZ.on('refresh', () => {
-  // Read current editor state with window.paintZ.getState().
-});
-const unregister = window.paintZ.registerTool({
-  id: 'sample-tool', label: 'Sample', shortcut: '', icon: '◇',
-  select() {},
-  options: () => {
-    const label = document.createElement('label');
-    label.textContent = 'Sample setting';
-    return label;
-  },
-  dispose() {},
-});
-// Call both returned functions when the integration is removed.
-```
-
-`options` may be a DOM node or a function that creates one. It is mounted in
-the tool settings only while the extension tool is selected; built-in
-tool-specific controls are hidden at that time. `dispose` runs when mounted
-options are cleared. `paintZ.on` supports `tool-change`, `refresh`,
-`document-change`, and `blur`, and returns an unsubscribe function. A failing
-tool activation callback is reported in the status area without changing the
-selected tool. Event listener failures are reported but do not roll back the
-event's state change. This is a same-origin JavaScript API, not a security
-sandbox.
-
-Every tool button with a shortcut advertises it through `aria-keyshortcuts`
-using the space-separated form: built-in tools (including both `O U` aliases on
-the tonal tool) and extension tools registered with a non-empty `shortcut`
-string whose actual bound key belongs to that extension. Extension `shortcut`
-values must be a single unmodified key character (not a modifier combination,
-reserved editor key, or whitespace-separated list); whitespace-only extension
-shortcuts are treated as absent. Extension shortcuts activate the tool while
-the extension is registered, following the same first-match rule as built-in
-tools: keys already claimed by a built-in tool or alias are not advertised or
-rebound for an extension, and every binding is removed when the extension is
-unregistered.
+`paint-z-gui` is a native Zig application for Windows and Linux. It uses the
+platform window and drawing APIs directly; it does not load HTML, JavaScript,
+CSS, WebAssembly, Electron or a web server. The current toolbar provides brush,
+eraser, line, rectangle, ellipse and fill tools, with live stroke and shape
+previews, colour palette, brush diameter, zoom and pan, layer controls, file
+open/save, undo and redo. The native workspace is intentionally a focused
+subset of the former browser editor; additional native tools can be added
+without introducing a web runtime. The previous `window.paintZ` JavaScript
+extension API is not available in this native application.
 
 ## Architecture
 
@@ -363,8 +321,9 @@ See `docs/ARCHITECTURE.md`. In short:
 - `src/openraster.zig` - OpenRaster `.ora` layer import/export on a strict ZIP
   reader (`src/ora_zip.zig`) and a small XML parser (`src/ora_xml.zig`).
 - `src/formats.zig` - sniffs and dispatches project, PDN, OpenRaster and image files.
-- `src/frontend.zig` - the shared JSON command layer used by the CLI and Wasm.
-- `src/web.zig` - the Wasm C ABI consumed by the browser UI.
+- `src/frontend.zig` - the shared JSON command layer used by the CLI.
+- `src/c_api.zig` - the stable C ABI shared library (`paintz`), declared in `include/paint-z.h`.
+- `src/native/` - the native Zig UI for Windows and Linux (`paint-z-gui`).
 
 ## Project format
 
@@ -416,8 +375,8 @@ chunks). Layer name, visibility, opacity and blend mode are preserved and
 layer offsets are baked into a full-document surface, so the file opens at the
 right position in Paint.NET. By default layer groups (or any layer with a
 parent) are rejected with `UnsupportedPdnGroups` instead of being flattened
-silently; pass `--rasterize-groups` to `convert` (or check the browser export
-option) to merge each top-level group's visible contents into a single bitmap
+silently; pass `--rasterize-groups` to `convert` to merge each top-level
+group's visible contents into a single bitmap
 layer. Blend modes Paint.NET 4 cannot express are still rejected with
 `UnsupportedPdnBlendMode`; text layers are written as their current raster
 pixels.
@@ -448,38 +407,33 @@ OpenRaster round trips/corruption/offset clipping, plus
 `checkAllAllocationFailures` for the history, project and OpenRaster codecs), the CLI
 helpers and the JSON front-end command layer.
 
-The browser stack has two additional Node checks (they need Node and a
-Playwright-compatible browser):
+The native build and C ABI smoke checks are:
 
 ```sh
-zig build web
-node tests/wasm.mjs      # WebAssembly ABI and codecs, no browser needed
-node tests/browser.mjs   # full UI flow via Playwright
-node tests/pdn-host.mjs  # paint-z's own IPaintZEffect ABI in a .NET sidecar
-PAINTNET_DIR=<Paint.NET dir> PAINTZ_DOTNET=<.NET 11 SDK/dotnet> node tests/pdn-real.mjs
-                         # real Paint.NET classic Effect pixel compatibility (CI runs it)
-node tests/benchmark.mjs # composite / project-encode timings (after zig build web)
+zig build                # CLI, shared C ABI library and native GUI
+zig build test           # Zig unit and integration tests
+zig build smoke          # C ABI and codec smoke tests
+zig-out/bin/paint-z-gui --smoke-test
+zig-out/bin/paint-z-gui --window-smoke-test
+python -B tests/pdn_host.py
+python -B tests/pdn_real.py # requires Paint.NET 5.x and .NET 11; CI runs it
 python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
                          # independent Python ZIP/XML/PNG interoperability check
 ```
 
-`tests/browser.mjs` honours `PAINTZ_PLAYWRIGHT` (module path) and
-`PAINTZ_BROWSER` (browser executable).
-
 ## Limits
 
 - The native text renderer uses a built-in bitmap font limited to printable
-  ASCII; the browser UI renders any browser font (including Chinese) and stores
-  the rendered pixels alongside the editable text.
+  ASCII and stores the rendered pixels alongside the editable text.
 - JPEG import and export are native in the Zig core: export is baseline 4:4:4,
   quality 92, transparency composited over white; import decodes baseline
   and progressive 8-bit Huffman streams, including restart intervals, CMYK and YCCK.
   GIF import/export is native in the Zig core
   (single-frame export with a 256-colour palette; animated GIFs import one layer per frame, named with its delay).
-- The CLI and browser editor read and write still lossless WebP (`.webp`),
-  including transparency. The browser uses its image decoder for lossy and
-  animated WebP, AVIF and SVG. Layered import (PZDOC, PDN, PSD and ORA) and
-  raster-only import-as-layer are supported. Animated WebP opens as a still.
+- The CLI and native editor read and write still lossless WebP (`.webp`),
+  including transparency. Lossy and animated WebP, AVIF and SVG are unsupported.
+  Layered import (PZDOC, PDN, PSD and ORA) and raster-only import-as-layer are
+  supported. Animated WebP opens as a still.
 - DDS import supports masked 24/32-bit RGB and DXT1/DXT3/DXT5 2D textures;
   DDS export writes one uncompressed 32-bit BGRA 2D texture. DX10 formats,
   arrays, cubemaps, volume textures and compressed export are not supported.
@@ -489,6 +443,8 @@ python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
   multi-page and floating-point TIFFs are rejected. TIFF export writes one
   uncompressed 8-bit RGBA image in a single IFD, so imported TIFFs round trip.
 - The Paint.NET effect bridge is available through the Windows CLI.
+- The native UI currently targets Windows and Linux; macOS, HTML/JavaScript/CSS,
+  WebAssembly, Electron and browser file loading are not build targets.
 
 ## License
 

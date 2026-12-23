@@ -86,7 +86,7 @@ pub const Editor = struct {
         return .{ .editor = self, .document = working, .label = owned_label };
     }
 
-    /// Current position as an index into `labels()`, matching the browser UI.
+    /// Current position as an index into `labels()`.
     pub fn position(self: *const Editor) usize {
         var depth: usize = 0;
         var index: ?usize = self.nodes.items[self.current].parent;

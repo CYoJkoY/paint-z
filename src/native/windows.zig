@@ -1,0 +1,173 @@
+const std = @import("std");
+const win = @import("win32");
+
+const Canvas = struct {
+    dc: win.HDC,
+    width: i32,
+    height: i32,
+
+    fn nativeColor(color: u32) u32 {
+        return (color & 0xff) << 16 | (color & 0xff00) | ((color >> 16) & 0xff);
+    }
+
+    pub fn fill(self: Canvas, left: i32, top: i32, width: i32, height: i32, color: u32) void {
+        const brush = win.CreateSolidBrush(nativeColor(color));
+        defer _ = win.DeleteObject(brush);
+        const rect: win.RECT = .{ .left = left, .top = top, .right = left + width, .bottom = top + height };
+        _ = win.FillRect(self.dc, &rect, brush);
+    }
+
+    pub fn text(self: Canvas, left: i32, baseline: i32, value: []const u8, color: u32) void {
+        var buffer: [4096]u16 = undefined;
+        const length = std.unicode.utf8ToUtf16Le(&buffer, value) catch return;
+        _ = win.SetTextColor(self.dc, nativeColor(color));
+        _ = win.SetBkMode(self.dc, win.TRANSPARENT);
+        _ = win.TextOutW(self.dc, left, baseline - 15, &buffer, @intCast(length));
+    }
+
+    pub fn line(self: Canvas, start_x: i32, start_y: i32, end_x: i32, end_y: i32, color: u32) void {
+        const pen = win.CreatePen(win.PS_SOLID, 1, nativeColor(color));
+        defer _ = win.DeleteObject(pen);
+        const previous = win.SelectObject(self.dc, pen);
+        defer _ = win.SelectObject(self.dc, previous);
+        _ = win.MoveToEx(self.dc, start_x, start_y, null);
+        _ = win.LineTo(self.dc, end_x, end_y);
+    }
+
+    pub fn ellipse(self: Canvas, left: i32, top: i32, width: i32, height: i32, color: u32) void {
+        const pen = win.CreatePen(win.PS_SOLID, 1, nativeColor(color));
+        defer _ = win.DeleteObject(pen);
+        const previous_pen = win.SelectObject(self.dc, pen);
+        defer _ = win.SelectObject(self.dc, previous_pen);
+        const previous_brush = win.SelectObject(self.dc, win.GetStockObject(win.NULL_BRUSH));
+        defer _ = win.SelectObject(self.dc, previous_brush);
+        _ = win.Ellipse(self.dc, left, top, left + width + 1, top + height + 1);
+    }
+
+    pub fn beginClip(self: Canvas, left: i32, top: i32, width: i32, height: i32) void {
+        _ = win.SaveDC(self.dc);
+        _ = win.IntersectClipRect(self.dc, left, top, left + width, top + height);
+    }
+
+    pub fn endClip(self: Canvas) void {
+        _ = win.RestoreDC(self.dc, -1);
+    }
+
+    pub fn image(self: Canvas, left: i32, top: i32, width: u32, height: u32, zoom: f64, pixels: []const u32) void {
+        var info: win.BITMAPINFO = std.mem.zeroes(win.BITMAPINFO);
+        info.bmiHeader = .{ .biSize = @sizeOf(win.BITMAPINFOHEADER), .biWidth = @intCast(width), .biHeight = -@as(i32, @intCast(height)), .biPlanes = 1, .biBitCount = 32, .biCompression = win.BI_RGB, .biSizeImage = 0, .biXPelsPerMeter = 0, .biYPelsPerMeter = 0, .biClrUsed = 0, .biClrImportant = 0 };
+        _ = win.SetStretchBltMode(self.dc, win.COLORONCOLOR);
+        _ = win.StretchDIBits(self.dc, left, top, @intFromFloat(@as(f64, @floatFromInt(width)) * zoom), @intFromFloat(@as(f64, @floatFromInt(height)) * zoom), 0, 0, @intCast(width), @intCast(height), pixels.ptr, &info, win.DIB_RGB_COLORS, win.SRCCOPY);
+    }
+};
+
+fn coordinate(value: win.LPARAM, shift: u6) i32 {
+    return @as(i16, @bitCast(@as(u16, @truncate(@as(usize, @bitCast(value)) >> shift))));
+}
+
+pub fn run(app: anytype, smoke: bool) !void {
+    const Handler = struct {
+        var instance: @TypeOf(app) = undefined;
+        var smoke_test: bool = false;
+        var painted: bool = false;
+        var high_surrogate: ?u16 = null;
+
+        fn procedure(window: win.HWND, message: win.UINT, wparam: win.WPARAM, lparam: win.LPARAM) callconv(.winapi) win.LRESULT {
+            switch (message) {
+                win.WM_CLOSE => {
+                    instance.close();
+                    if (instance.quit) _ = win.DestroyWindow(window) else _ = win.InvalidateRect(window, null, 0);
+                    return 0;
+                },
+                win.WM_DESTROY => {
+                    win.PostQuitMessage(0);
+                    return 0;
+                },
+                win.WM_ERASEBKGND => return 1,
+                win.WM_PAINT => {
+                    var paint: win.PAINTSTRUCT = undefined;
+                    const dc = win.BeginPaint(window, &paint);
+                    defer _ = win.EndPaint(window, &paint);
+                    var rect: win.RECT = undefined;
+                    _ = win.GetClientRect(window, &rect);
+                    const memory = win.CreateCompatibleDC(dc);
+                    const bitmap = win.CreateCompatibleBitmap(dc, @max(1, rect.right), @max(1, rect.bottom));
+                    const previous = win.SelectObject(memory, bitmap);
+                    instance.draw(Canvas{ .dc = memory, .width = rect.right, .height = rect.bottom });
+                    _ = win.BitBlt(dc, 0, 0, rect.right, rect.bottom, memory, 0, 0, win.SRCCOPY);
+                    _ = win.SelectObject(memory, previous);
+                    _ = win.DeleteObject(bitmap);
+                    _ = win.DeleteDC(memory);
+                    painted = true;
+                    if (smoke_test) _ = win.PostMessageW(window, win.WM_CLOSE, 0, 0);
+                    return 0;
+                },
+                win.WM_LBUTTONDOWN => {
+                    _ = win.SetCapture(window);
+                    instance.down(coordinate(lparam, 0), coordinate(lparam, 16));
+                },
+                win.WM_MOUSEMOVE => {
+                    _ = instance.move(coordinate(lparam, 0), coordinate(lparam, 16));
+                },
+                win.WM_LBUTTONUP => {
+                    instance.up(coordinate(lparam, 0), coordinate(lparam, 16));
+                    _ = win.ReleaseCapture();
+                },
+                win.WM_KILLFOCUS, win.WM_CANCELMODE, win.WM_CAPTURECHANGED => instance.cancelStroke(),
+                win.WM_KEYDOWN => {
+                    const key: u32 = switch (wparam) {
+                        win.VK_LEFT => 0x100,
+                        win.VK_RIGHT => 0x101,
+                        win.VK_UP => 0x102,
+                        win.VK_DOWN => 0x103,
+                        win.VK_OEM_4 => '[',
+                        win.VK_OEM_6 => ']',
+                        win.VK_OEM_PLUS => '+',
+                        win.VK_OEM_MINUS => '-',
+                        else => @intCast(wparam),
+                    };
+                    instance.key(key, win.GetKeyState(win.VK_CONTROL) < 0);
+                },
+                win.WM_CHAR => {
+                    const unit: u16 = @truncate(wparam);
+                    if (unit >= 0xd800 and unit <= 0xdbff) {
+                        high_surrogate = unit;
+                    } else {
+                        if (unit >= 0xdc00 and unit <= 0xdfff) {
+                            if (high_surrogate) |high| instance.character(0x10000 + (@as(u32, high) - 0xd800) * 1024 + unit - 0xdc00);
+                        } else instance.character(unit);
+                        high_surrogate = null;
+                    }
+                },
+                else => return win.DefWindowProcW(window, message, wparam, lparam),
+            }
+            if (instance.quit) _ = win.DestroyWindow(window) else _ = win.InvalidateRect(window, null, 0);
+            return 0;
+        }
+    };
+    Handler.instance = app;
+    Handler.smoke_test = smoke;
+    const module = win.GetModuleHandleW(null);
+    var class: win.WNDCLASSW = std.mem.zeroes(win.WNDCLASSW);
+    const name = std.unicode.utf8ToUtf16LeStringLiteral("PaintZNative");
+    class.lpfnWndProc = Handler.procedure;
+    class.hInstance = module;
+    class.lpszClassName = name;
+    class.hCursor = win.LoadCursorW(null, @ptrFromInt(32512));
+    if (win.RegisterClassW(&class) == 0) return error.RegisterWindowFailed;
+    defer _ = win.UnregisterClassW(name, module);
+    const window = win.CreateWindowExW(0, name, std.unicode.utf8ToUtf16LeStringLiteral("paint-z | Native Zig workspace"), win.WS_OVERLAPPEDWINDOW, win.CW_USEDEFAULT, win.CW_USEDEFAULT, 1100, 820, null, null, module, null) orelse return error.CreateWindowFailed;
+    _ = win.ShowWindow(window, if (smoke) win.SW_HIDE else win.SW_SHOW);
+    _ = win.InvalidateRect(window, null, 0);
+    _ = win.UpdateWindow(window);
+    if (smoke and !Handler.painted) _ = win.SendMessageW(window, win.WM_PAINT, 0, 0);
+    var message: win.MSG = undefined;
+    while (true) {
+        const result = win.GetMessageW(&message, null, 0, 0);
+        if (result < 0) return error.MessageFailed;
+        if (result == 0) break;
+        _ = win.TranslateMessage(&message);
+        _ = win.DispatchMessageW(&message);
+    }
+    if (smoke and !Handler.painted) return error.PaintSmokeFailed;
+}

@@ -1,0 +1,211 @@
+const std = @import("std");
+const Display = opaque {};
+const Visual = opaque {};
+const Image = opaque {};
+const GC = *opaque {};
+const Window = c_ulong;
+const Event = extern union {
+    kind: c_int,
+    pad: [24]c_long,
+    input: extern struct { kind: c_int, serial: c_ulong, send: c_int, display: *Display, window: Window, root: Window, subwindow: Window, time: c_ulong, x: c_int, y: c_int, root_x: c_int, root_y: c_int, state: c_uint, button: c_uint, same_screen: c_int },
+    configure: extern struct { kind: c_int, serial: c_ulong, send: c_int, display: *Display, event: Window, window: Window, x: c_int, y: c_int, width: c_int, height: c_int, border: c_int, above: Window, override: c_int },
+    client: extern struct { kind: c_int, serial: c_ulong, send: c_int, display: *Display, window: Window, message_type: c_ulong, format: c_int, data: [5]c_long },
+};
+const Rectangle = extern struct { x: c_short, y: c_short, width: c_ushort, height: c_ushort };
+
+const X11 = struct {
+    library: std.DynLib,
+    XOpenDisplay: *const fn (?[*:0]const u8) callconv(.c) ?*Display,
+    XCloseDisplay: *const fn (*Display) callconv(.c) c_int,
+    XDefaultScreen: *const fn (*Display) callconv(.c) c_int,
+    XRootWindow: *const fn (*Display, c_int) callconv(.c) Window,
+    XDefaultVisual: *const fn (*Display, c_int) callconv(.c) *Visual,
+    XDefaultDepth: *const fn (*Display, c_int) callconv(.c) c_int,
+    XCreateSimpleWindow: *const fn (*Display, Window, c_int, c_int, c_uint, c_uint, c_uint, c_ulong, c_ulong) callconv(.c) Window,
+    XDestroyWindow: *const fn (*Display, Window) callconv(.c) c_int,
+    XStoreName: *const fn (*Display, Window, [*:0]const u8) callconv(.c) c_int,
+    XSelectInput: *const fn (*Display, Window, c_long) callconv(.c) c_int,
+    XMapWindow: *const fn (*Display, Window) callconv(.c) c_int,
+    XCreateGC: *const fn (*Display, Window, c_ulong, ?*anyopaque) callconv(.c) GC,
+    XFreeGC: *const fn (*Display, GC) callconv(.c) c_int,
+    XSetForeground: *const fn (*Display, GC, c_ulong) callconv(.c) c_int,
+    XFillRectangle: *const fn (*Display, Window, GC, c_int, c_int, c_uint, c_uint) callconv(.c) c_int,
+    XDrawLine: *const fn (*Display, Window, GC, c_int, c_int, c_int, c_int) callconv(.c) c_int,
+    XDrawArc: *const fn (*Display, Window, GC, c_int, c_int, c_uint, c_uint, c_int, c_int) callconv(.c) c_int,
+    XDrawString: *const fn (*Display, Window, GC, c_int, c_int, [*]const u8, c_int) callconv(.c) c_int,
+    XSetClipRectangles: *const fn (*Display, GC, c_int, c_int, [*]const Rectangle, c_int, c_int) callconv(.c) c_int,
+    XSetClipMask: *const fn (*Display, GC, c_ulong) callconv(.c) c_int,
+    XCreateImage: *const fn (*Display, *Visual, c_uint, c_int, c_int, ?[*]u8, c_uint, c_uint, c_int, c_int) callconv(.c) ?*Image,
+    XPutImage: *const fn (*Display, Window, GC, *Image, c_int, c_int, c_int, c_int, c_uint, c_uint) callconv(.c) c_int,
+    XDestroyImage: *const fn (*Image) callconv(.c) c_int,
+    XNextEvent: *const fn (*Display, *Event) callconv(.c) c_int,
+    XLookupString: *const fn (*anyopaque, [*]u8, c_int, *c_ulong, ?*anyopaque) callconv(.c) c_int,
+    XInternAtom: *const fn (*Display, [*:0]const u8, c_int) callconv(.c) c_ulong,
+    XSetWMProtocols: *const fn (*Display, Window, [*]c_ulong, c_int) callconv(.c) c_int,
+    XSync: *const fn (*Display, c_int) callconv(.c) c_int,
+
+    fn open() !X11 {
+        var result: X11 = undefined;
+        result.library = try std.DynLib.open("libX11.so.6");
+        errdefer result.library.close();
+        result.XOpenDisplay = result.library.lookup(@TypeOf(result.XOpenDisplay), "XOpenDisplay\x00") orelse return error.MissingX11Symbol;
+        result.XCloseDisplay = result.library.lookup(@TypeOf(result.XCloseDisplay), "XCloseDisplay\x00") orelse return error.MissingX11Symbol;
+        result.XDefaultScreen = result.library.lookup(@TypeOf(result.XDefaultScreen), "XDefaultScreen\x00") orelse return error.MissingX11Symbol;
+        result.XRootWindow = result.library.lookup(@TypeOf(result.XRootWindow), "XRootWindow\x00") orelse return error.MissingX11Symbol;
+        result.XDefaultVisual = result.library.lookup(@TypeOf(result.XDefaultVisual), "XDefaultVisual\x00") orelse return error.MissingX11Symbol;
+        result.XDefaultDepth = result.library.lookup(@TypeOf(result.XDefaultDepth), "XDefaultDepth\x00") orelse return error.MissingX11Symbol;
+        result.XCreateSimpleWindow = result.library.lookup(@TypeOf(result.XCreateSimpleWindow), "XCreateSimpleWindow\x00") orelse return error.MissingX11Symbol;
+        result.XDestroyWindow = result.library.lookup(@TypeOf(result.XDestroyWindow), "XDestroyWindow\x00") orelse return error.MissingX11Symbol;
+        result.XStoreName = result.library.lookup(@TypeOf(result.XStoreName), "XStoreName\x00") orelse return error.MissingX11Symbol;
+        result.XSelectInput = result.library.lookup(@TypeOf(result.XSelectInput), "XSelectInput\x00") orelse return error.MissingX11Symbol;
+        result.XMapWindow = result.library.lookup(@TypeOf(result.XMapWindow), "XMapWindow\x00") orelse return error.MissingX11Symbol;
+        result.XCreateGC = result.library.lookup(@TypeOf(result.XCreateGC), "XCreateGC\x00") orelse return error.MissingX11Symbol;
+        result.XFreeGC = result.library.lookup(@TypeOf(result.XFreeGC), "XFreeGC\x00") orelse return error.MissingX11Symbol;
+        result.XSetForeground = result.library.lookup(@TypeOf(result.XSetForeground), "XSetForeground\x00") orelse return error.MissingX11Symbol;
+        result.XFillRectangle = result.library.lookup(@TypeOf(result.XFillRectangle), "XFillRectangle\x00") orelse return error.MissingX11Symbol;
+        result.XDrawLine = result.library.lookup(@TypeOf(result.XDrawLine), "XDrawLine\x00") orelse return error.MissingX11Symbol;
+        result.XDrawArc = result.library.lookup(@TypeOf(result.XDrawArc), "XDrawArc\x00") orelse return error.MissingX11Symbol;
+        result.XDrawString = result.library.lookup(@TypeOf(result.XDrawString), "XDrawString\x00") orelse return error.MissingX11Symbol;
+        result.XSetClipRectangles = result.library.lookup(@TypeOf(result.XSetClipRectangles), "XSetClipRectangles\x00") orelse return error.MissingX11Symbol;
+        result.XSetClipMask = result.library.lookup(@TypeOf(result.XSetClipMask), "XSetClipMask\x00") orelse return error.MissingX11Symbol;
+        result.XCreateImage = result.library.lookup(@TypeOf(result.XCreateImage), "XCreateImage\x00") orelse return error.MissingX11Symbol;
+        result.XPutImage = result.library.lookup(@TypeOf(result.XPutImage), "XPutImage\x00") orelse return error.MissingX11Symbol;
+        result.XDestroyImage = result.library.lookup(@TypeOf(result.XDestroyImage), "XDestroyImage\x00") orelse return error.MissingX11Symbol;
+        result.XNextEvent = result.library.lookup(@TypeOf(result.XNextEvent), "XNextEvent\x00") orelse return error.MissingX11Symbol;
+        result.XLookupString = result.library.lookup(@TypeOf(result.XLookupString), "XLookupString\x00") orelse return error.MissingX11Symbol;
+        result.XInternAtom = result.library.lookup(@TypeOf(result.XInternAtom), "XInternAtom\x00") orelse return error.MissingX11Symbol;
+        result.XSetWMProtocols = result.library.lookup(@TypeOf(result.XSetWMProtocols), "XSetWMProtocols\x00") orelse return error.MissingX11Symbol;
+        result.XSync = result.library.lookup(@TypeOf(result.XSync), "XSync\x00") orelse return error.MissingX11Symbol;
+        return result;
+    }
+};
+
+const Canvas = struct {
+    api: *X11,
+    display: *Display,
+    window: Window,
+    gc: GC,
+    screen: c_int,
+    width: i32 = 1100,
+    height: i32 = 820,
+
+    pub fn fill(self: Canvas, left: i32, top: i32, width: i32, height: i32, color: u32) void {
+        if (width <= 0 or height <= 0) return;
+        _ = self.api.XSetForeground(self.display, self.gc, color);
+        _ = self.api.XFillRectangle(self.display, self.window, self.gc, left, top, @intCast(width), @intCast(height));
+    }
+
+    pub fn text(self: Canvas, left: i32, baseline: i32, value: []const u8, color: u32) void {
+        _ = self.api.XSetForeground(self.display, self.gc, color);
+        _ = self.api.XDrawString(self.display, self.window, self.gc, left, baseline, value.ptr, @intCast(value.len));
+    }
+
+    pub fn line(self: Canvas, start_x: i32, start_y: i32, end_x: i32, end_y: i32, color: u32) void {
+        _ = self.api.XSetForeground(self.display, self.gc, color);
+        _ = self.api.XDrawLine(self.display, self.window, self.gc, start_x, start_y, end_x, end_y);
+    }
+
+    pub fn ellipse(self: Canvas, left: i32, top: i32, width: i32, height: i32, color: u32) void {
+        _ = self.api.XSetForeground(self.display, self.gc, color);
+        _ = self.api.XDrawArc(self.display, self.window, self.gc, left, top, @intCast(width), @intCast(height), 0, 360 * 64);
+    }
+
+    pub fn beginClip(self: Canvas, left: i32, top: i32, width: i32, height: i32) void {
+        const rectangle: Rectangle = .{ .x = @intCast(left), .y = @intCast(top), .width = @intCast(@max(0, width)), .height = @intCast(@max(0, height)) };
+        _ = self.api.XSetClipRectangles(self.display, self.gc, 0, 0, &.{rectangle}, 1, 0);
+    }
+
+    pub fn endClip(self: Canvas) void {
+        _ = self.api.XSetClipMask(self.display, self.gc, 0);
+    }
+
+    pub fn image(self: Canvas, left: i32, top: i32, width: u32, height: u32, zoom: f64, pixels: []const u32) void {
+        const start_x = @max(0, left);
+        const start_y = @max(106, top);
+        const end_x = @min(self.width, left + @as(i32, @intFromFloat(@as(f64, @floatFromInt(width)) * zoom)));
+        const end_y = @min(self.height - 32, top + @as(i32, @intFromFloat(@as(f64, @floatFromInt(height)) * zoom)));
+        if (end_x <= start_x or end_y <= start_y) return;
+        const columns: usize = @intCast(end_x - start_x);
+        const rows: usize = @intCast(end_y - start_y);
+        const memory = std.c.malloc(columns * rows * 4) orelse return;
+        const destination: [*]u32 = @ptrCast(@alignCast(memory));
+        for (0..rows) |row| for (0..columns) |column| {
+            const source_x: usize = @intFromFloat(@as(f64, @floatFromInt(start_x - left + @as(i32, @intCast(column)))) / zoom);
+            const source_y: usize = @intFromFloat(@as(f64, @floatFromInt(start_y - top + @as(i32, @intCast(row)))) / zoom);
+            destination[row * columns + column] = pixels[@min(source_y, height - 1) * width + @min(source_x, width - 1)];
+        };
+        const native = self.api.XCreateImage(self.display, self.api.XDefaultVisual(self.display, self.screen), @intCast(self.api.XDefaultDepth(self.display, self.screen)), 2, 0, @ptrCast(memory), @intCast(columns), @intCast(rows), 32, 0) orelse {
+            std.c.free(memory);
+            return;
+        };
+        defer _ = self.api.XDestroyImage(native);
+        _ = self.api.XPutImage(self.display, self.window, self.gc, native, 0, 0, start_x, start_y, @intCast(columns), @intCast(rows));
+    }
+};
+
+pub fn run(app: anytype, smoke: bool) !void {
+    var api = try X11.open();
+    defer api.library.close();
+    const display = api.XOpenDisplay(null) orelse return error.NoX11Display;
+    defer _ = api.XCloseDisplay(display);
+    const screen = api.XDefaultScreen(display);
+    if (api.XDefaultDepth(display, screen) != 24) return error.UnsupportedDisplayDepth;
+    const window = api.XCreateSimpleWindow(display, api.XRootWindow(display, screen), 0, 0, 1100, 820, 0, 0, 0x252b35);
+    if (window == 0) return error.CreateWindowFailed;
+    defer _ = api.XDestroyWindow(display, window);
+    const gc = api.XCreateGC(display, window, 0, null);
+    defer _ = api.XFreeGC(display, gc);
+    var delete_atom = api.XInternAtom(display, "WM_DELETE_WINDOW", 0);
+    _ = api.XSetWMProtocols(display, window, @ptrCast(&delete_atom), 1);
+    _ = api.XStoreName(display, window, "paint-z | Native Zig workspace");
+    _ = api.XSelectInput(display, window, 1 | 4 | 8 | 64 | 32768 | 131072 | 2097152);
+    _ = api.XMapWindow(display, window);
+    var canvas: Canvas = .{ .api = &api, .display = display, .window = window, .screen = screen, .gc = gc };
+    while (!app.quit) {
+        var event: Event = undefined;
+        _ = api.XNextEvent(display, &event);
+        switch (event.kind) {
+            2 => {
+                var characters: [64]u8 = undefined;
+                var symbol: c_ulong = 0;
+                const length = api.XLookupString(&event, &characters, characters.len, &symbol, null);
+                const key: u32 = switch (symbol) {
+                    0xff08 => 8,
+                    0xff0d => 13,
+                    0xff1b => 27,
+                    0xff51 => 0x100,
+                    0xff53 => 0x101,
+                    0xff52 => 0x102,
+                    0xff54 => 0x103,
+                    'a'...'z' => @intCast(symbol - 32),
+                    else => if (symbol < 128) @intCast(symbol) else 0,
+                };
+                app.key(key, event.input.state & 4 != 0);
+                if (event.input.state & 4 == 0 and length > 0) {
+                    for (characters[0..@intCast(length)]) |character| app.character(character);
+                }
+            },
+            4 => if (event.input.button == 1) {
+                app.down(event.input.x, event.input.y);
+            },
+            5 => if (event.input.button == 1) {
+                app.up(event.input.x, event.input.y);
+            },
+            6 => {
+                _ = app.move(event.input.x, event.input.y);
+            },
+            10 => app.cancelStroke(),
+            22 => {
+                canvas.width = @min(16000, event.configure.width);
+                canvas.height = @min(16000, event.configure.height);
+            },
+            33 => if (@as(c_ulong, @bitCast(event.client.data[0])) == delete_atom) {
+                app.close();
+            },
+            else => {},
+        }
+        app.draw(canvas);
+        _ = api.XSync(display, 0);
+        if (smoke) return;
+    }
+}
