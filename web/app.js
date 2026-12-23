@@ -86,6 +86,16 @@ function advertisedShortcutTokens(id, shortcut) {
   const tokens = aliases.length ? [...aliases] : shortcutTokens(shortcut);
   return tokens.filter((token) => toolShortcutKeys.get(token.toLowerCase()) === id);
 }
+function refreshExtensionToolButtons() {
+  for (const extension of toolExtensions) {
+    const button = toolsElement?.querySelector(`[data-tool="${CSS.escape(extension.id)}"]`);
+    if (!button) continue;
+    const shortcutKeys = advertisedShortcutTokens(extension.id, extension.shortcut ?? '');
+    button.title = `${extension.label}${shortcutKeys.length ? ` (${shortcutKeys.join(' ')})` : ''}`;
+    if (shortcutKeys.length) button.setAttribute('aria-keyshortcuts', shortcutKeys.join(' '));
+    else button.removeAttribute('aria-keyshortcuts');
+  }
+}
 const brushPathTools = new Set(['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify']);
 const liveStrokeTools = new Set(['stroke', 'pencil', 'erase']);
 const blendNames = {
@@ -134,6 +144,7 @@ window.paintZ = {
     try {
       addToolButton(toolsElement, toolEntry);
     } catch (error) {
+      toolsElement.querySelector(`[data-tool="${CSS.escape(definition.id)}"]`)?.remove();
       toolExtensions.pop();
       tools.pop();
       rebuildToolShortcutKeys();
@@ -153,6 +164,7 @@ window.paintZ = {
       const toolIndex = tools.findIndex(([id]) => id === definition.id);
       if (toolIndex >= 0) tools.splice(toolIndex, 1);
       rebuildToolShortcutKeys();
+      refreshExtensionToolButtons();
       toolsElement.querySelector(`[data-tool="${CSS.escape(definition.id)}"]`)?.remove();
       if (mountedExtensionOptions?.definition === definition) clearExtensionOptions();
       if (currentTool === definition.id) selectTool('stroke');
@@ -1823,7 +1835,11 @@ function addToolButton(parent, [tool, name, shortcut, icon], tonal = false) {
     button.append(symbol, label);
   } else button.textContent = icon;
   button.onclick = () => selectTool(tool);
-  parent.append(button);
+  try { parent.append(button); }
+  catch (error) {
+    button.remove();
+    throw error;
+  }
 }
 
 const toolsElement = element('tools');

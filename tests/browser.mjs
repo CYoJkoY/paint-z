@@ -1087,8 +1087,9 @@ try {
     const toolContainer = document.getElementById('tools');
     const appendTool = toolContainer.append;
     toolContainer.append = (...children) => {
+      const result = appendTool.apply(toolContainer, children);
       if (children.some((child) => child.dataset?.tool === 'append-failure-tool')) throw new Error('intentional tool insertion failure');
-      return appendTool.apply(toolContainer, children);
+      return result;
     };
     window.failedToolInsertionRejected = false;
     try { window.paintZ.registerTool({ id: 'append-failure-tool', label: '插入失败扩展', select() {} }); }
@@ -2174,6 +2175,19 @@ try {
     assert.equal(await page.evaluate(() => window.paintZ.getTool()), expected, `a claimed ${label} shortcut keeps selecting its original tool`);
     await page.evaluate(([toolId]) => window[`unregister-${toolId}`](), [id]);
   }
+  await page.evaluate(() => {
+    window.unregisterFirstCollision = window.paintZ.registerTool({ id: 'first-extension-collision-tool', label: '第一个冲突', shortcut: 'Z', select() {} });
+    window.unregisterSecondCollision = window.paintZ.registerTool({ id: 'second-extension-collision-tool', label: '第二个冲突', shortcut: 'Z', select() {} });
+  });
+  assert.equal(await page.locator('[data-tool="first-extension-collision-tool"]').getAttribute('aria-keyshortcuts'), 'Z', 'the first extension owns a duplicate shortcut');
+  assert.equal(await page.locator('[data-tool="second-extension-collision-tool"]').getAttribute('aria-keyshortcuts'), null, 'the later duplicate extension is not advertised initially');
+  await page.evaluate(() => window.unregisterFirstCollision());
+  assert.equal(await page.locator('[data-tool="second-extension-collision-tool"]').getAttribute('aria-keyshortcuts'), 'Z', 'shortcut metadata is refreshed when the first extension is removed');
+  await page.locator('[data-tool="stroke"]').click();
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press('z');
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'second-extension-collision-tool', 'the remaining extension receives the released shortcut');
+  await page.evaluate(() => window.unregisterSecondCollision());
   await page.locator('[data-tool="stroke"]').click();
   await page.evaluate(() => document.activeElement.blur());
   await page.keyboard.press('y');
