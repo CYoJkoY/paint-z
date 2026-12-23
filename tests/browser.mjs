@@ -2007,11 +2007,23 @@ try {
   await page.keyboard.press('0');
   assert.equal(await page.locator('#zoom').inputValue(), fitZoom, 'The documented 0 shortcut fits the canvas to the window');
   await page.locator('#help').click();
+  assert.ok(await page.locator('#help-dialog').getByText('Q / V', { exact: true }).isVisible(), 'Keyboard help lists liquify and move-selection shortcuts');
+  assert.ok(await page.locator('#help-dialog').getByText('液化 / 移动选区', { exact: true }).isVisible(), 'Keyboard help explains liquify and move selection');
+  const documentedToolKeys = await page.locator('#help-dialog dt').evaluateAll((terms) => terms.flatMap((term) => term.textContent.split(' / ')).filter((key) => /^[A-Z]$/.test(key)));
+  const advertisedToolKeys = await page.locator('#tools [data-tool]').evaluateAll((buttons) => buttons.flatMap((button) => button.title.match(/\(([A-Z])\)$/)?.[1] ?? []));
+  for (const key of advertisedToolKeys) assert.ok(documentedToolKeys.includes(key), `Keyboard help includes the advertised ${key} tool shortcut`);
   assert.ok(await page.locator('#help-dialog').getByText('+ / = / - / 0', { exact: true }).isVisible(), 'Keyboard help lists zoom and fit shortcuts');
   assert.ok(await page.locator('#help-dialog').getByText('放大 / 缩小 / 适应窗口', { exact: true }).isVisible(), 'Keyboard help explains zoom and fit shortcuts');
   assert.ok(await page.locator('#help-dialog').getByText('图层列表', { exact: true }).isVisible(), 'Keyboard help lists the layer-list navigation shortcuts');
   assert.ok(await page.locator('#help-dialog').getByText('↑ / ↓ 切换；Home / End 跳到最上 / 最下层；Enter / 空格 选中', { exact: true }).isVisible(), 'Keyboard help explains the layer-list navigation keys');
   await page.locator('#help-dialog button').click();
+  for (const [key, tool] of [['q', 'liquify'], ['v', 'move_selection']]) {
+    await page.locator('[data-tool="stroke"]').click();
+    await page.evaluate(() => document.activeElement.blur());
+    await page.keyboard.press(key);
+    assert.equal(await page.locator(`[data-tool="${tool}"]`).getAttribute('aria-pressed'), 'true', `The documented ${key.toUpperCase()} shortcut selects ${tool}`);
+    assert.equal(await page.evaluate(() => window.paintZ.getTool()), tool, 'The selected tool state matches the toolbox');
+  }
   await command({ op: 'new', width: 32, height: 32 });
   await command({ op: 'rectangle', right: 16, bottom: 16, filled: true, color: '#d23e36' });
   const gridBounds = await page.locator('#overlay').boundingBox();

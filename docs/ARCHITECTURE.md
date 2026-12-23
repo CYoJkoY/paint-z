@@ -73,6 +73,11 @@ visibility through a `.layer` command with `select: false`, so the active layer
 does not change. The help dialog lists these shortcuts and `tests/browser.mjs`
 covers them. This is a usability change with no speedup claim.
 
+Keyboard help also lists the existing `Q` (liquify) and `V` (move selection)
+tool shortcuts. Browser regression checks compare every advertised built-in
+tool key with the help terms and exercise `Q` and `V` from a different tool.
+Tool mappings and the existing `O`/`U` tonal aliases remain unchanged.
+
 Named brush presets (diameter, hardness, opacity) live in browser
 `localStorage` under `paint-z.brush-presets`; they configure the tool options
 only and never enter the document or its history.
