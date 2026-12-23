@@ -2029,6 +2029,7 @@ window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') { endGesture(null, true); return; }
   if (event.code === 'Space') {
     spaceDown = true;
+    if (gesture?.pan) spacePanStarted = true;
     if (spacePanStarted || !event.target.matches?.('button, a, summary, [role="button"]')) event.preventDefault();
     return;
   }

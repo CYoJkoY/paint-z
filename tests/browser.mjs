@@ -515,6 +515,18 @@ try {
   assert.ok(middlePanAfter[0] > middlePanBefore[0] && middlePanAfter[1] > middlePanBefore[1], 'Space-held middle-drag pans the canvas');
   assert.equal(await page.evaluate(() => window.panButtonClicks), 0, 'Space-held middle-drag does not activate the focused button');
   await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
+  const midDragBefore = await viewportScroll();
+  await page.mouse.move(bounds.x + 100, bounds.y + 100);
+  await page.mouse.down({ button: 'middle' });
+  await page.mouse.move(bounds.x + 80, bounds.y + 80, { steps: 4 });
+  await page.keyboard.down('Space');
+  await page.keyboard.up('Space');
+  await page.mouse.move(bounds.x + 60, bounds.y + 60, { steps: 4 });
+  await page.mouse.up({ button: 'middle' });
+  const midDragAfter = await viewportScroll();
+  assert.ok(midDragAfter[0] > midDragBefore[0] && midDragAfter[1] > midDragBefore[1], 'Middle-drag continues panning after Space is pressed mid-drag');
+  assert.equal(await page.evaluate(() => window.panButtonClicks), 0, 'Space pressed during an active middle-drag does not activate the focused button');
+  await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
   for (const tool of ['stroke', 'perspective']) {
     await page.locator(`[data-tool="${tool}"]`).click();
     await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
