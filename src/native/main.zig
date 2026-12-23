@@ -62,6 +62,7 @@ pub const App = struct {
     viewport_width: i32 = 1100,
     viewport_height: i32 = 820,
     panel_close_at: ?i64 = null,
+    panel_hold: bool = false,
 
     const panel_close_delay_ms: i64 = 220;
 
@@ -160,9 +161,11 @@ pub const App = struct {
 
     fn drawImmersive(self: *App, canvas: anytype) void {
         const top = self.canvasTop();
-        canvas.beginClip(0, top, canvas.width, @max(0, canvas.height - top - 28));
+        const clip = self.documentClip();
+        canvas.beginClip(clip.left, clip.top, clip.width, clip.height);
         canvas.image(16 + @as(i32, @intFromFloat(self.pan_x)), top + @as(i32, @intFromFloat(self.pan_y)), self.image_width, self.image_height, self.zoom, self.image);
         self.drawLiveOutline(canvas);
+        self.drawBrushPreview(canvas);
         canvas.endClip();
         canvas.fill(12, 10, @max(0, @min(304, canvas.width - 24)), 36, 0x343d4c);
         var buffer: [160]u8 = undefined;
@@ -210,9 +213,11 @@ pub const App = struct {
             canvas.fill(left + 3, 79, 22, 18, color >> 8);
         }
         canvas.text(370, 94, "[ ] size | +/- zoom | arrows pan | Esc cancel", 0xd2dce9);
-        canvas.beginClip(0, 106, canvas.width, @max(0, canvas.height - 138));
+        const clip = self.documentClip();
+        canvas.beginClip(clip.left, clip.top, clip.width, clip.height);
         canvas.image(16 + @as(i32, @intFromFloat(self.pan_x)), 122 + @as(i32, @intFromFloat(self.pan_y)), self.image_width, self.image_height, self.zoom, self.image);
         self.drawLiveOutline(canvas);
+        self.drawBrushPreview(canvas);
         canvas.endClip();
         canvas.fill(0, canvas.height - 32, canvas.width, 32, 0x343d4c);
         const summary = std.fmt.bufPrint(&buffer, "{d}x{d} | {d:.0}% | Layer {d}/{d}{s}", .{ self.image_width, self.image_height, self.zoom * 100, self.active_layer + 1, self.layer_count, if (self.dirty) " *" else "" }) catch "";
@@ -266,6 +271,57 @@ pub const App = struct {
         }
     }
 
+    const BrushPreview = struct {
+        left: i32,
+        top: i32,
+        diameter: i32,
+    };
+
+    const DocumentClip = struct {
+        left: i32,
+        top: i32,
+        width: i32,
+        height: i32,
+    };
+
+    fn documentClip(self: *const App) DocumentClip {
+        const image_left = 16 + @as(i32, @intFromFloat(self.pan_x));
+        const image_top = self.canvasTop() + @as(i32, @intFromFloat(self.pan_y));
+        const image_right = image_left + @as(i32, @intFromFloat(@as(f64, @floatFromInt(self.image_width)) * self.zoom));
+        const image_bottom = image_top + @as(i32, @intFromFloat(@as(f64, @floatFromInt(self.image_height)) * self.zoom));
+        const viewport_bottom = self.viewport_height - (if (self.mode == .studio) @as(i32, 32) else 28);
+        const left = @max(0, image_left);
+        const top = @max(self.canvasTop(), image_top);
+        const right = @min(self.viewport_width, image_right);
+        const bottom = @min(viewport_bottom, image_bottom);
+        return .{ .left = left, .top = top, .width = @max(0, right - left), .height = @max(0, bottom - top) };
+    }
+
+    fn brushPreview(self: *const App) ?BrushPreview {
+        if (self.tool != .brush and self.tool != .eraser) return null;
+        if (self.pointer_x < 0 or self.pointer_y < self.canvasTop()) return null;
+        const canvas_left = 16.0 + self.pan_x;
+        const canvas_top = @as(f64, @floatFromInt(self.canvasTop())) + self.pan_y;
+        const canvas_right = canvas_left + @as(f64, @floatFromInt(self.image_width)) * self.zoom;
+        const canvas_bottom = canvas_top + @as(f64, @floatFromInt(self.image_height)) * self.zoom;
+        if (@as(f64, @floatFromInt(self.pointer_x)) < canvas_left or
+            @as(f64, @floatFromInt(self.pointer_y)) < canvas_top or
+            @as(f64, @floatFromInt(self.pointer_x)) >= canvas_right or
+            @as(f64, @floatFromInt(self.pointer_y)) >= canvas_bottom) return null;
+        const diameter = @max(1, @as(i32, @intFromFloat(@round(self.diameter * self.zoom))));
+        return .{
+            .left = self.pointer_x - @divTrunc(diameter, 2),
+            .top = self.pointer_y - @divTrunc(diameter, 2),
+            .diameter = diameter,
+        };
+    }
+
+    fn drawBrushPreview(self: *const App, canvas: anytype) void {
+        const preview = self.brushPreview() orelse return;
+        canvas.ellipse(preview.left, preview.top, preview.diameter, preview.diameter, 0xffffff);
+        if (preview.diameter > 2) canvas.ellipse(preview.left + 1, preview.top + 1, preview.diameter - 2, preview.diameter - 2, 0x40d0ff);
+    }
+
     fn drawDialog(self: *App, canvas: anytype) void {
         if (self.dialog != .none) {
             const width = @max(1, @min(650, canvas.width - 24));
@@ -311,9 +367,8 @@ pub const App = struct {
                 canvas.text(left + 12, top + 140, "Save", 0xd2dce9);
             },
             .colors => for (palette, 0..) |color, index| {
-                const x = left + 12 + @as(i32, @intCast(index % 5)) * 40;
-                const y = top + 82 + @as(i32, @intCast(index / 5)) * 40;
-                canvas.fill(x, y, 30, 30, color >> 8);
+                const swatch = paletteSwatch(bounds, index);
+                canvas.fill(swatch.left, swatch.top, swatch.size, swatch.size, color >> 8);
             },
             .none => {},
         }
@@ -397,7 +452,7 @@ pub const App = struct {
         if (selection) |selected| switch (wheel[selected].icon) {
             .undo => self.command("{\"op\":\"undo\"}"),
             .colors => {
-                self.showPanel(.colors);
+                self.showPersistentPanel(.colors);
                 return;
             },
             else => |tool| self.tool = std.meta.stringToEnum(Tool, @tagName(tool)).?,
@@ -434,6 +489,12 @@ pub const App = struct {
         if (self.panel != panel) self.panel_pinned = false;
         self.panel = panel;
         self.panel_close_at = null;
+        self.panel_hold = false;
+    }
+
+    fn showPersistentPanel(self: *App, panel: RecallPanel) void {
+        self.showPanel(panel);
+        self.panel_hold = true;
     }
 
     fn closePanel(self: *App) void {
@@ -447,7 +508,7 @@ pub const App = struct {
     }
 
     fn updatePanelDismissal(self: *App, horizontal: i32, vertical: i32, now: i64) void {
-        if (self.panel == .none or self.panel_pinned) return;
+        if (self.panel == .none or self.panel_pinned or self.panel_hold) return;
         if (self.panelContains(horizontal, vertical) or self.edgePanel(horizontal, vertical) == self.panel) {
             self.panel_close_at = null;
             return;
@@ -472,6 +533,28 @@ pub const App = struct {
         };
     }
 
+    const PaletteSwatch = struct {
+        left: i32,
+        top: i32,
+        size: i32 = 30,
+    };
+
+    fn paletteSwatch(bounds: anytype, index: usize) PaletteSwatch {
+        return .{
+            .left = bounds.left + 12 + @as(i32, @intCast(index % 5)) * 40,
+            .top = bounds.top + 82 + @as(i32, @intCast(index / 5)) * 40,
+        };
+    }
+
+    fn paletteIndexAt(bounds: anytype, horizontal: i32, vertical: i32) ?usize {
+        for (0..palette.len) |index| {
+            const swatch = paletteSwatch(bounds, index);
+            if (horizontal >= swatch.left and horizontal < swatch.left + swatch.size and
+                vertical >= swatch.top and vertical < swatch.top + swatch.size) return index;
+        }
+        return null;
+    }
+
     pub fn down(self: *App, horizontal: i32, vertical: i32) void {
         if (self.dialog != .none or self.dragging or self.radial_open) return;
         self.pointer_x = horizontal;
@@ -479,6 +562,10 @@ pub const App = struct {
         if (self.mode == .immersive and self.panel != .none) {
             const bounds = self.panelBounds();
             if (horizontal >= bounds.left and horizontal < bounds.left + bounds.width and vertical >= bounds.top and vertical < bounds.top + bounds.height) {
+                if (self.panel == .colors) {
+                    if (paletteIndexAt(bounds, horizontal, vertical)) |index| self.color = palette[index];
+                    return;
+                }
                 if (vertical < bounds.top + 84) return;
                 const row = @divTrunc(vertical - bounds.top - 84, 28);
                 switch (self.panel) {
@@ -490,12 +577,7 @@ pub const App = struct {
                         if (row >= 0 and row < 6) self.tool = @fromBackingInt(@intCast(row));
                     },
                     .document => if (row == 0) self.newDocument() else if (row == 1) self.openDialog() else if (row == 2) self.saveDialog(),
-                    .colors => if (vertical >= bounds.top + 82) {
-                        const column = @divTrunc(horizontal - bounds.left - 12, 40);
-                        const line = @divTrunc(vertical - bounds.top - 82, 40);
-                        const index: usize = @intCast(@min(9, @max(0, line * 5 + column)));
-                        self.color = palette[index];
-                    },
+                    .colors => {},
                     .none => {},
                 }
                 return;
@@ -503,7 +585,7 @@ pub const App = struct {
             if (!self.panel_pinned) self.closePanel();
         }
         if (self.mode == .immersive and self.viewport_width >= 540 and vertical < 50 and horizontal >= self.viewport_width - 222 and horizontal < self.viewport_width - 120) {
-            self.showPanel(.colors);
+            self.showPersistentPanel(.colors);
             return;
         }
         if (self.mode == .immersive and self.viewport_width >= 540 and vertical < 50 and horizontal >= self.viewport_width - 120) {
@@ -772,7 +854,7 @@ pub const App = struct {
             return;
         }
         if (!control and key_code == 'C' and self.mode == .immersive and !self.dragging and !self.radial_open) {
-            self.showPanel(if (self.panel == .colors) .none else .colors);
+            if (self.panel == .colors) self.closePanel() else self.showPersistentPanel(.colors);
             return;
         }
         if (self.dragging or self.radial_open) return;
@@ -951,6 +1033,72 @@ test "immersive workspace uses canvas coordinates and keeps edge panels reachabl
     try std.testing.expectEqual(@as(i32, 122), app.canvasTop());
     app.key('M', false);
     try std.testing.expectEqual(@as(i32, 56), app.canvasTop());
+}
+
+test "radial palette stays open until explicitly closed" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.resize(640, 480);
+    app.radialDown(.middle, 300, 200);
+    app.radialUp(.middle, 220, 120);
+    try std.testing.expectEqual(RecallPanel.colors, app.panel);
+    try std.testing.expect(app.panel_hold);
+    _ = app.move(40, 120);
+    try std.testing.expectEqual(RecallPanel.colors, app.panel);
+    try std.testing.expect(app.panel_close_at == null);
+    const swatch = App.paletteSwatch(app.panelBounds(), 1);
+    app.down(swatch.left + 15, swatch.top + 15);
+    try std.testing.expectEqual(palette[1], app.color);
+    try std.testing.expectEqual(RecallPanel.colors, app.panel);
+    app.key(27, false);
+    try std.testing.expectEqual(RecallPanel.none, app.panel);
+
+    app.key('C', false);
+    try std.testing.expectEqual(RecallPanel.colors, app.panel);
+    _ = app.move(320, 200);
+    try std.testing.expect(app.panel_hold);
+    app.key('C', false);
+    try std.testing.expectEqual(RecallPanel.none, app.panel);
+
+    app.key(0x108, false);
+    app.key(0x100, false);
+    try std.testing.expect(app.radial_keyboard != null);
+    app.key(13, false);
+    try std.testing.expectEqual(RecallPanel.colors, app.panel);
+    try std.testing.expect(app.panel_hold);
+}
+
+test "brush and eraser previews follow zoomed diameter inside the canvas" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.resize(640, 480);
+    app.tool = .brush;
+    app.diameter = 8;
+    app.zoom = 2;
+    _ = app.move(16 + 32, app.canvasTop() + 40);
+    const brush = app.brushPreview() orelse return error.ExpectedBrushPreview;
+    try std.testing.expectEqual(@as(i32, 16), brush.diameter);
+    try std.testing.expectEqual(@as(i32, 40), brush.left);
+    try std.testing.expectEqual(@as(i32, app.canvasTop() + 32), brush.top);
+    const clip = app.documentClip();
+    try std.testing.expectEqual(@as(i32, 16), clip.left);
+    try std.testing.expectEqual(@as(i32, app.canvasTop()), clip.top);
+    try std.testing.expectEqual(@as(i32, 624), clip.width);
+    try std.testing.expectEqual(@as(i32, 396), clip.height);
+
+    _ = app.move(16, app.canvasTop() + 40);
+    const edge = app.brushPreview() orelse return error.ExpectedEdgeBrushPreview;
+    try std.testing.expect(edge.left < clip.left);
+    try std.testing.expect(edge.left + edge.diameter > clip.left);
+
+    app.tool = .eraser;
+    const eraser = app.brushPreview() orelse return error.ExpectedEraserPreview;
+    try std.testing.expectEqual(@as(i32, 16), eraser.diameter);
+    _ = app.move(16 + @as(i32, @intCast(app.image_width)) * 2, app.canvasTop() + 40);
+    try std.testing.expect(app.brushPreview() == null);
+    app.tool = .line;
+    _ = app.move(16 + 32, app.canvasTop() + 40);
+    try std.testing.expect(app.brushPreview() == null);
 }
 
 test "radial tool selection cancels at center and selects by direction" {
