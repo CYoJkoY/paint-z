@@ -2115,15 +2115,15 @@ try {
   for (const key of advertisedToolKeys) assert.ok(documentedToolKeys.includes(key), `Keyboard help includes the advertised ${key} tool shortcut`);
   const toolShortcutAttributes = await page.locator('#tools [data-tool]').evaluateAll((buttons) => Object.fromEntries(buttons.map((button) => [button.dataset.tool, button.getAttribute('aria-keyshortcuts')])));
   assert.equal(toolShortcutAttributes.stroke, 'B', 'brush button exposes its shortcut to assistive technology');
-  assert.equal(toolShortcutAttributes.dodge, 'O', 'dodge button exposes its shortcut to assistive technology');
+  assert.equal(toolShortcutAttributes.dodge, 'O U', 'dodge button exposes its primary and alias shortcuts to assistive technology');
   assert.equal(toolShortcutAttributes.line, null, 'tools without a shortcut omit aria-keyshortcuts');
-  assert.deepEqual(Object.values(toolShortcutAttributes).filter(Boolean).sort(), ["B", "C", "E", "F", "G", "H", "K", "L", "M", "O", "P", "Q", "S", "T", "V", "W"], 'every built-in shortcut is exposed once');
+  assert.deepEqual(Object.values(toolShortcutAttributes).filter(Boolean).sort(), ["B", "C", "E", "F", "G", "H", "K", "L", "M", "O U", "P", "Q", "S", "T", "V", "W"], 'every built-in shortcut is exposed once');
   assert.ok(await page.locator('#help-dialog').getByText('+ / = / - / 0', { exact: true }).isVisible(), 'Keyboard help lists zoom and fit shortcuts');
   assert.ok(await page.locator('#help-dialog').getByText('放大 / 缩小 / 适应窗口', { exact: true }).isVisible(), 'Keyboard help explains zoom and fit shortcuts');
   assert.ok(await page.locator('#help-dialog').getByText('图层列表', { exact: true }).isVisible(), 'Keyboard help lists the layer-list navigation shortcuts');
   assert.ok(await page.locator('#help-dialog').getByText('↑ / ↓ 切换；Home / End 跳到最上 / 最下层；Enter / 空格 选中', { exact: true }).isVisible(), 'Keyboard help explains the layer-list navigation keys');
   await page.locator('#help-dialog button').click();
-  for (const [key, tool] of [['q', 'liquify'], ['v', 'move_selection']]) {
+  for (const [key, tool] of [['q', 'liquify'], ['v', 'move_selection'], ['o', 'dodge'], ['u', 'dodge']]) {
     await page.locator('[data-tool="stroke"]').click();
     await page.evaluate(() => document.activeElement.blur());
     await page.keyboard.press(key);
@@ -2133,10 +2133,21 @@ try {
   await page.evaluate(() => {
     window.unregisterShortcutExtension = window.paintZ.registerTool({ id: 'shortcut-extension-tool', label: '快捷键扩展', shortcut: 'Y', select() {} });
     window.unregisterUnshortcutExtension = window.paintZ.registerTool({ id: 'unshortcut-extension-tool', label: '无快捷键扩展', select() {} });
+    window.unregisterBlankShortcutExtension = window.paintZ.registerTool({ id: 'blank-shortcut-extension-tool', label: '空白快捷键扩展', shortcut: '   ', select() {} });
   });
   assert.equal(await page.locator('[data-tool="shortcut-extension-tool"]').getAttribute('aria-keyshortcuts'), 'Y', 'extension tool shortcut is exposed to assistive technology');
   assert.equal(await page.locator('[data-tool="unshortcut-extension-tool"]').getAttribute('aria-keyshortcuts'), null, 'extension tools without a shortcut omit aria-keyshortcuts');
-  await page.evaluate(() => { window.unregisterShortcutExtension(); window.unregisterUnshortcutExtension(); });
+  assert.equal(await page.locator('[data-tool="blank-shortcut-extension-tool"]').getAttribute('aria-keyshortcuts'), null, 'whitespace-only extension shortcuts are treated as absent');
+  assert.equal(await page.locator('[data-tool="blank-shortcut-extension-tool"]').getAttribute('title'), '空白快捷键扩展', 'whitespace-only extension shortcuts do not appear in the tool title');
+  await page.locator('[data-tool="stroke"]').click();
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press('y');
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'shortcut-extension-tool', 'A registered extension shortcut still selects the extension tool');
+  await page.evaluate(() => { window.unregisterShortcutExtension(); window.unregisterUnshortcutExtension(); window.unregisterBlankShortcutExtension(); });
+  await page.locator('[data-tool="stroke"]').click();
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press('y');
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'Unregistering an extension removes its shortcut binding');
   await command({ op: 'new', width: 32, height: 32 });
   await command({ op: 'rectangle', right: 16, bottom: 16, filled: true, color: '#d23e36' });
   const gridBounds = await page.locator('#overlay').boundingBox();

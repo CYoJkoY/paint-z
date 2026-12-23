@@ -61,8 +61,17 @@ const tools = [
   ['ellipse', '椭圆', '', '○'], ['select_rectangle', '矩形选区', 'S', '▧'], ['select_ellipse', '椭圆选区', '', '◌'], ['select_lasso', '套索', 'L', '⌁'],
   ['select_wand', '魔棒', 'W', '\u2727'], ['text', '文字', 'T', 'T'], ['clone_stamp', '仿制图章', 'C', '\u265F'], ['heal', '修复画笔', '', '\u271A'], ['smudge', '涂抹', '', '≈'], ['dodge', '明暗', 'O', '◐'], ['liquify', '液化', 'Q', '◈'], ['move_pixels', '移动像素', 'M', '↔'], ['move_selection', '移动选区', 'V', '⬚'], ['perspective', '透视变形', '', '◇'], ['grid_warp', '网格变形', '', '▦'], ['hand', '抓手', 'H', '\u270B'],
 ];
-const toolShortcutKeys = new Map(tools.map(([id, , shortcut]) => [shortcut.toLowerCase(), id]));
-toolShortcutKeys.set('u', 'dodge');
+const toolShortcutAliases = { dodge: ['O', 'U'] };
+const toolShortcutKeys = new Map();
+function rebuildToolShortcutKeys() {
+  toolShortcutKeys.clear();
+  for (const [id, , shortcut] of tools) {
+    const key = shortcut.trim().toLowerCase();
+    if (key && !toolShortcutKeys.has(key)) toolShortcutKeys.set(key, id);
+  }
+  for (const [id, aliases] of Object.entries(toolShortcutAliases)) for (const alias of aliases) toolShortcutKeys.set(alias.toLowerCase(), id);
+}
+rebuildToolShortcutKeys();
 const brushPathTools = new Set(['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify']);
 const liveStrokeTools = new Set(['stroke', 'pencil', 'erase']);
 const blendNames = {
@@ -105,6 +114,7 @@ window.paintZ = {
     addToolButton(toolsElement, toolEntry);
     toolExtensions.push(definition);
     tools.push(toolEntry);
+    rebuildToolShortcutKeys();
     if (wasm && pendingExtensionTool === definition.id && currentTool === 'stroke') {
       const previousApplyingPreferences = applyingPreferences;
       applyingPreferences = true;
@@ -118,6 +128,7 @@ window.paintZ = {
       toolExtensions.splice(index, 1);
       const toolIndex = tools.findIndex(([id]) => id === definition.id);
       if (toolIndex >= 0) tools.splice(toolIndex, 1);
+      rebuildToolShortcutKeys();
       toolsElement.querySelector(`[data-tool="${CSS.escape(definition.id)}"]`)?.remove();
       if (mountedExtensionOptions?.definition === definition) clearExtensionOptions();
       if (currentTool === definition.id) selectTool('stroke');
@@ -1772,9 +1783,11 @@ function applyPreferences() {
 function addToolButton(parent, [tool, name, shortcut, icon], tonal = false) {
   const button = document.createElement('button');
   button.dataset.tool = tool;
-  button.title = `${name}${shortcut ? ` (${shortcut})` : ''}`;
+  const trimmedShortcut = shortcut.trim();
+  const shortcutKeys = [...new Set([trimmedShortcut, ...(toolShortcutAliases[tool] ?? [])].filter(Boolean))];
+  button.title = `${name}${trimmedShortcut ? ` (${trimmedShortcut})` : ''}`;
   button.setAttribute('aria-label', name);
-  if (shortcut) button.setAttribute('aria-keyshortcuts', shortcut);
+  if (shortcutKeys.length) button.setAttribute('aria-keyshortcuts', shortcutKeys.join(' '));
   if (tonal) {
     const symbol = document.createElement('span');
     symbol.className = 'tool-symbol';
