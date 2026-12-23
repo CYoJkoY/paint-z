@@ -47,7 +47,49 @@ library and the header. See [Release builds](docs/ARCHITECTURE.md#release-builds
 
 ## Native painting workspace
 
-`paint-z-gui` opens a pixel canvas with a toolbar and a palette:
+`paint-z-gui` opens in an immersive canvas-first workspace. The canvas fills
+the window beneath a compact tool/size/zoom HUD; a status strip keeps document
+dimensions, active layer and save state visible. Press `M` to switch to the
+traditional full studio layout and back.
+
+In immersive mode, hold the middle mouse button (the default trigger), move
+toward one of eight radial sectors, and release to choose brush, eraser, line,
+rectangle, ellipse, fill, undo or the color panel. Releasing inside the center
+dead zone cancels the choice. Press `Q` to cycle the wheel trigger through the
+middle mouse button, mouse button 4 (back) and mouse button 5 (forward). The
+selected button is reserved for the wheel while immersive mode is active.
+`F8` opens the wheel from the keyboard; arrow keys move the selection, Enter
+confirms and `Esc` cancels.
+
+Move to a window edge to recall a panel: left edge opens layers, right edge
+opens history, top edge opens tools and bottom edge opens document. `C` or the
+HUD color swatch toggles the color panel. Moving back over the panel keeps it
+open; after leaving the panel or the edge, it dismisses after a 220 ms delay.
+`F10` toggles pinning so the active panel stays open. A click outside an
+unpinned panel closes it and returns directly to the canvas. Edge recall and
+panel dismissal are suppressed while a canvas gesture or the wheel is active.
+
+The HUD shows the selected tool, brush diameter, zoom, color swatch and studio
+entry; the bottom status strip shows document dimensions, active layer and
+save state. Contextual hardness/opacity, selection-combination and
+gradient-stop controls are not implemented because the current native tools
+and C ABI stroke surface do not expose them. The wheel intentionally contains
+only the six painting tools, undo and the color-panel entry; there is no
+separate command palette or color-swatch group. The panels are basic native
+management views: layers (previous/next/add), history (undo/redo), tools,
+document (new/open/save) and a 10-color palette. They are not the complete
+former browser management UI.
+
+Wheel icons come from the local SVG sprite `src/native/wheel.svg`, parsed at
+compile time and drawn as vector lines by `src/native/icons.zig`; no icon font,
+Emoji or Unicode symbol substitutes for an action icon. Windows renders
+Chinese labels with UTF-16 text through Win32 GDI. Linux attempts an X11
+fontset for UTF-8 labels and falls back to English labels if the locale or
+fontset is unavailable. Pen/tablet button mapping, touchpad-specific gestures,
+per-monitor high-DPI awareness and an assistive-technology focus tree are not
+implemented.
+
+The full studio layout retains its toolbar and palette:
 
 - Tools: brush, eraser, line, rectangle, ellipse and flood fill. Brush and
   eraser strokes preview live while dragging; line, rectangle and ellipse show

@@ -11,7 +11,21 @@ are not part of the current build or runtime.
 
 The native UI is intentionally a focused subset of the former browser editor.
 It uses platform window and drawing APIs directly, while document editing,
-history, tools, codecs and compositing remain in the shared Zig core. New UI
+history, tools, codecs and compositing remain in the shared Zig core. Its
+default workspace is canvas-first, with a middle-button radial selector
+(default trigger; `Q` cycles middle, back and forward mouse buttons, `F8`
+opens a keyboard-driven wheel), compact tool/size/zoom/color HUD and
+edge-recalled management panels: left layers, right history, top tools, bottom
+document, plus the color panel via `C`. Panels stay open while hovered, dismiss
+after a 220 ms delay once left, and can be pinned with `F10`; `M` switches to
+the full studio layout. The radial icons are a local SVG sprite
+(`src/native/wheel.svg`) parsed at compile time and drawn by
+`src/native/icons.zig`. The HUD does not yet expose tool-specific
+hardness/opacity, selection or gradient controls, and the native panels are
+basic views rather than the complete management UI. X11 labels use an optional
+fontset with an English fallback; Windows uses UTF-16 GDI text. High-DPI
+awareness, tablet-button mapping and assistive-technology focus trees remain
+unimplemented. These are known UI limitations, not supported features. New UI
 tools should call core APIs rather than reimplement editing behavior in a
 platform adapter.
 

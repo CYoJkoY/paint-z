@@ -3,6 +3,7 @@ const Display = opaque {};
 const Visual = opaque {};
 const Image = opaque {};
 const GC = *opaque {};
+const FontSet = *opaque {};
 const Window = c_ulong;
 const Event = extern union {
     kind: c_int,
@@ -33,12 +34,18 @@ const X11 = struct {
     XDrawLine: *const fn (*Display, Window, GC, c_int, c_int, c_int, c_int) callconv(.c) c_int,
     XDrawArc: *const fn (*Display, Window, GC, c_int, c_int, c_uint, c_uint, c_int, c_int) callconv(.c) c_int,
     XDrawString: *const fn (*Display, Window, GC, c_int, c_int, [*]const u8, c_int) callconv(.c) c_int,
+    XCreateFontSet: *const fn (*Display, [*:0]const u8, *?[*][*:0]u8, *c_int, *?[*:0]u8) callconv(.c) ?FontSet,
+    XFreeStringList: *const fn ([*][*:0]u8) callconv(.c) void,
+    XFreeFontSet: *const fn (*Display, FontSet) callconv(.c) void,
+    Xutf8DrawString: *const fn (*Display, Window, FontSet, GC, c_int, c_int, [*]const u8, c_int) callconv(.c) void,
     XSetClipRectangles: *const fn (*Display, GC, c_int, c_int, [*]const Rectangle, c_int, c_int) callconv(.c) c_int,
     XSetClipMask: *const fn (*Display, GC, c_ulong) callconv(.c) c_int,
     XCreateImage: *const fn (*Display, *Visual, c_uint, c_int, c_int, ?[*]u8, c_uint, c_uint, c_int, c_int) callconv(.c) ?*Image,
     XPutImage: *const fn (*Display, Window, GC, *Image, c_int, c_int, c_int, c_int, c_uint, c_uint) callconv(.c) c_int,
     XDestroyImage: *const fn (*Image) callconv(.c) c_int,
     XNextEvent: *const fn (*Display, *Event) callconv(.c) c_int,
+    XPending: *const fn (*Display) callconv(.c) c_int,
+    XConnectionNumber: *const fn (*Display) callconv(.c) c_int,
     XLookupString: *const fn (*anyopaque, [*]u8, c_int, *c_ulong, ?*anyopaque) callconv(.c) c_int,
     XInternAtom: *const fn (*Display, [*:0]const u8, c_int) callconv(.c) c_ulong,
     XSetWMProtocols: *const fn (*Display, Window, [*]c_ulong, c_int) callconv(.c) c_int,
@@ -66,12 +73,18 @@ const X11 = struct {
         result.XDrawLine = result.library.lookup(@TypeOf(result.XDrawLine), "XDrawLine\x00") orelse return error.MissingX11Symbol;
         result.XDrawArc = result.library.lookup(@TypeOf(result.XDrawArc), "XDrawArc\x00") orelse return error.MissingX11Symbol;
         result.XDrawString = result.library.lookup(@TypeOf(result.XDrawString), "XDrawString\x00") orelse return error.MissingX11Symbol;
+        result.XCreateFontSet = result.library.lookup(@TypeOf(result.XCreateFontSet), "XCreateFontSet\x00") orelse return error.MissingX11Symbol;
+        result.XFreeStringList = result.library.lookup(@TypeOf(result.XFreeStringList), "XFreeStringList\x00") orelse return error.MissingX11Symbol;
+        result.XFreeFontSet = result.library.lookup(@TypeOf(result.XFreeFontSet), "XFreeFontSet\x00") orelse return error.MissingX11Symbol;
+        result.Xutf8DrawString = result.library.lookup(@TypeOf(result.Xutf8DrawString), "Xutf8DrawString\x00") orelse return error.MissingX11Symbol;
         result.XSetClipRectangles = result.library.lookup(@TypeOf(result.XSetClipRectangles), "XSetClipRectangles\x00") orelse return error.MissingX11Symbol;
         result.XSetClipMask = result.library.lookup(@TypeOf(result.XSetClipMask), "XSetClipMask\x00") orelse return error.MissingX11Symbol;
         result.XCreateImage = result.library.lookup(@TypeOf(result.XCreateImage), "XCreateImage\x00") orelse return error.MissingX11Symbol;
         result.XPutImage = result.library.lookup(@TypeOf(result.XPutImage), "XPutImage\x00") orelse return error.MissingX11Symbol;
         result.XDestroyImage = result.library.lookup(@TypeOf(result.XDestroyImage), "XDestroyImage\x00") orelse return error.MissingX11Symbol;
         result.XNextEvent = result.library.lookup(@TypeOf(result.XNextEvent), "XNextEvent\x00") orelse return error.MissingX11Symbol;
+        result.XPending = result.library.lookup(@TypeOf(result.XPending), "XPending\x00") orelse return error.MissingX11Symbol;
+        result.XConnectionNumber = result.library.lookup(@TypeOf(result.XConnectionNumber), "XConnectionNumber\x00") orelse return error.MissingX11Symbol;
         result.XLookupString = result.library.lookup(@TypeOf(result.XLookupString), "XLookupString\x00") orelse return error.MissingX11Symbol;
         result.XInternAtom = result.library.lookup(@TypeOf(result.XInternAtom), "XInternAtom\x00") orelse return error.MissingX11Symbol;
         result.XSetWMProtocols = result.library.lookup(@TypeOf(result.XSetWMProtocols), "XSetWMProtocols\x00") orelse return error.MissingX11Symbol;
@@ -85,6 +98,7 @@ const Canvas = struct {
     display: *Display,
     window: Window,
     gc: GC,
+    label_font: ?FontSet,
     screen: c_int,
     width: i32 = 1100,
     height: i32 = 820,
@@ -98,6 +112,13 @@ const Canvas = struct {
     pub fn text(self: Canvas, left: i32, baseline: i32, value: []const u8, color: u32) void {
         _ = self.api.XSetForeground(self.display, self.gc, color);
         _ = self.api.XDrawString(self.display, self.window, self.gc, left, baseline, value.ptr, @intCast(value.len));
+    }
+
+    pub fn label(self: Canvas, left: i32, baseline: i32, value: []const u8, fallback: []const u8, color: u32) void {
+        if (self.label_font) |font| {
+            _ = self.api.XSetForeground(self.display, self.gc, color);
+            self.api.Xutf8DrawString(self.display, self.window, font, self.gc, left, baseline, value.ptr, @intCast(value.len));
+        } else self.text(left, baseline, fallback, color);
     }
 
     pub fn line(self: Canvas, start_x: i32, start_y: i32, end_x: i32, end_y: i32, color: u32) void {
@@ -121,7 +142,7 @@ const Canvas = struct {
 
     pub fn image(self: Canvas, left: i32, top: i32, width: u32, height: u32, zoom: f64, pixels: []const u32) void {
         const start_x = @max(0, left);
-        const start_y = @max(106, top);
+        const start_y = @max(48, top);
         const end_x = @min(self.width, left + @as(i32, @intFromFloat(@as(f64, @floatFromInt(width)) * zoom)));
         const end_y = @min(self.height - 32, top + @as(i32, @intFromFloat(@as(f64, @floatFromInt(height)) * zoom)));
         if (end_x <= start_x or end_y <= start_y) return;
@@ -158,10 +179,35 @@ pub fn run(app: anytype, smoke: bool) !void {
     var delete_atom = api.XInternAtom(display, "WM_DELETE_WINDOW", 0);
     _ = api.XSetWMProtocols(display, window, @ptrCast(&delete_atom), 1);
     _ = api.XStoreName(display, window, "paint-z | Native Zig workspace");
-    _ = api.XSelectInput(display, window, 1 | 4 | 8 | 64 | 32768 | 131072 | 2097152);
+    _ = api.XSelectInput(display, window, 1 | 4 | 8 | 32 | 64 | 32768 | 131072 | 2097152);
     _ = api.XMapWindow(display, window);
-    var canvas: Canvas = .{ .api = &api, .display = display, .window = window, .screen = screen, .gc = gc };
+    var missing: ?[*][*:0]u8 = null;
+    var missing_count: c_int = 0;
+    var replacement: ?[*:0]u8 = null;
+    const font = if (std.c.setlocale(.CTYPE, "zh_CN.UTF-8") != null)
+        api.XCreateFontSet(display, "-*-*-medium-r-normal--14-*-*-*-*-*-*-*", &missing, &missing_count, &replacement)
+    else
+        null;
+    _ = std.c.setlocale(.CTYPE, "");
+    if (missing) |list| api.XFreeStringList(list);
+    defer if (font) |loaded| api.XFreeFontSet(display, loaded);
+    var canvas: Canvas = .{ .api = &api, .display = display, .window = window, .screen = screen, .gc = gc, .label_font = if (missing_count == 0) font else null };
     while (!app.quit) {
+        if (app.expirePanel()) {
+            app.draw(canvas);
+            _ = api.XSync(display, 0);
+        }
+        if (app.panelDelay()) |delay| {
+            if (api.XPending(display) == 0) {
+                var connection = [_]std.c.pollfd{.{ .fd = api.XConnectionNumber(display), .events = std.c.POLL.IN, .revents = 0 }};
+                const available = std.c.poll(&connection, 1, @intCast(delay));
+                if (available == 0) continue;
+                if (available < 0) {
+                    if (std.c.errno(available) == .INTR) continue;
+                    return error.X11PollFailed;
+                }
+            }
+        }
         var event: Event = undefined;
         _ = api.XNextEvent(display, &event);
         switch (event.kind) {
@@ -177,6 +223,8 @@ pub fn run(app: anytype, smoke: bool) !void {
                     0xff53 => 0x101,
                     0xff52 => 0x102,
                     0xff54 => 0x103,
+                    0xffc7 => 0x70,
+                    0xffc5 => 0x108,
                     'a'...'z' => @intCast(symbol - 32),
                     else => if (symbol < 128) @intCast(symbol) else 0,
                 };
@@ -185,19 +233,29 @@ pub fn run(app: anytype, smoke: bool) !void {
                     for (characters[0..@intCast(length)]) |character| app.character(character);
                 }
             },
-            4 => if (event.input.button == 1) {
-                app.down(event.input.x, event.input.y);
+            4 => switch (event.input.button) {
+                1 => app.down(event.input.x, event.input.y),
+                2 => app.radialDown(.middle, event.input.x, event.input.y),
+                8 => app.radialDown(.back, event.input.x, event.input.y),
+                9 => app.radialDown(.forward, event.input.x, event.input.y),
+                else => {},
             },
-            5 => if (event.input.button == 1) {
-                app.up(event.input.x, event.input.y);
+            5 => switch (event.input.button) {
+                1 => app.up(event.input.x, event.input.y),
+                2 => app.radialUp(.middle, event.input.x, event.input.y),
+                8 => app.radialUp(.back, event.input.x, event.input.y),
+                9 => app.radialUp(.forward, event.input.x, event.input.y),
+                else => {},
             },
             6 => {
                 _ = app.move(event.input.x, event.input.y);
             },
+            8 => app.pointerLeft(),
             10 => app.cancelStroke(),
             22 => {
                 canvas.width = @min(16000, event.configure.width);
                 canvas.height = @min(16000, event.configure.height);
+                app.resize(canvas.width, canvas.height);
             },
             33 => if (@as(c_ulong, @bitCast(event.client.data[0])) == delete_atom) {
                 app.close();

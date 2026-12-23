@@ -25,6 +25,11 @@ const Canvas = struct {
         _ = win.TextOutW(self.dc, left, baseline - 15, &buffer, @intCast(length));
     }
 
+    pub fn label(self: Canvas, left: i32, baseline: i32, value: []const u8, fallback: []const u8, color: u32) void {
+        _ = fallback;
+        self.text(left, baseline, value, color);
+    }
+
     pub fn line(self: Canvas, start_x: i32, start_y: i32, end_x: i32, end_y: i32, color: u32) void {
         const pen = win.CreatePen(win.PS_SOLID, 1, nativeColor(color));
         defer _ = win.DeleteObject(pen);
@@ -65,12 +70,25 @@ fn coordinate(value: win.LPARAM, shift: u6) i32 {
     return @as(i16, @bitCast(@as(u16, @truncate(@as(usize, @bitCast(value)) >> shift))));
 }
 
+fn dimension(value: win.LPARAM, shift: u6) i32 {
+    return @intCast(@as(u16, @truncate(@as(usize, @bitCast(value)) >> shift)));
+}
+
 pub fn run(app: anytype, smoke: bool) !void {
     const Handler = struct {
         var instance: @TypeOf(app) = undefined;
         var smoke_test: bool = false;
         var painted: bool = false;
         var high_surrogate: ?u16 = null;
+        var tracking_leave: bool = false;
+
+        fn updatePanelTimer(window: win.HWND) void {
+            if (instance.panelDelay()) |delay| {
+                _ = win.SetTimer(window, 1, @max(1, delay), null);
+            } else {
+                _ = win.KillTimer(window, 1);
+            }
+        }
 
         fn procedure(window: win.HWND, message: win.UINT, wparam: win.WPARAM, lparam: win.LPARAM) callconv(.winapi) win.LRESULT {
             switch (message) {
@@ -103,16 +121,38 @@ pub fn run(app: anytype, smoke: bool) !void {
                     return 0;
                 },
                 win.WM_LBUTTONDOWN => {
-                    _ = win.SetCapture(window);
                     instance.down(coordinate(lparam, 0), coordinate(lparam, 16));
                 },
                 win.WM_MOUSEMOVE => {
+                    if (!tracking_leave) {
+                        var tracking: win.TRACKMOUSEEVENT = .{ .cbSize = @sizeOf(win.TRACKMOUSEEVENT), .dwFlags = win.TME_LEAVE, .hwndTrack = window, .dwHoverTime = 0 };
+                        tracking_leave = win.TrackMouseEvent(&tracking) != 0;
+                    }
                     _ = instance.move(coordinate(lparam, 0), coordinate(lparam, 16));
+                },
+                win.WM_MOUSELEAVE => {
+                    tracking_leave = false;
+                    instance.pointerLeft();
+                },
+                win.WM_TIMER => if (wparam == 1) {
+                    if (instance.expirePanel()) _ = win.InvalidateRect(window, null, 0);
+                    updatePanelTimer(window);
+                    return 0;
                 },
                 win.WM_LBUTTONUP => {
                     instance.up(coordinate(lparam, 0), coordinate(lparam, 16));
-                    _ = win.ReleaseCapture();
                 },
+                win.WM_MBUTTONDOWN => instance.radialDown(.middle, coordinate(lparam, 0), coordinate(lparam, 16)),
+                win.WM_MBUTTONUP => instance.radialUp(.middle, coordinate(lparam, 0), coordinate(lparam, 16)),
+                win.WM_XBUTTONDOWN, win.WM_XBUTTONUP => {
+                    const back = (wparam >> 16) & 0xffff == win.XBUTTON1;
+                    if (message == win.WM_XBUTTONDOWN) {
+                        instance.radialDown(if (back) .back else .forward, coordinate(lparam, 0), coordinate(lparam, 16));
+                    } else {
+                        instance.radialUp(if (back) .back else .forward, coordinate(lparam, 0), coordinate(lparam, 16));
+                    }
+                },
+                win.WM_SIZE => instance.resize(dimension(lparam, 0), dimension(lparam, 16)),
                 win.WM_KILLFOCUS, win.WM_CANCELMODE, win.WM_CAPTURECHANGED => instance.cancelStroke(),
                 win.WM_KEYDOWN => {
                     const key: u32 = switch (wparam) {
@@ -124,6 +164,8 @@ pub fn run(app: anytype, smoke: bool) !void {
                         win.VK_OEM_6 => ']',
                         win.VK_OEM_PLUS => '+',
                         win.VK_OEM_MINUS => '-',
+                        win.VK_F10 => 0x70,
+                        win.VK_F8 => 0x108,
                         else => @intCast(wparam),
                     };
                     instance.key(key, win.GetKeyState(win.VK_CONTROL) < 0);
@@ -141,8 +183,12 @@ pub fn run(app: anytype, smoke: bool) !void {
                 },
                 else => return win.DefWindowProcW(window, message, wparam, lparam),
             }
+            if (instance.dragging or (instance.radial_open and instance.radial_keyboard == null)) {
+                if (win.GetCapture() != window) _ = win.SetCapture(window);
+            } else if (win.GetCapture() == window) _ = win.ReleaseCapture();
+            updatePanelTimer(window);
             if (instance.quit) _ = win.DestroyWindow(window) else _ = win.InvalidateRect(window, null, 0);
-            return 0;
+            return if (message == win.WM_XBUTTONDOWN or message == win.WM_XBUTTONUP) 1 else 0;
         }
     };
     Handler.instance = app;
