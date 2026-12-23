@@ -1087,8 +1087,9 @@ try {
     const toolContainer = document.getElementById('tools');
     const appendTool = toolContainer.append;
     toolContainer.append = (...children) => {
+      const result = appendTool.apply(toolContainer, children);
       if (children.some((child) => child.dataset?.tool === 'append-failure-tool')) throw new Error('intentional tool insertion failure');
-      return appendTool.apply(toolContainer, children);
+      return result;
     };
     window.failedToolInsertionRejected = false;
     try { window.paintZ.registerTool({ id: 'append-failure-tool', label: '插入失败扩展', select() {} }); }
@@ -2113,18 +2114,89 @@ try {
   const documentedToolKeys = await page.locator('#help-dialog dt').evaluateAll((terms) => terms.flatMap((term) => term.textContent.split(' / ')).filter((key) => /^[A-Z]$/.test(key)));
   const advertisedToolKeys = await page.locator('#tools [data-tool]').evaluateAll((buttons) => buttons.flatMap((button) => button.title.match(/\(([A-Z])\)$/)?.[1] ?? []));
   for (const key of advertisedToolKeys) assert.ok(documentedToolKeys.includes(key), `Keyboard help includes the advertised ${key} tool shortcut`);
+  const toolShortcutAttributes = await page.locator('#tools [data-tool]').evaluateAll((buttons) => Object.fromEntries(buttons.map((button) => [button.dataset.tool, button.getAttribute('aria-keyshortcuts')])));
+  assert.equal(await page.locator('#tools [data-tool]').count(), 24, 'each built-in tool has exactly one button');
+  assert.deepEqual(toolShortcutAttributes, {
+    stroke: 'B', pencil: 'P', erase: 'E', picker: 'K', flood: 'F', gradient: 'G',
+    line: null, rectangle: null, ellipse: null, select_rectangle: 'S', select_ellipse: null,
+    select_lasso: 'L', select_wand: 'W', text: 'T', clone_stamp: 'C', heal: null,
+    smudge: null, dodge: 'O U', liquify: 'Q', move_pixels: 'M', move_selection: 'V',
+    perspective: null, grid_warp: null, hand: 'H',
+  }, 'every built-in tool exposes its own shortcuts or omits the attribute when unbound');
   assert.ok(await page.locator('#help-dialog').getByText('+ / = / - / 0', { exact: true }).isVisible(), 'Keyboard help lists zoom and fit shortcuts');
   assert.ok(await page.locator('#help-dialog').getByText('放大 / 缩小 / 适应窗口', { exact: true }).isVisible(), 'Keyboard help explains zoom and fit shortcuts');
   assert.ok(await page.locator('#help-dialog').getByText('图层列表', { exact: true }).isVisible(), 'Keyboard help lists the layer-list navigation shortcuts');
   assert.ok(await page.locator('#help-dialog').getByText('↑ / ↓ 切换；Home / End 跳到最上 / 最下层；Enter / 空格 选中', { exact: true }).isVisible(), 'Keyboard help explains the layer-list navigation keys');
   await page.locator('#help-dialog button').click();
-  for (const [key, tool] of [['q', 'liquify'], ['v', 'move_selection']]) {
+  for (const toolId of ['constructor', 'toString', '__proto__']) {
+    await page.evaluate((id) => {
+      window.unregisterInheritedNameExtension = window.paintZ.registerTool({ id, label: id, select() {} });
+    }, toolId);
+    const extensionButton = page.locator(`[data-tool="${toolId}"]`);
+    assert.equal(await extensionButton.count(), 1, 'inherited object property names remain valid extension IDs');
+    assert.equal(await extensionButton.getAttribute('aria-keyshortcuts'), null, 'inherited names do not introduce shortcut aliases');
+    await extensionButton.click();
+    assert.equal(await page.evaluate(() => window.paintZ.getTool()), toolId, 'extensions with inherited names remain selectable');
+    await page.evaluate(() => window.unregisterInheritedNameExtension());
+    assert.equal(await extensionButton.count(), 0, 'extensions with inherited names unregister cleanly');
+  }
+  for (const [key, tool] of [['q', 'liquify'], ['v', 'move_selection'], ['o', 'dodge'], ['u', 'dodge']]) {
     await page.locator('[data-tool="stroke"]').click();
     await page.evaluate(() => document.activeElement.blur());
     await page.keyboard.press(key);
     assert.equal(await page.locator(`[data-tool="${tool}"]`).getAttribute('aria-pressed'), 'true', `The documented ${key.toUpperCase()} shortcut selects ${tool}`);
     assert.equal(await page.evaluate(() => window.paintZ.getTool()), tool, 'The selected tool state matches the toolbox');
   }
+  await page.evaluate(() => {
+    window.unregisterShortcutExtension = window.paintZ.registerTool({ id: 'shortcut-extension-tool', label: '快捷键扩展', shortcut: '  Y  ', select() {} });
+    window.unregisterUnshortcutExtension = window.paintZ.registerTool({ id: 'unshortcut-extension-tool', label: '无快捷键扩展', select() {} });
+    window.unregisterBlankShortcutExtension = window.paintZ.registerTool({ id: 'blank-shortcut-extension-tool', label: '空白快捷键扩展', shortcut: '   ', select() {} });
+  });
+  assert.equal(await page.locator('[data-tool="shortcut-extension-tool"]').getAttribute('aria-keyshortcuts'), 'Y', 'extension tool shortcut is exposed to assistive technology');
+  assert.equal(await page.locator('[data-tool="shortcut-extension-tool"]').getAttribute('title'), '快捷键扩展 (Y)', 'extension tool title shows the trimmed shortcut token');
+  assert.equal(await page.locator('[data-tool="unshortcut-extension-tool"]').getAttribute('aria-keyshortcuts'), null, 'extension tools without a shortcut omit aria-keyshortcuts');
+  assert.equal(await page.locator('[data-tool="blank-shortcut-extension-tool"]').getAttribute('aria-keyshortcuts'), null, 'whitespace-only extension shortcuts are treated as absent');
+  assert.equal(await page.locator('[data-tool="blank-shortcut-extension-tool"]').getAttribute('title'), '空白快捷键扩展', 'whitespace-only extension shortcuts do not appear in the tool title');
+  for (const [label, shortcut] of [['multi', 'Y Z'], ['modifier', 'Control+Y'], ['reserved-x', 'X'], ['reserved-zoom', '0'], ['reserved-brackets', '['], ['reserved-delete', 'Delete'], ['reserved-space', 'Space']]) {
+    const rejected = await page.evaluate(([id, value]) => {
+      try { window.paintZ.registerTool({ id, label: '拒绝', shortcut: value, select() {} }); return false; }
+      catch (error) { return error instanceof TypeError; }
+    }, [`rejected-${label}`, shortcut]);
+    assert.equal(rejected, true, `extension shortcut ${label} is rejected with TypeError`);
+  }
+  for (const [label, shortcut, key, expected] of [['builtin', 'B', 'b', 'stroke'], ['alias', 'U', 'u', 'dodge']]) {
+    const id = `collision-${label}-tool`;
+    await page.evaluate(([toolId, value]) => { window[`unregister-${toolId}`] = window.paintZ.registerTool({ id: toolId, label: '冲突', shortcut: value, select() {} }); }, [id, shortcut]);
+    assert.equal(await page.locator(`[data-tool="${id}"]`).getAttribute('aria-keyshortcuts'), null, `extensions do not advertise keys already claimed by a ${label} shortcut`);
+    assert.equal(await page.locator(`[data-tool="${id}"]`).getAttribute('title'), '冲突', `extensions do not show a claimed ${label} shortcut in the tool title`);
+    await page.locator('[data-tool="stroke"]').click();
+    await page.evaluate(() => document.activeElement.blur());
+    await page.keyboard.press(key);
+    assert.equal(await page.evaluate(() => window.paintZ.getTool()), expected, `a claimed ${label} shortcut keeps selecting its original tool`);
+    await page.evaluate(([toolId]) => window[`unregister-${toolId}`](), [id]);
+  }
+  await page.evaluate(() => {
+    window.unregisterFirstCollision = window.paintZ.registerTool({ id: 'first-extension-collision-tool', label: '第一个冲突', shortcut: 'Z', select() {} });
+    window.unregisterSecondCollision = window.paintZ.registerTool({ id: 'second-extension-collision-tool', label: '第二个冲突', shortcut: 'Z', select() {} });
+  });
+  assert.equal(await page.locator('[data-tool="first-extension-collision-tool"]').getAttribute('aria-keyshortcuts'), 'Z', 'the first extension owns a duplicate shortcut');
+  assert.equal(await page.locator('[data-tool="second-extension-collision-tool"]').getAttribute('aria-keyshortcuts'), null, 'the later duplicate extension is not advertised initially');
+  await page.evaluate(() => window.unregisterFirstCollision());
+  assert.equal(await page.locator('[data-tool="second-extension-collision-tool"]').getAttribute('aria-keyshortcuts'), 'Z', 'shortcut metadata is refreshed when the first extension is removed');
+  await page.locator('[data-tool="stroke"]').click();
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press('z');
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'second-extension-collision-tool', 'the remaining extension receives the released shortcut');
+  await page.evaluate(() => window.unregisterSecondCollision());
+  await page.locator('[data-tool="stroke"]').click();
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press('y');
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'shortcut-extension-tool', 'A registered extension shortcut selects the extension tool');
+  await page.evaluate(() => { window.unregisterShortcutExtension(); window.unregisterUnshortcutExtension(); window.unregisterBlankShortcutExtension(); });
+  await page.locator('[data-tool="stroke"]').click();
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press('y');
+  assert.equal(await page.evaluate(() => window.paintZ.getTool()), 'stroke', 'Unregistering an extension removes its shortcut binding');
   await command({ op: 'new', width: 32, height: 32 });
   await command({ op: 'rectangle', right: 16, bottom: 16, filled: true, color: '#d23e36' });
   const gridBounds = await page.locator('#overlay').boundingBox();

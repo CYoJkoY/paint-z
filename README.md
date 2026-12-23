@@ -327,6 +327,18 @@ selected tool. Event listener failures are reported but do not roll back the
 event's state change. This is a same-origin JavaScript API, not a security
 sandbox.
 
+Every tool button with a shortcut advertises it through `aria-keyshortcuts`
+using the space-separated form: built-in tools (including both `O U` aliases on
+the tonal tool) and extension tools registered with a non-empty `shortcut`
+string whose actual bound key belongs to that extension. Extension `shortcut`
+values must be a single unmodified key character (not a modifier combination,
+reserved editor key, or whitespace-separated list); whitespace-only extension
+shortcuts are treated as absent. Extension shortcuts activate the tool while
+the extension is registered, following the same first-match rule as built-in
+tools: keys already claimed by a built-in tool or alias are not advertised or
+rebound for an extension, and every binding is removed when the extension is
+unregistered.
+
 ## Architecture
 
 See `docs/ARCHITECTURE.md`. In short:

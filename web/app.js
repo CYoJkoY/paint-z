@@ -61,6 +61,41 @@ const tools = [
   ['ellipse', '椭圆', '', '○'], ['select_rectangle', '矩形选区', 'S', '▧'], ['select_ellipse', '椭圆选区', '', '◌'], ['select_lasso', '套索', 'L', '⌁'],
   ['select_wand', '魔棒', 'W', '\u2727'], ['text', '文字', 'T', 'T'], ['clone_stamp', '仿制图章', 'C', '\u265F'], ['heal', '修复画笔', '', '\u271A'], ['smudge', '涂抹', '', '≈'], ['dodge', '明暗', 'O', '◐'], ['liquify', '液化', 'Q', '◈'], ['move_pixels', '移动像素', 'M', '↔'], ['move_selection', '移动选区', 'V', '⬚'], ['perspective', '透视变形', '', '◇'], ['grid_warp', '网格变形', '', '▦'], ['hand', '抓手', 'H', '\u270B'],
 ];
+const toolShortcutAliases = { dodge: ['O', 'U'] };
+const reservedShortcutKeys = new Set(['x', '[', ']', '+', '=', '-', '0', 'delete', 'backspace']);
+const toolShortcutKeys = new Map();
+function shortcutTokens(shortcut) {
+  return shortcut.trim().split(/\s+/).filter(Boolean);
+}
+function isReservedShortcutToken(token) {
+  return token.length !== 1 || reservedShortcutKeys.has(token.toLowerCase());
+}
+function rebuildToolShortcutKeys() {
+  toolShortcutKeys.clear();
+  for (const [id, , shortcut] of tools) {
+    for (const token of shortcutTokens(shortcut)) {
+      const key = token.toLowerCase();
+      if (!toolShortcutKeys.has(key)) toolShortcutKeys.set(key, id);
+    }
+  }
+  for (const [id, aliases] of Object.entries(toolShortcutAliases)) for (const alias of aliases) toolShortcutKeys.set(alias.toLowerCase(), id);
+}
+rebuildToolShortcutKeys();
+function advertisedShortcutTokens(id, shortcut) {
+  const aliases = Object.hasOwn(toolShortcutAliases, id) ? toolShortcutAliases[id] : [];
+  const tokens = aliases.length ? [...aliases] : shortcutTokens(shortcut);
+  return tokens.filter((token) => toolShortcutKeys.get(token.toLowerCase()) === id);
+}
+function refreshExtensionToolButtons() {
+  for (const extension of toolExtensions) {
+    const button = toolsElement?.querySelector(`[data-tool="${CSS.escape(extension.id)}"]`);
+    if (!button) continue;
+    const shortcutKeys = advertisedShortcutTokens(extension.id, extension.shortcut ?? '');
+    button.title = `${extension.label}${shortcutKeys.length ? ` (${shortcutKeys.join(' ')})` : ''}`;
+    if (shortcutKeys.length) button.setAttribute('aria-keyshortcuts', shortcutKeys.join(' '));
+    else button.removeAttribute('aria-keyshortcuts');
+  }
+}
 const brushPathTools = new Set(['stroke', 'pencil', 'erase', 'clone_stamp', 'heal', 'smudge', 'dodge', 'burn', 'liquify']);
 const liveStrokeTools = new Set(['stroke', 'pencil', 'erase']);
 const blendNames = {
@@ -99,10 +134,22 @@ window.paintZ = {
     const optionalStrings = ['shortcut', 'icon', 'status', 'cursor'];
     if (typeof definition?.id !== 'string' || !definition.id || typeof definition.label !== 'string' || !definition.label.trim() || typeof definition.select !== 'function' || (options !== null && options !== undefined && typeof options !== 'function' && !(options instanceof Node)) || (definition.dispose !== null && definition.dispose !== undefined && typeof definition.dispose !== 'function') || optionalStrings.some((key) => definition[key] !== null && definition[key] !== undefined && typeof definition[key] !== 'string')) throw new TypeError('工具扩展需要字符串 id、非空 label 和 select()；options 必须是 DOM 节点或创建函数，dispose 必须是函数，可选显示字段必须是字符串');
     if (tools.some(([id]) => id === definition.id) || toolExtensions.some((item) => item.id === definition.id)) throw new Error(`工具 ${definition.id} 已存在`);
-    const toolEntry = [definition.id, definition.label, definition.shortcut ?? '', definition.icon ?? '◆'];
-    addToolButton(toolsElement, toolEntry);
+    const shortcut = definition.shortcut ?? '';
+    const shortcutKeyTokens = shortcutTokens(shortcut);
+    if (shortcutKeyTokens.length > 1 || shortcutKeyTokens.some(isReservedShortcutToken)) throw new TypeError('工具扩展 shortcut 必须是单个未保留的按键，且不能包含修饰键或空格分隔的多个按键');
+    const toolEntry = [definition.id, definition.label, shortcut, definition.icon ?? '◆'];
     toolExtensions.push(definition);
     tools.push(toolEntry);
+    rebuildToolShortcutKeys();
+    try {
+      addToolButton(toolsElement, toolEntry);
+    } catch (error) {
+      toolsElement.querySelector(`[data-tool="${CSS.escape(definition.id)}"]`)?.remove();
+      toolExtensions.pop();
+      tools.pop();
+      rebuildToolShortcutKeys();
+      throw error;
+    }
     if (wasm && pendingExtensionTool === definition.id && currentTool === 'stroke') {
       const previousApplyingPreferences = applyingPreferences;
       applyingPreferences = true;
@@ -116,6 +163,8 @@ window.paintZ = {
       toolExtensions.splice(index, 1);
       const toolIndex = tools.findIndex(([id]) => id === definition.id);
       if (toolIndex >= 0) tools.splice(toolIndex, 1);
+      rebuildToolShortcutKeys();
+      refreshExtensionToolButtons();
       toolsElement.querySelector(`[data-tool="${CSS.escape(definition.id)}"]`)?.remove();
       if (mountedExtensionOptions?.definition === definition) clearExtensionOptions();
       if (currentTool === definition.id) selectTool('stroke');
@@ -1770,8 +1819,11 @@ function applyPreferences() {
 function addToolButton(parent, [tool, name, shortcut, icon], tonal = false) {
   const button = document.createElement('button');
   button.dataset.tool = tool;
-  button.title = `${name}${shortcut ? ` (${shortcut})` : ''}`;
+  const shortcutKeys = advertisedShortcutTokens(tool, shortcut);
+  const shortcutLabel = shortcutKeys.join(' ');
+  button.title = `${name}${shortcutLabel ? ` (${shortcutLabel})` : ''}`;
   button.setAttribute('aria-label', name);
+  if (shortcutKeys.length) button.setAttribute('aria-keyshortcuts', shortcutKeys.join(' '));
   if (tonal) {
     const symbol = document.createElement('span');
     symbol.className = 'tool-symbol';
@@ -1783,7 +1835,11 @@ function addToolButton(parent, [tool, name, shortcut, icon], tonal = false) {
     button.append(symbol, label);
   } else button.textContent = icon;
   button.onclick = () => selectTool(tool);
-  parent.append(button);
+  try { parent.append(button); }
+  catch (error) {
+    button.remove();
+    throw error;
+  }
 }
 
 const toolsElement = element('tools');
@@ -2045,8 +2101,7 @@ window.addEventListener('keydown', (event) => {
   else if (key === '+' || key === '=') setZoom(zoom * 1.25);
   else if (key === '-') setZoom(zoom / 1.25);
   else if (key === '0') element('fit').click();
-  else if (key === 'u') selectTool('dodge');
-  else { const tool = tools.find((entry) => entry[2].toLowerCase() === key); if (tool) selectTool(tool[0]); }
+  else if (toolShortcutKeys.has(key)) selectTool(toolShortcutKeys.get(key));
 });
 window.addEventListener('keyup', (event) => {
   if (event.code !== 'Space') return;

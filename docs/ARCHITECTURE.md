@@ -744,6 +744,16 @@ child layers are no longer separately editable in Paint.NET.
   `disconnectedCallback` are reported by the browser itself, but cleanup still
   completes and is not skipped. This API runs in the page's JavaScript context
   and does not isolate extensions from the document or editor state.
+  Tool buttons with a shortcut expose it through `aria-keyshortcuts` in the
+  space-separated form (the tonal tool advertises `O U`), including extension
+  tools whose `shortcut` actually resolves to that extension. Extension
+  `shortcut` values must be a single unmodified key character and are rejected
+  with `TypeError` when they are reserved editor keys, modifier combinations,
+  or whitespace-separated lists. Extension shortcuts select the extension from
+  the keyboard while registered; keys already claimed by a built-in tool or
+  alias are not advertised or rebound, all bindings are dropped on
+  unregistration, and the lookup is rebuilt whenever an extension is registered
+  or removed while keeping the first tool for a given key.
 
 ## Error handling and testing
 
