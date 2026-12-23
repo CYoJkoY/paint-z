@@ -1171,6 +1171,7 @@ overlay.addEventListener('pointerdown', (event) => {
   if (event.button === 1) {
     event.preventDefault();
     if (!wasm || gesture) return;
+    if (spaceDown) spacePanStarted = true;
     overlay.setPointerCapture(event.pointerId);
     gesture = { pan: true, pointer: event.pointerId, pointerType: event.pointerType, button: event.button, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
     overlay.style.cursor = 'grabbing';

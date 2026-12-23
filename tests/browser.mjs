@@ -497,6 +497,24 @@ try {
     await page.locator('#zoom').selectOption(scrollableZoom);
     await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
   }
+  const middlePanButton = page.locator('#zoom-in');
+  await middlePanButton.click();
+  await middlePanButton.focus();
+  await middlePanButton.evaluate((node) => {
+    window.panButtonClicks = 0;
+    node.addEventListener('click', () => window.panButtonClicks++);
+  });
+  const middlePanBefore = await viewportScroll();
+  await page.keyboard.down('Space');
+  await page.mouse.move(bounds.x + 100, bounds.y + 100);
+  await page.mouse.down({ button: 'middle' });
+  await page.mouse.move(bounds.x + 80, bounds.y + 80, { steps: 4 });
+  await page.mouse.up({ button: 'middle' });
+  await page.keyboard.up('Space');
+  const middlePanAfter = await viewportScroll();
+  assert.ok(middlePanAfter[0] > middlePanBefore[0] && middlePanAfter[1] > middlePanBefore[1], 'Space-held middle-drag pans the canvas');
+  assert.equal(await page.evaluate(() => window.panButtonClicks), 0, 'Space-held middle-drag does not activate the focused button');
+  await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
   for (const tool of ['stroke', 'perspective']) {
     await page.locator(`[data-tool="${tool}"]`).click();
     await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
