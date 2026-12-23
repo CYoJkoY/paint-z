@@ -462,6 +462,41 @@ try {
     assert.equal(await page.evaluate(() => window.panCanvasWrites), 0, 'A clean Space-drag does not rewrite committed canvas pixels');
     await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
   }
+  await page.locator('[data-tool="stroke"]').click();
+  for (const { selector, drags } of [
+    { selector: '#zoom-in', drags: 1 },
+    { selector: '[data-tool="dodge"]', drags: 2 },
+  ]) {
+    const button = page.locator(selector);
+    await button.click();
+    await button.evaluate((node) => {
+      window.panButtonClicks = 0;
+      node.addEventListener('click', () => window.panButtonClicks++, { once: true });
+    });
+    const beforeZoom = await page.locator('#zoom').inputValue();
+    const historyId = (await state()).history_id;
+    const bounds = await page.locator('#overlay').boundingBox();
+    for (let dragIndex = 0; dragIndex < drags; dragIndex++) {
+      const beforeDrag = await viewportScroll();
+      await page.keyboard.down('Space');
+      await page.mouse.move(bounds.x + 100, bounds.y + 100);
+      await page.mouse.down();
+      await page.mouse.move(bounds.x + 80, bounds.y + 80, { steps: 4 });
+      await page.mouse.up();
+      await page.keyboard.up('Space');
+      const afterDrag = await viewportScroll();
+      assert.ok(afterDrag[0] > beforeDrag[0] && afterDrag[1] > beforeDrag[1], `Space-drag ${dragIndex + 1} pans after clicking ${selector}`);
+      assert.equal((await state()).history_id, historyId, 'Space-drag does not paint or add history');
+      assert.equal(await page.evaluate(() => window.panButtonClicks), 0, 'Space-drag does not also activate the focused button');
+      assert.equal(await page.locator('#zoom').inputValue(), beforeZoom, 'Releasing Space after a pan does not change zoom');
+      await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforeDrag);
+    }
+    await button.focus();
+    await page.keyboard.press('Space');
+    assert.equal(await page.evaluate(() => window.panButtonClicks), 1, 'Space without a drag still activates the button');
+    await page.locator('#zoom').selectOption(scrollableZoom);
+    await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);
+  }
   for (const tool of ['stroke', 'perspective']) {
     await page.locator(`[data-tool="${tool}"]`).click();
     await page.evaluate(([left, top]) => document.getElementById('viewport').scrollTo(left, top), beforePan);

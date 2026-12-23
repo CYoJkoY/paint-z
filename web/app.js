@@ -21,7 +21,7 @@ let rulerLayoutKey = null;
 let currentTool = 'stroke';
 let gesture = null;
 let spaceDown = false;
-let pointerFocusedTool = null;
+let spacePanStarted = false;
 let dirty = false;
 let documentName = '未命名';
 const documentMessages = { full: '已达到文档数量上限，请先关闭一个标签', empty: '文件内容为空', changed: '当前文档已切换，请重新导入图层' };
@@ -1182,6 +1182,7 @@ overlay.addEventListener('pointerdown', (event) => {
   const tonalBurn = tonalDirection && (event.button === 2 || event.button === 5 || (event.button === 0 && event.altKey));
   const start = point(event);
   if (spaceDown || currentTool === 'hand') {
+    if (spaceDown) spacePanStarted = true;
     overlay.setPointerCapture(event.pointerId);
     gesture = { pan: true, pointer: event.pointerId, pointerType: event.pointerType, button: event.button, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
     overlay.style.cursor = 'grabbing';
@@ -2020,19 +2021,14 @@ viewport.addEventListener('dragover', (event) => event.preventDefault());
 viewport.addEventListener('drop', (event) => { event.preventDefault(); importAsLayer = event.shiftKey; openFile(event.dataTransfer.files[0]); });
 window.addEventListener('beforeunload', (event) => { if (dirty || documents.some((item) => item.dirty)) { event.preventDefault(); event.returnValue = ''; } });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') persistSession(); });
-window.addEventListener('blur', () => { spaceDown = false; endGesture(null, true); emitExtensionEvent('blur'); });
-document.addEventListener('pointerdown', (event) => { pointerFocusedTool = event.target.closest?.('[data-tool]') ?? null; }, true);
+window.addEventListener('blur', () => { spaceDown = false; spacePanStarted = false; endGesture(null, true); emitExtensionEvent('blur'); });
 window.addEventListener('keydown', (event) => {
   if (!wasm || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName) || document.querySelector('dialog[open]')) return;
   if (event.target.isContentEditable || event.target.closest?.('[tabindex]')) return;
-  if (event.key === 'Tab') pointerFocusedTool = null;
   if (event.key === 'Escape') { endGesture(null, true); return; }
   if (event.code === 'Space') {
-    const focusedTool = event.target.closest?.('[data-tool]');
-    const nativeControl = event.target.matches?.('button, a, summary, [role="button"]');
-    if (nativeControl && (!focusedTool || focusedTool !== pointerFocusedTool)) return;
-    event.preventDefault();
     spaceDown = true;
+    if (spacePanStarted || !event.target.matches?.('button, a, summary, [role="button"]')) event.preventDefault();
     return;
   }
   const key = event.key.toLowerCase();
@@ -2050,7 +2046,12 @@ window.addEventListener('keydown', (event) => {
   else if (key === 'u') selectTool('dodge');
   else { const tool = tools.find((entry) => entry[2].toLowerCase() === key); if (tool) selectTool(tool[0]); }
 });
-window.addEventListener('keyup', (event) => { if (event.code === 'Space') spaceDown = false; });
+window.addEventListener('keyup', (event) => {
+  if (event.code !== 'Space') return;
+  if (spacePanStarted) event.preventDefault();
+  spaceDown = false;
+  spacePanStarted = false;
+}, true);
 
 try {
   const response = await fetch('paint-z.wasm');
