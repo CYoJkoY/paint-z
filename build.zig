@@ -37,35 +37,66 @@ pub fn build(builder: *std.Build) void {
     test_step.dependOn(&cli_tests.step);
     const frontend_tests = builder.addRunArtifact(builder.addTest(.{ .root_module = frontend_module }));
     test_step.dependOn(&frontend_tests.step);
-    const wasm_optimize = builder.option(std.builtin.Optimize, "wasm-optimize", "Browser WebAssembly optimization mode; safe enables runtime safety checks") orelse .fast;
-    const wasm_target = builder.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
-    const wasm_core = builder.createModule(.{
-        .root_source_file = builder.path("src/root.zig"),
-        .target = wasm_target,
-        .optimize = wasm_optimize,
-    });
-    const wasm_frontend = builder.createModule(.{
-        .root_source_file = builder.path("src/frontend.zig"),
-        .target = wasm_target,
-        .optimize = wasm_optimize,
-        .imports = &.{.{ .name = "paintz", .module = wasm_core }},
-    });
-    const wasm = builder.addExecutable(.{
-        .name = "paint-z",
+    const library = builder.addLibrary(.{
+        .name = "paintz",
+        .linkage = .dynamic,
         .root_module = builder.createModule(.{
-            .root_source_file = builder.path("src/web.zig"),
-            .target = wasm_target,
-            .optimize = wasm_optimize,
-            .imports = &.{ .{ .name = "paintz", .module = wasm_core }, .{ .name = "frontend", .module = wasm_frontend } },
+            .root_source_file = builder.path("src/c_api.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{ .{ .name = "paintz", .module = core }, .{ .name = "frontend", .module = frontend_module }, .{ .name = "build_options", .module = build_options.createModule() } },
         }),
     });
-    wasm.entry = .disabled;
-    wasm.rdynamic = true;
-    wasm.export_memory = true;
-    wasm.stack_size = 4 * 1024 * 1024;
-    const web_step = builder.step("web", "Build the browser editor and Zig WebAssembly core");
-    web_step.dependOn(&builder.addInstallFileWithDir(wasm.getEmittedBin(), .{ .custom = "web" }, "paint-z.wasm").step);
-    inline for (.{ "index.html", "app.js", "curve-editor.js", "history-layout.js", "histogram.js", "selection-outline.js", "style.css", "preview-worker.js" }) |file| {
-        web_step.dependOn(&builder.addInstallFileWithDir(builder.path("web/" ++ file), .{ .custom = "web" }, file).step);
+    builder.installArtifact(library);
+    builder.installFile("include/paint-z.h", "include/paint-z.h");
+    const abi_test = builder.addExecutable(.{ .name = "c-abi-test", .root_module = builder.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }) });
+    abi_test.root_module.addCSourceFile(.{ .file = builder.path("tests/c_api.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
+    abi_test.root_module.addIncludePath(builder.path("include"));
+    abi_test.root_module.linkLibrary(library);
+    const abi_run = builder.addRunArtifact(abi_test);
+    test_step.dependOn(&abi_run.step);
+    const api_translate = builder.addTranslateC(.{
+        .root_source_file = builder.path("include/paint-z.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const gui_module = builder.createModule(.{
+        .root_source_file = builder.path("src/native/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "paint_z_api", .module = api_translate.createModule() }},
+    });
+    if (target.result.os.tag == .windows) {
+        const win32_translate = builder.addTranslateC(.{
+            .root_source_file = builder.path("src/native/win32.h"),
+            .target = target,
+            .optimize = optimize,
+        });
+        win32_translate.defineCMacro("WIN32_LEAN_AND_MEAN", "1");
+        gui_module.addImport("win32", win32_translate.createModule());
     }
+    const gui = builder.addExecutable(.{
+        .name = "paint-z-gui",
+        .root_module = gui_module,
+    });
+    gui.root_module.addIncludePath(builder.path("include"));
+    gui.root_module.linkLibrary(library);
+    switch (target.result.os.tag) {
+        .windows => {
+            gui.root_module.linkSystemLibrary("user32", .{});
+            gui.root_module.linkSystemLibrary("gdi32", .{});
+        },
+        .linux => gui.root_module.addRPathSpecial("$ORIGIN/../lib"),
+        else => @panic("The native UI supports Windows and Linux only"),
+    }
+    builder.installArtifact(gui);
+    const gui_tests = builder.addRunArtifact(builder.addTest(.{ .root_module = gui_module }));
+    test_step.dependOn(&gui_tests.step);
+    const gui_run = builder.addRunArtifact(gui);
+    gui_run.addPassthruArgs();
+    builder.step("gui", "Run the native painting workspace").dependOn(&gui_run.step);
+    const smoke = builder.addRunArtifact(gui);
+    smoke.addArg("--smoke-test");
+    builder.step("smoke", "Exercise the native UI and shared library without a display").dependOn(&smoke.step);
 }

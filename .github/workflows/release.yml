@@ -9,7 +9,8 @@ on:
       - '.github/workflows/release.yml'
       - 'build.zig'
       - 'build.zig.zon'
-      - 'desktop/**'
+      - 'src/**'
+      - 'include/**'
 
 permissions:
   contents: read
@@ -56,173 +57,40 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
-      - name: Build executable
+      - name: Build native CLI, GUI and C ABI library
         run: zig build -Dtarget=${{ matrix.target }} --release=safe
-      - name: Package executable
+      - name: Package native binaries
         env:
           TAG: ${{ needs.version.outputs.tag }}
         run: |
-          binary=paint-z
-          if [[ '${{ matrix.target }}' == *-windows ]]; then binary=paint-z.exe; fi
-          if [[ '${{ matrix.target }}' == x86_64-linux-gnu ]]; then
-            [[ "$(zig-out/bin/paint-z --version)" == "paint-z ${TAG#v}" ]]
+          package="paint-z-${{ matrix.artifact }}-$TAG"
+          mkdir -p "stage/$package/bin" "stage/$package/lib" "stage/$package/include"
+          if [[ '${{ matrix.target }}' == *-windows ]]; then
+            cp zig-out/bin/paint-z.exe zig-out/bin/paint-z-gui.exe zig-out/bin/paintz.dll "stage/$package/bin/"
+            cp zig-out/lib/paintz.lib "stage/$package/lib/"
+          else
+            cp zig-out/bin/paint-z zig-out/bin/paint-z-gui "stage/$package/bin/"
+            cp zig-out/lib/libpaintz.so "stage/$package/lib/"
           fi
-          tar -czf "paint-z-${{ matrix.artifact }}-$TAG.tar.gz" LICENSE README.md -C zig-out/bin "$binary"
-          tar -tzf "paint-z-${{ matrix.artifact }}-$TAG.tar.gz" | grep -Fx "$binary"
+          cp zig-out/include/paint-z.h "stage/$package/include/"
+          cp LICENSE README.md "stage/$package/"
+          tar -czf "$package.tar.gz" -C "stage/$package" LICENSE README.md bin lib include
+          tar -tzf "$package.tar.gz" > "contents-$package.txt"
+          grep -Fx "include/paint-z.h" "contents-$package.txt" >/dev/null
+          if [[ '${{ matrix.target }}' == *-windows ]]; then
+            grep -Fx "lib/paintz.lib" "contents-$package.txt" >/dev/null
+          else
+            grep -Fx "lib/libpaintz.so" "contents-$package.txt" >/dev/null
+          fi
       - uses: actions/upload-artifact@v6
         with:
           name: paint-z-${{ matrix.artifact }}-${{ needs.version.outputs.tag }}
           path: paint-z-*.tar.gz
           if-no-files-found: error
 
-  desktop:
-    needs: version
-    name: Desktop ${{ matrix.name }}
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: windows-x64
-            runner: windows-latest
-            platform: win
-            arch: x64
-          - name: linux-x64
-            runner: ubuntu-latest
-            platform: linux
-            arch: x64
-    steps:
-      - uses: actions/checkout@v5
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: ${{ env.ZIG_VERSION }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - name: Build browser editor
-        run: zig build web
-      - name: Sync desktop package version and web resources
-        run: node desktop/prepare.mjs
-      - name: Install desktop dependencies
-        working-directory: desktop
-        run: |
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-          npm ci
-      - name: Build unpacked Windows app
-        if: matrix.platform == 'win'
-        working-directory: desktop
-        run: npx electron-builder --win --x64 --dir --publish never
-      - name: Smoke test Windows app
-        if: matrix.platform == 'win'
-        run: "& '${{ github.workspace }}\\desktop\\dist\\win-unpacked\\paint-z.exe' --smoke-test"
-      - name: Package Windows installers
-        if: matrix.platform == 'win'
-        working-directory: desktop
-        run: |
-          if (-not $env:CSC_LINK) {
-            Remove-Item Env:CSC_LINK -ErrorAction SilentlyContinue
-            Remove-Item Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
-          }
-          npx electron-builder --win nsis portable --x64 --publish never
-        env:
-          CSC_LINK: ${{ secrets.WINDOWS_CERTIFICATE }}
-          CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-      - name: Smoke test Windows installers
-        if: matrix.platform == 'win'
-        shell: pwsh
-        run: |
-          $portable = Get-ChildItem -Path 'desktop/dist' -Filter '*-portable.exe' | Select-Object -First 1
-          if (-not $portable) { throw 'Windows portable executable not found' }
-          $portableOut = Join-Path $env:RUNNER_TEMP 'portable.out.log'
-          $portableErr = Join-Path $env:RUNNER_TEMP 'portable.err.log'
-          $portableApp = Start-Process -FilePath $portable.FullName -ArgumentList '--smoke-test' -Wait -PassThru `
-            -RedirectStandardOutput $portableOut -RedirectStandardError $portableErr
-          Get-Content -LiteralPath $portableOut -ErrorAction SilentlyContinue | Write-Output
-          Get-Content -LiteralPath $portableErr -ErrorAction SilentlyContinue | Write-Output
-          if ($portableApp.ExitCode -ne 0) {
-            throw "Windows portable smoke test failed with exit code $($portableApp.ExitCode)"
-          }
-          $portableData = Join-Path $portable.DirectoryName 'paint-z-data'
-          if (-not (Test-Path -LiteralPath $portableData)) {
-            throw "Portable data directory was not created beside the executable: $portableData"
-          }
-
-          $setup = Get-ChildItem -Path 'desktop/dist' -Filter '*-setup.exe' | Select-Object -First 1
-          if (-not $setup) { throw 'Windows setup installer not found' }
-          $installer = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
-          if ($installer.ExitCode -ne 0) {
-            throw "Windows setup failed with exit code $($installer.ExitCode)"
-          }
-          $shortcut = Get-ChildItem -Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs') -Recurse -Filter '*paint-z*.lnk' -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $shortcut) { throw 'Windows Start Menu shortcut was not created' }
-          $shell = New-Object -ComObject WScript.Shell
-          $installed = $shell.CreateShortcut($shortcut.FullName).TargetPath
-          if (-not (Test-Path -LiteralPath $installed)) {
-            throw "Installed executable not found: $installed"
-          }
-          $installedOut = Join-Path $env:RUNNER_TEMP 'installed.out.log'
-          $installedErr = Join-Path $env:RUNNER_TEMP 'installed.err.log'
-          $installedApp = Start-Process -FilePath $installed -ArgumentList '--smoke-test' -Wait -PassThru `
-            -RedirectStandardOutput $installedOut -RedirectStandardError $installedErr
-          Get-Content -LiteralPath $installedOut -ErrorAction SilentlyContinue | Write-Output
-          Get-Content -LiteralPath $installedErr -ErrorAction SilentlyContinue | Write-Output
-          if ($installedApp.ExitCode -ne 0) {
-            throw "Installed Windows app smoke test failed with exit code $($installedApp.ExitCode)"
-          }
-      - name: Package Linux installers
-        if: matrix.platform == 'linux'
-        working-directory: desktop
-        run: npx electron-builder --linux AppImage deb --x64 --publish never
-      - name: Smoke test Linux packages
-        if: matrix.platform == 'linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          if ! command -v xvfb-run >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y xvfb
-          fi
-          appimage="$(find desktop/dist -maxdepth 1 -name '*.AppImage' -print -quit)"
-          test -n "$appimage"
-          chmod +x "$appimage"
-          APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a "$appimage" --no-sandbox --smoke-test
-          deb="$(find desktop/dist -maxdepth 1 -name '*.deb' -print -quit)"
-          test -n "$deb"
-          deb="$(realpath "$deb")"
-          dpkg-deb -c "$deb" > "$RUNNER_TEMP/paint-z-deb-contents.txt"
-          grep -E '/paint-z-desktop$' "$RUNNER_TEMP/paint-z-deb-contents.txt" >/dev/null
-          grep -E '/applications/.*\.desktop$' "$RUNNER_TEMP/paint-z-deb-contents.txt" >/dev/null
-          grep -E '/icons/.*paint-z-desktop\.png$' "$RUNNER_TEMP/paint-z-deb-contents.txt" >/dev/null
-          sudo apt-get update
-          sudo apt-get install -y "$deb"
-          package="$(dpkg-deb -f "$deb" Package)"
-          executable="$(readlink -f /usr/bin/paint-z-desktop)"
-          test -x "$executable"
-          desktop_file="$(dpkg-query -L "$package" | grep -E '/applications/.*\.desktop$' | head -n 1)"
-          test -f "$desktop_file"
-          xvfb-run -a "$executable" --no-sandbox --smoke-test
-      - name: Upload Windows desktop installers
-        if: matrix.platform == 'win'
-        uses: actions/upload-artifact@v6
-        with:
-          name: paint-z-desktop-${{ matrix.name }}-${{ needs.version.outputs.tag }}
-          path: |
-            desktop/dist/*-setup.exe
-            desktop/dist/*-portable.exe
-          if-no-files-found: error
-      - name: Upload Linux desktop packages
-        if: matrix.platform == 'linux'
-        uses: actions/upload-artifact@v6
-        with:
-          name: paint-z-desktop-${{ matrix.name }}-${{ needs.version.outputs.tag }}
-          path: |
-            desktop/dist/*.AppImage
-            desktop/dist/*.deb
-          if-no-files-found: error
-
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [version, build, desktop]
+    needs: [version, build]
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -236,16 +104,11 @@ jobs:
         run: |
           mkdir release-assets
           gh run download "$GITHUB_RUN_ID" --dir release-assets
-          version="${GITHUB_REF_NAME#v}"
           expected=(
             "paint-z-windows-x86_64-$GITHUB_REF_NAME.tar.gz"
             "paint-z-windows-aarch64-$GITHUB_REF_NAME.tar.gz"
             "paint-z-linux-x86_64-$GITHUB_REF_NAME.tar.gz"
             "paint-z-linux-aarch64-$GITHUB_REF_NAME.tar.gz"
-            "paint-z-$version-windows-x64-setup.exe"
-            "paint-z-$version-windows-x64-portable.exe"
-            "paint-z-$version-linux-x64.AppImage"
-            "paint-z-$version-linux-x64.deb"
           )
           missing=()
           assets=()

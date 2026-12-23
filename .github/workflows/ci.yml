@@ -11,7 +11,6 @@ permissions:
 
 env:
   ZIG_VERSION: 0.17.1
-  NODE_VERSION: 24
   PAINTNET_VERSION: 5.2.1
   CLASSIC_VERSION: 5.1.12
 
@@ -21,33 +20,41 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-python@v6
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          python-version: '3.13'
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 11.0.x
+          dotnet-version: |
+            8.0.x
+            11.0.x
       - name: Install pinned portable Paint.NET
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP "paint.net.$env:PAINTNET_VERSION.portable.x64.zip"
           $install = Join-Path $env:RUNNER_TEMP "paint.net-$env:PAINTNET_VERSION"
-          Invoke-WebRequest "https://github.com/paintdotnet/release/releases/download/v$env:PAINTNET_VERSION/paint.net.$env:PAINTNET_VERSION.portable.x64.zip" -OutFile $archive
+          gh release download "v$env:PAINTNET_VERSION" --repo paintdotnet/release --pattern "paint.net.$env:PAINTNET_VERSION.portable.x64.zip" --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'Paint.NET download failed' }
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '1796CA08747513530982F6F6A8BCA05327F399268253557604ABBE56F80ABB40') { throw 'Paint.NET archive hash mismatch' }
           Expand-Archive $archive $install
           "PAINTNET_DIR=$install" >> $env:GITHUB_ENV
       - name: Collect classic sample compile references
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           $name = "paint.net.$env:CLASSIC_VERSION.portable.x64.zip"
           $archive = Join-Path $env:RUNNER_TEMP $name
           $refs = Join-Path $env:RUNNER_TEMP 'classic-references'
-          Invoke-WebRequest "https://github.com/paintdotnet/release/releases/download/v$env:CLASSIC_VERSION/$name" -OutFile $archive
+          gh release download "v$env:CLASSIC_VERSION" --repo paintdotnet/release --pattern $name --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'Classic reference download failed' }
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne 'd5ae7043f2fb9d365b48dfe243a2aca1c74924de99b04b6445916c95354aefa3') { throw 'Classic reference archive hash mismatch' }
           Expand-Archive $archive $refs
           "CLASSIC_PDN_DIR=$refs" >> $env:GITHUB_ENV
       - name: Custom effect host tests
-        run: node tests/pdn-host.mjs
+        run: python -B tests/pdn_host.py
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
@@ -80,52 +87,62 @@ jobs:
           PAINTZ_DOTNET: dotnet
           PAINTZ_CLI: zig-out/bin/paint-z.exe
           PAINTZ_REQUIRE_PDN_SAMPLES: '1'
-        run: node tests/pdn-real.mjs
+        run: python -B tests/pdn_real.py
 
   verify:
-    runs-on: windows-latest
-    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: windows-x86_64
+          - os: ubuntu-latest
+            artifact: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-python@v6
         with:
-          node-version: ${{ env.NODE_VERSION }}
-      - name: Install Playwright
+          python-version: '3.13'
+      - name: Install X11 and Xvfb
+        if: matrix.os == 'ubuntu-latest'
         run: |
-          npm init -y
-          # web/*.js are browser ES modules; keep Node from treating them as CommonJS.
-          npm pkg set type=module
-          npm install --no-audit --no-fund playwright@1
-          npx playwright install chromium
+          sudo apt-get update
+          sudo apt-get install -y xvfb libx11-6
       - name: Format check
         run: zig fmt --check build.zig build.zig.zon src
       - name: Build
         run: zig build
       - name: Unit tests
         run: zig build test
-      - name: Build the browser editor
+      - name: Native UI smoke test
+        run: zig build smoke
+      - name: Verify installed artifacts (Windows)
+        if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
-          zig build web -Dwasm-optimize=safe
-          foreach ($file in 'index.html', 'app.js', 'curve-editor.js', 'histogram.js', 'selection-outline.js', 'style.css', 'preview-worker.js', 'paint-z.wasm') {
-            if (!(Test-Path "zig-out/web/$file")) { throw "zig build web did not install $file" }
+          foreach ($file in 'zig-out/bin/paint-z.exe', 'zig-out/bin/paint-z-gui.exe', 'zig-out/bin/paintz.dll', 'zig-out/lib/paintz.lib', 'zig-out/include/paint-z.h') {
+            if (!(Test-Path $file)) { throw "zig build did not install $file" }
           }
-      - name: Safety-enabled Wasm tests
-        run: node tests/wasm.mjs
-      - name: Build optimized browser editor
-        run: zig build web -Dwasm-optimize=fast
-      - name: Optimized Wasm tests
-        run: node tests/wasm.mjs
-      - name: Preview histogram tests
-        run: node tests/histogram.mjs
-      - name: Selection outline tests
-        run: node tests/selection-outline.mjs
-      - name: Browser tests
-        env:
-          PAINTZ_PLAYWRIGHT: ${{ github.workspace }}/node_modules/playwright
-        run: node tests/browser.mjs
-      - name: Wasm canvas benchmarks
-        run: node tests/benchmark.mjs
+          & ./zig-out/bin/paint-z.exe --version
+          $process = Start-Process -FilePath ./zig-out/bin/paint-z-gui.exe -ArgumentList '--window-smoke-test' -PassThru -WindowStyle Hidden
+          if (-not $process.WaitForExit(15000)) { $process.Kill(); throw 'native window smoke test timed out' }
+          if ($process.ExitCode -ne 0) { throw "native window smoke test exited $($process.ExitCode)" }
+      - name: Verify installed artifacts and window (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          for file in zig-out/bin/paint-z zig-out/bin/paint-z-gui zig-out/lib/libpaintz.so zig-out/include/paint-z.h; do
+            test -f "$file" || { echo "zig build did not install $file"; exit 1; }
+          done
+          ./zig-out/bin/paint-z --version
+          timeout 15 xvfb-run -a ./zig-out/bin/paint-z-gui --window-smoke-test
+      - name: Check native UI loads no browser runtime
+        shell: bash
+        run: |
+          if [ -d web ] || [ -d desktop ]; then echo 'web/ and desktop/ must not exist'; exit 1; fi
+          if [ -f src/web.zig ]; then echo 'src/web.zig must not exist'; exit 1; fi
+          if git ls-files | grep -E '\.(html|css|js|mjs|wasm)$' | grep -v '^assets/'; then echo 'browser runtime files must not be tracked'; exit 1; fi

@@ -2,6 +2,14 @@
 
 分析日期为 2026-12-16，目标版本为 `0.7.36`。上游能力按下列固定提交的 README、插件说明和相关源码核对；Paint.NET v5 API 另引用官方 SDK 示例。这里比较公开声明与代码结构，不把上游自报数量当作复测结果。
 
+> **Historical snapshot:** This comparison describes the 0.7.36 browser-era
+> architecture and is retained as a dated capability record, not as current
+> build guidance. Version 0.7.38 removes the HTML/JavaScript/CSS editor,
+> WebAssembly, Electron and web-server paths. The current product uses a Zig
+> core, the `paintz` shared library with a C ABI, the `paint-z` CLI and a native
+> Zig UI for Windows and Linux. See [the current architecture](ARCHITECTURE.md)
+> and [README](../README.md) for supported targets and verification commands.
+
 ## 结论
 
 paint-z 已有可复用的栅格编辑核心，但仍**不能称为达到 paint.rs 或 paint.c 的整体水平**。

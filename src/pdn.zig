@@ -573,7 +573,7 @@ test "process client validates success and rejects failed or malformed hosts" {
     var source = try Surface.init(std.testing.allocator, 2, 1);
     defer source.deinit();
     try source.set(0, 0, .{ .red = 12, .green = 34, .blue = 56, .alpha = 128 });
-    const options: Options = .{ .dotnet = "node", .host = "tests/pdn-fixture.mjs", .paint_net_directory = "unused", .plugin = "echo", .type_name = "Fixture" };
+    const options: Options = .{ .dotnet = "python", .host = "tests/pdn_fixture.py", .paint_net_directory = "unused", .plugin = "echo", .type_name = "Fixture" };
     var result = render(std.testing.allocator, std.testing.io, options, source) catch |err| switch (err) {
         error.FileNotFound => return error.SkipZigTest,
         else => return err,
@@ -602,8 +602,8 @@ test "process client sends selection ROI and clips output through feathered sele
     try selection.mask.set(1, 0, .{ .alpha = 128 });
     try selection.mask.set(3, 0, .{ .alpha = 255 });
     const options: Options = .{
-        .dotnet = "node",
-        .host = "tests/pdn-fixture.mjs",
+        .dotnet = "python",
+        .host = "tests/pdn_fixture.py",
         .paint_net_directory = "unused",
         .plugin = "invert-selection",
         .type_name = "Fixture",
@@ -638,7 +638,7 @@ test "selection ROI is the selection bounds and an empty selection skips the hos
 }
 
 test "describe returns validated property metadata and rejects mismatched responses" {
-    const options: Options = .{ .dotnet = "node", .host = "tests/pdn-fixture.mjs", .paint_net_directory = "unused", .plugin = "describe", .type_name = "Fixture" };
+    const options: Options = .{ .dotnet = "python", .host = "tests/pdn_fixture.py", .paint_net_directory = "unused", .plugin = "describe", .type_name = "Fixture" };
     const response = describe(std.testing.allocator, std.testing.io, options) catch |err| switch (err) {
         error.FileNotFound => return error.SkipZigTest,
         else => return err,
@@ -663,8 +663,8 @@ test "process deadline covers blocked input and closed output before exit" {
     defer source.deinit();
     for ([_][]const u8{ "no-input", "closed-output" }) |mode| {
         const options: Options = .{
-            .dotnet = "node",
-            .host = "tests/pdn-fixture.mjs",
+            .dotnet = "python",
+            .host = "tests/pdn_fixture.py",
             .paint_net_directory = "unused",
             .plugin = mode,
             .type_name = "Fixture",
