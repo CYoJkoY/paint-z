@@ -1784,7 +1784,8 @@ function addToolButton(parent, [tool, name, shortcut, icon], tonal = false) {
   const button = document.createElement('button');
   button.dataset.tool = tool;
   const trimmedShortcut = shortcut.trim();
-  const shortcutKeys = [...new Set([trimmedShortcut, ...(toolShortcutAliases[tool] ?? [])].filter(Boolean))];
+  const aliases = Object.hasOwn(toolShortcutAliases, tool) ? toolShortcutAliases[tool] : [];
+  const shortcutKeys = [...new Set([trimmedShortcut, ...aliases].filter(Boolean))];
   button.title = `${name}${trimmedShortcut ? ` (${trimmedShortcut})` : ''}`;
   button.setAttribute('aria-label', name);
   if (shortcutKeys.length) button.setAttribute('aria-keyshortcuts', shortcutKeys.join(' '));

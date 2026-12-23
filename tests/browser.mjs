@@ -2114,15 +2114,31 @@ try {
   const advertisedToolKeys = await page.locator('#tools [data-tool]').evaluateAll((buttons) => buttons.flatMap((button) => button.title.match(/\(([A-Z])\)$/)?.[1] ?? []));
   for (const key of advertisedToolKeys) assert.ok(documentedToolKeys.includes(key), `Keyboard help includes the advertised ${key} tool shortcut`);
   const toolShortcutAttributes = await page.locator('#tools [data-tool]').evaluateAll((buttons) => Object.fromEntries(buttons.map((button) => [button.dataset.tool, button.getAttribute('aria-keyshortcuts')])));
-  assert.equal(toolShortcutAttributes.stroke, 'B', 'brush button exposes its shortcut to assistive technology');
-  assert.equal(toolShortcutAttributes.dodge, 'O U', 'dodge button exposes its primary and alias shortcuts to assistive technology');
-  assert.equal(toolShortcutAttributes.line, null, 'tools without a shortcut omit aria-keyshortcuts');
-  assert.deepEqual(Object.values(toolShortcutAttributes).filter(Boolean).sort(), ["B", "C", "E", "F", "G", "H", "K", "L", "M", "O U", "P", "Q", "S", "T", "V", "W"], 'every built-in shortcut is exposed once');
+  assert.equal(await page.locator('#tools [data-tool]').count(), 24, 'each built-in tool has exactly one button');
+  assert.deepEqual(toolShortcutAttributes, {
+    stroke: 'B', pencil: 'P', erase: 'E', picker: 'K', flood: 'F', gradient: 'G',
+    line: null, rectangle: null, ellipse: null, select_rectangle: 'S', select_ellipse: null,
+    select_lasso: 'L', select_wand: 'W', text: 'T', clone_stamp: 'C', heal: null,
+    smudge: null, dodge: 'O U', liquify: 'Q', move_pixels: 'M', move_selection: 'V',
+    perspective: null, grid_warp: null, hand: 'H',
+  }, 'every built-in tool exposes its own shortcuts or omits the attribute when unbound');
   assert.ok(await page.locator('#help-dialog').getByText('+ / = / - / 0', { exact: true }).isVisible(), 'Keyboard help lists zoom and fit shortcuts');
   assert.ok(await page.locator('#help-dialog').getByText('放大 / 缩小 / 适应窗口', { exact: true }).isVisible(), 'Keyboard help explains zoom and fit shortcuts');
   assert.ok(await page.locator('#help-dialog').getByText('图层列表', { exact: true }).isVisible(), 'Keyboard help lists the layer-list navigation shortcuts');
   assert.ok(await page.locator('#help-dialog').getByText('↑ / ↓ 切换；Home / End 跳到最上 / 最下层；Enter / 空格 选中', { exact: true }).isVisible(), 'Keyboard help explains the layer-list navigation keys');
   await page.locator('#help-dialog button').click();
+  for (const toolId of ['constructor', 'toString', '__proto__']) {
+    await page.evaluate((id) => {
+      window.unregisterInheritedNameExtension = window.paintZ.registerTool({ id, label: id, select() {} });
+    }, toolId);
+    const extensionButton = page.locator(`[data-tool="${toolId}"]`);
+    assert.equal(await extensionButton.count(), 1, 'inherited object property names remain valid extension IDs');
+    assert.equal(await extensionButton.getAttribute('aria-keyshortcuts'), null, 'inherited names do not introduce shortcut aliases');
+    await extensionButton.click();
+    assert.equal(await page.evaluate(() => window.paintZ.getTool()), toolId, 'extensions with inherited names remain selectable');
+    await page.evaluate(() => window.unregisterInheritedNameExtension());
+    assert.equal(await extensionButton.count(), 0, 'extensions with inherited names unregister cleanly');
+  }
   for (const [key, tool] of [['q', 'liquify'], ['v', 'move_selection'], ['o', 'dodge'], ['u', 'dodge']]) {
     await page.locator('[data-tool="stroke"]').click();
     await page.evaluate(() => document.activeElement.blur());
