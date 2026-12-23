@@ -63,11 +63,16 @@ const tools = [
 ];
 const toolShortcutAliases = { dodge: ['O', 'U'] };
 const toolShortcutKeys = new Map();
+function shortcutTokens(shortcut) {
+  return shortcut.trim().split(/\s+/).filter(Boolean);
+}
 function rebuildToolShortcutKeys() {
   toolShortcutKeys.clear();
   for (const [id, , shortcut] of tools) {
-    const key = shortcut.trim().toLowerCase();
-    if (key && !toolShortcutKeys.has(key)) toolShortcutKeys.set(key, id);
+    for (const token of shortcutTokens(shortcut)) {
+      const key = token.toLowerCase();
+      if (!toolShortcutKeys.has(key)) toolShortcutKeys.set(key, id);
+    }
   }
   for (const [id, aliases] of Object.entries(toolShortcutAliases)) for (const alias of aliases) toolShortcutKeys.set(alias.toLowerCase(), id);
 }
@@ -1783,10 +1788,11 @@ function applyPreferences() {
 function addToolButton(parent, [tool, name, shortcut, icon], tonal = false) {
   const button = document.createElement('button');
   button.dataset.tool = tool;
-  const trimmedShortcut = shortcut.trim();
+  const tokens = shortcutTokens(shortcut);
+  const shortcutLabel = tokens.join(' ');
   const aliases = Object.hasOwn(toolShortcutAliases, tool) ? toolShortcutAliases[tool] : [];
-  const shortcutKeys = [...new Set([trimmedShortcut, ...aliases].filter(Boolean))];
-  button.title = `${name}${trimmedShortcut ? ` (${trimmedShortcut})` : ''}`;
+  const shortcutKeys = [...new Set([...tokens, ...aliases].filter(Boolean))];
+  button.title = `${name}${shortcutLabel ? ` (${shortcutLabel})` : ''}`;
   button.setAttribute('aria-label', name);
   if (shortcutKeys.length) button.setAttribute('aria-keyshortcuts', shortcutKeys.join(' '));
   if (tonal) {

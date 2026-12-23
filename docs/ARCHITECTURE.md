@@ -746,10 +746,11 @@ child layers are no longer separately editable in Paint.NET.
   and does not isolate extensions from the document or editor state.
   Tool buttons with a shortcut expose it through `aria-keyshortcuts` in the
   space-separated form (the tonal tool advertises `O U`), including extension
-  tools whose trimmed `shortcut` string is non-empty. Extension shortcuts also
-  select the extension from the keyboard while registered and are dropped on
-  unregistration; the shortcut lookup is rebuilt whenever an extension is
-  registered or removed and keeps the first tool for a given shortcut.
+  tools whose trimmed `shortcut` string is non-empty. Extension `shortcut`
+  strings are split on whitespace into key tokens, so every advertised token
+  also selects the extension from the keyboard while registered; all bindings
+  are dropped on unregistration. The shortcut lookup is rebuilt whenever an
+  extension is registered or removed and keeps the first tool for a given key.
 
 ## Error handling and testing
 
