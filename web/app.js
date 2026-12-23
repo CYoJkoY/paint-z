@@ -21,6 +21,7 @@ let rulerLayoutKey = null;
 let currentTool = 'stroke';
 let gesture = null;
 let spaceDown = false;
+let pointerFocusedTool = null;
 let dirty = false;
 let documentName = '未命名';
 const documentMessages = { full: '已达到文档数量上限，请先关闭一个标签', empty: '文件内容为空', changed: '当前文档已切换，请重新导入图层' };
@@ -2020,11 +2021,19 @@ viewport.addEventListener('drop', (event) => { event.preventDefault(); importAsL
 window.addEventListener('beforeunload', (event) => { if (dirty || documents.some((item) => item.dirty)) { event.preventDefault(); event.returnValue = ''; } });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') persistSession(); });
 window.addEventListener('blur', () => { spaceDown = false; endGesture(null, true); emitExtensionEvent('blur'); });
+document.addEventListener('pointerdown', (event) => { pointerFocusedTool = event.target.closest?.('[data-tool]') ?? null; }, true);
 window.addEventListener('keydown', (event) => {
   if (!wasm || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName) || document.querySelector('dialog[open]')) return;
   if (event.target.isContentEditable || event.target.closest?.('[tabindex]')) return;
+  if (event.key === 'Tab') pointerFocusedTool = null;
   if (event.key === 'Escape') { endGesture(null, true); return; }
-  if (event.code === 'Space') { event.preventDefault(); spaceDown = true; return; }
+  if (event.code === 'Space') {
+    const nativeControl = event.target.matches?.('button, a, summary, [role="button"]');
+    if (nativeControl && event.target.closest?.('[data-tool]') !== pointerFocusedTool) return;
+    event.preventDefault();
+    spaceDown = true;
+    return;
+  }
   const key = event.key.toLowerCase();
   if (event.ctrlKey || event.metaKey) {
     const actions = { z: () => command({ op: event.shiftKey ? 'redo' : 'undo' }), y: () => command({ op: 'redo' }), a: () => command({ op: 'select_all' }), d: () => command({ op: 'select_none' }), i: () => command({ op: 'select_invert' }), c: () => command({ op: 'copy' }), x: () => command({ op: 'cut' }), v: () => command({ op: 'paste' }), s: save, o: () => element('open').click(), n: () => openSize('new') };
