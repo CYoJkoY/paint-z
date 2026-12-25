@@ -25,6 +25,10 @@ const WindowsLibrary = struct {
         return GetProcAddress(self.handle, abi.query_symbol);
     }
 
+    fn queryExtension(self: *WindowsLibrary) ?abi.ExtensionQuery {
+        return @ptrCast(GetProcAddress(self.handle, abi.extension_query_symbol));
+    }
+
     fn close(self: *WindowsLibrary) void {
         _ = FreeLibrary(self.handle);
     }
@@ -41,12 +45,101 @@ const LinuxLibrary = struct {
         return self.handle.lookup(abi.Query, abi.query_symbol);
     }
 
+    fn queryExtension(self: *LinuxLibrary) ?abi.ExtensionQuery {
+        return self.handle.lookup(abi.ExtensionQuery, abi.extension_query_symbol);
+    }
+
     fn close(self: *LinuxLibrary) void {
         self.handle.close();
     }
 };
 
 const Library = if (builtin.os.tag == .windows) WindowsLibrary else LinuxLibrary;
+
+pub const LoadedExtension = struct {
+    library: Library,
+    descriptor: abi.Extension,
+
+    pub fn deinit(self: *LoadedExtension) void {
+        if (self.descriptor.shutdown) |shutdown| shutdown(self.descriptor.context);
+        self.library.close();
+    }
+
+    pub fn invoke(self: LoadedExtension, request: []const u8, response: []u8) ![]u8 {
+        var response_length: usize = 0;
+        const callback = self.descriptor.invoke orelse return error.PluginMissingCallback;
+        if (callback(self.descriptor.context, request.ptr, request.len, response.ptr, response.len, &response_length) != abi.success) return error.PluginCallFailed;
+        if (response_length > response.len) return error.PluginResponseTooLarge;
+        return response[0..response_length];
+    }
+
+    pub fn brushSample(self: LoadedExtension, sample: abi.BrushSample) !abi.BrushCoverage {
+        try self.requireKind(.brush);
+        if (!abi.validBrushSample(sample)) return error.InvalidBrushSample;
+        const result = try self.invokeValue(abi.BrushSample, sample, abi.BrushCoverage);
+        if (!abi.validBrushCoverage(result)) return error.InvalidPluginBrushOutput;
+        return result;
+    }
+
+    pub fn themePalette(self: LoadedExtension, request: abi.ThemeRequest) !abi.ThemePalette {
+        try self.requireKind(.theme);
+        if (!abi.validThemeRequest(request)) return error.InvalidThemeRequest;
+        const result = try self.invokeValue(abi.ThemeRequest, request, abi.ThemePalette);
+        if (!abi.validThemePalette(result)) return error.InvalidPluginThemeOutput;
+        return result;
+    }
+
+    pub fn layoutInsets(self: LoadedExtension, request: abi.LayoutRequest) !abi.LayoutInsets {
+        try self.requireKind(.layout);
+        const result = try self.invokeValue(abi.LayoutRequest, request, abi.LayoutInsets);
+        if (!abi.validLayoutInsets(request, result)) return error.InvalidPluginLayoutOutput;
+        return result;
+    }
+
+    pub fn radialMenu(self: LoadedExtension) !abi.RadialMenu {
+        try self.requireKind(.radial_menu);
+        const result = try self.invokeValue(u32, 0, abi.RadialMenu);
+        if (!abi.validRadialMenu(result)) return error.InvalidPluginRadialOutput;
+        return result;
+    }
+
+    pub fn encoderMessage(self: LoadedExtension, message: abi.EncoderMessage, payload: []const u8, response: []u8) ![]u8 {
+        try self.requireKind(.video_encoder);
+        if (!abi.validEncoderMessage(message, payload.len)) return error.InvalidEncoderMessage;
+        const allocator = std.heap.page_allocator;
+        const request = try allocator.alloc(u8, @sizeOf(abi.EncoderMessage) + payload.len);
+        defer allocator.free(request);
+        @memcpy(request[0..@sizeOf(abi.EncoderMessage)], std.mem.asBytes(&message));
+        @memcpy(request[@sizeOf(abi.EncoderMessage)..], payload);
+        return self.invoke(request, response);
+    }
+
+    fn invokeValue(self: LoadedExtension, comptime Input: type, input: Input, comptime Output: type) !Output {
+        var response: [@sizeOf(Output)]u8 = undefined;
+        const bytes = try self.invoke(std.mem.asBytes(&input), &response);
+        if (bytes.len != @sizeOf(Output)) return error.InvalidPluginPayloadSize;
+        var output: Output = undefined;
+        @memcpy(std.mem.asBytes(&output), bytes);
+        return output;
+    }
+
+    fn requireKind(self: LoadedExtension, kind: abi.ExtensionKind) !void {
+        if (self.descriptor.kind != kind) return error.PluginAbiMismatch;
+    }
+};
+
+pub fn loadExtension(io: std.Io, allocator: std.mem.Allocator, path: []const u8, expected_kind: abi.ExtensionKind) !LoadedExtension {
+    if (path.len == 0 or std.mem.findScalar(u8, path, 0) != null) return error.InvalidPluginPath;
+    const absolute = try std.Io.Dir.cwd().realPathFileAlloc(io, path, allocator);
+    defer allocator.free(absolute);
+    var library = try Library.open(allocator, absolute);
+    errdefer library.close();
+    const query = library.queryExtension() orelse return error.PluginMissingEntry;
+    var descriptor: abi.Extension = .{ .abi_version = 0, .struct_size = 0, .kind = expected_kind };
+    if (query(abi.version, @sizeOf(abi.Extension), &descriptor) != abi.success) return error.PluginAbiRejected;
+    if (!abi.validExtension(descriptor) or descriptor.kind != expected_kind) return error.PluginAbiMismatch;
+    return .{ .library = library, .descriptor = descriptor };
+}
 
 fn negotiate(query: abi.Query) !abi.Render {
     var effect: abi.Effect = .{ .abi_version = 0, .struct_size = 0 };
@@ -139,6 +232,113 @@ test "plugin ABI rejects refusal, wrong versions or sizes, and absent callbacks"
     try std.testing.expectError(error.PluginMissingRender, negotiate(Probe.describe(.{})));
     try std.testing.expectEqual(@as(abi.Render, Probe.paint), try negotiate(Probe.describe(.{ .render = Probe.paint })));
 }
+
+test "extension callbacks return borrowed host-owned response buffers" {
+    var extension = LoadedExtension{
+        .library = undefined,
+        .descriptor = .{ .kind = .theme, .name = "test", .name_length = 4, .invoke = ExtensionProbe.copy },
+    };
+    var response: [8]u8 = undefined;
+    const result = try extension.invoke("paint-z", &response);
+    try std.testing.expectEqualStrings("paint-z", result);
+    extension.descriptor.invoke = ExtensionProbe.oversized;
+    try std.testing.expectError(error.PluginResponseTooLarge, extension.invoke("", &response));
+}
+
+test "typed extension host methods validate and consume category payloads" {
+    var brush = testExtension(.brush, CategoryProbe.brush);
+    const coverage = try brush.brushSample(.{ .x = 4, .y = 8, .pressure = 0.75, .diameter = 12, .hardness = 0.8 });
+    try std.testing.expectApproxEqAbs(@as(f32, 0.75), coverage.coverage, 0.0001);
+    try std.testing.expectError(error.InvalidBrushSample, brush.brushSample(.{ .x = 0, .y = 0, .pressure = 2, .diameter = 8, .hardness = 1 }));
+
+    var theme = testExtension(.theme, CategoryProbe.theme);
+    try std.testing.expectEqual(@as(u32, 0x123456), (try theme.themePalette(.{ .dark = 1, .high_contrast = 0 })).accent);
+
+    var layout = testExtension(.layout, CategoryProbe.layout);
+    try std.testing.expectEqual(@as(u16, 100), (try layout.layoutInsets(.{ .width = 1000, .height = 800 })).left);
+    try std.testing.expectError(error.PluginAbiMismatch, layout.radialMenu());
+
+    var radial = testExtension(.radial_menu, CategoryProbe.radial);
+    const menu = try radial.radialMenu();
+    try std.testing.expectEqual(@as(u8, 1), menu.count);
+    try std.testing.expectEqualStrings("Brush", menu.items[0].label[0..menu.items[0].label_length]);
+
+    var encoder = testExtension(.video_encoder, CategoryProbe.encoder);
+    const payload = [_]u8{ 0, 1, 2, 3, 4, 5, 6, 7 };
+    var encoded: [32]u8 = undefined;
+    const result = try encoder.encoderMessage(.{ .operation = .frame, .width = 2, .height = 1, .frame_index = 0, .delay_centiseconds = 8, .payload_length = payload.len }, &payload, &encoded);
+    try std.testing.expectEqualSlices(u8, &payload, result);
+    try std.testing.expectError(error.InvalidEncoderMessage, encoder.encoderMessage(.{ .operation = .frame, .width = 2, .height = 1, .frame_index = 0, .delay_centiseconds = 8, .payload_length = 1 }, "x", &encoded));
+}
+
+fn testExtension(kind: abi.ExtensionKind, callback: abi.ExtensionCall) LoadedExtension {
+    return .{ .library = undefined, .descriptor = .{ .kind = kind, .name = "contract-test", .name_length = 13, .invoke = callback } };
+}
+
+const ExtensionProbe = struct {
+    fn copy(_: ?*anyopaque, request: [*]const u8, request_length: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {
+        if (request_length > capacity) return 0;
+        @memcpy(response[0..request_length], request[0..request_length]);
+        response_length.* = request_length;
+        return abi.success;
+    }
+
+    fn oversized(_: ?*anyopaque, _: [*]const u8, _: usize, _: [*]u8, _: usize, response_length: *usize) callconv(.c) u32 {
+        response_length.* = 9;
+        return abi.success;
+    }
+};
+
+const CategoryProbe = struct {
+    fn copyOutput(comptime Output: type, value: Output, response: [*]u8, capacity: usize, response_length: *usize) bool {
+        if (capacity < @sizeOf(Output)) return false;
+        @memcpy(response[0..@sizeOf(Output)], std.mem.asBytes(&value));
+        response_length.* = @sizeOf(Output);
+        return true;
+    }
+
+    fn input(comptime Input: type, request: [*]const u8, request_length: usize) ?Input {
+        if (request_length != @sizeOf(Input)) return null;
+        var value: Input = undefined;
+        @memcpy(std.mem.asBytes(&value), request[0..request_length]);
+        return value;
+    }
+
+    fn brush(_: ?*anyopaque, request: [*]const u8, request_length: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {
+        const sample = input(abi.BrushSample, request, request_length) orelse return 0;
+        return if (copyOutput(abi.BrushCoverage, .{ .coverage = sample.pressure }, response, capacity, response_length)) abi.success else 0;
+    }
+
+    fn theme(_: ?*anyopaque, _: [*]const u8, _: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {
+        const palette: abi.ThemePalette = .{ .backdrop = 1, .rail = 2, .surface = 3, .hover = 4, .outline = 5, .divider = 6, .text = 7, .muted = 8, .accent = 0x123456, .warning = 10, .active = 11, .active_outline = 12 };
+        return if (copyOutput(abi.ThemePalette, palette, response, capacity, response_length)) abi.success else 0;
+    }
+
+    fn layout(_: ?*anyopaque, request: [*]const u8, request_length: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {
+        if (input(abi.LayoutRequest, request, request_length) == null) return 0;
+        return if (copyOutput(abi.LayoutInsets, .{ .left = 100, .top = 20, .right = 100, .bottom = 30 }, response, capacity, response_length)) abi.success else 0;
+    }
+
+    fn radial(_: ?*anyopaque, _: [*]const u8, _: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {
+        var label: [abi.radial_label_capacity]u8 = @splat(0);
+        @memcpy(label[0..5], "Brush");
+        var menu: abi.RadialMenu = undefined;
+        menu.count = 1;
+        menu.items[0] = .{ .action_id = 1, .icon_id = 2, .label_length = 5, .label = label };
+        return if (copyOutput(abi.RadialMenu, menu, response, capacity, response_length)) abi.success else 0;
+    }
+
+    fn encoder(_: ?*anyopaque, request: [*]const u8, request_length: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {
+        if (request_length < @sizeOf(abi.EncoderMessage)) return 0;
+        var message: abi.EncoderMessage = undefined;
+        @memcpy(std.mem.asBytes(&message), request[0..@sizeOf(abi.EncoderMessage)]);
+        const payload = request[@sizeOf(abi.EncoderMessage)..request_length];
+        if (message.operation != .frame or message.payload_length != payload.len or payload.len > capacity) return 0;
+        @memcpy(response[0..payload.len], payload);
+        response_length.* = payload.len;
+        return abi.success;
+    }
+};
 
 test "plugin receives independent borrowed buffers and only successful selected pixels survive" {
     const allocator = std.testing.allocator;

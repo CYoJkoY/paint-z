@@ -42,6 +42,7 @@ platform adapter.
 - `translations`: validate the native UI CSV and install one language pack per locale.
 - `plugin-example`: build and install the reference Zig effect plugin.
 - `plugin-smoke`: load the reference plugin and test pixel output, undo and rejection of a library without the plugin entry point.
+- `extension-smoke`: load one Zig shared library for each requested extension category and exercise brush, theme, layout, radial-menu and video-encoder payloads.
 - `test`: Zig unit and integration tests.
 - `smoke`: C ABI and native integration smoke checks.
 
@@ -110,11 +111,23 @@ host OS and architecture. No plugin is loaded or discovered automatically.
   anything the host can access. Use only trusted libraries. The contract
   handles reported failure, not invalid pointers, crashes or arbitrary writes.
 
-Effects are the first extension point. Brushes, themes, skins, layout, radial
-menus, codecs and video exporters have no public plugin API today. Expand
-extension points through capability-specific, versioned contracts rather than
-giving plugins direct access to internal Zig data structures or destabilizing
-the existing C ABI.
+`src/plugin_abi.zig` defines the versioned `Extension` descriptor and fixed
+category payloads for brush sampling, RGB theme palettes, constrained layout
+insets, radial-menu entries and encoder messages. `src/plugin_host.zig`
+validates category/version/size and copies bounded responses into host-owned
+values. `examples/extensions_plugin.zig` exercises all five contracts through
+the dynamically loaded host in `zig build extension-smoke`. These interfaces
+are callable, but are not yet automatically connected to the GUI stroke
+rasterizer, theme selection, workspace layout, wheel action registry or MP4
+export pipeline. The existing FFmpeg path remains unchanged; the extension
+contract does not imply an MP4-capable encoder. See [Native Zig plugins](PLUGINS.md)
+for payloads, ownership, lifecycle, error behavior and a working reference.
+
+The `paint-z-plugin` GitHub topic is a discovery convention, not a trust signal
+or an in-app marketplace. `paint-z plugin-market` uses authenticated `gh api`
+search and prints repository metadata only; paint-z does not automatically
+install or load remote repositories. Search results depend on GitHub's live
+topic index and must be reviewed independently.
 
 ### Paint.NET interoperability
 

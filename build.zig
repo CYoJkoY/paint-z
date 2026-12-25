@@ -87,6 +87,27 @@ pub fn build(builder: *std.Build) void {
     plugin_smoke.addArtifactArg(sample_plugin);
     plugin_smoke.addArtifactArg(library);
     builder.step("plugin-smoke", "Load a Zig effect plugin and verify transaction behavior").dependOn(&plugin_smoke.step);
+    const extension_plugin = builder.addLibrary(.{
+        .name = "paintz-extensions",
+        .linkage = .dynamic,
+        .root_module = builder.createModule(.{
+            .root_source_file = builder.path("examples/extensions_plugin.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "plugin_abi", .module = plugin_abi }},
+        }),
+    });
+    const extension_smoke = builder.addRunArtifact(builder.addExecutable(.{
+        .name = "extension-smoke",
+        .root_module = builder.createModule(.{
+            .root_source_file = builder.path("tests/extension_smoke.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "plugin_host", .module = plugin_host }},
+        }),
+    }));
+    extension_smoke.addArtifactArg(extension_plugin);
+    builder.step("extension-smoke", "Load and exercise all five Zig extension interfaces").dependOn(&extension_smoke.step);
     const abi_test = builder.addExecutable(.{ .name = "c-abi-test", .root_module = builder.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }) });
     abi_test.root_module.addCSourceFile(.{ .file = builder.path("tests/c_api.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
     abi_test.root_module.addIncludePath(builder.path("include"));

@@ -3,6 +3,7 @@ const paintz = @import("paintz");
 const frontend = @import("frontend");
 const build_options = @import("build_options");
 const plugin_host = @import("plugin_host");
+const plugin_market = @import("plugin_market.zig");
 const Color = paintz.Color;
 const Io = std.Io;
 
@@ -17,6 +18,7 @@ const usage =
     \\  paint-z demo [output.png]
     \\  paint-z convert <input> <output> [--rasterize-groups]
     \\  paint-z plugin-effect <input> <output> <plugin.dll|plugin.so>
+    \\  paint-z plugin-market
     \\  paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value|name:=json ...]
     \\  paint-z pdn-list <dotnet> <host.dll> <paint.net-dir> <plugin.dll>
     \\  paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
@@ -661,7 +663,11 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     const result = result: {
-        if (std.mem.eql(u8, command, "info")) {
+        if (std.mem.eql(u8, command, "plugin-market")) {
+            if (arguments.len != 2) break :result error.InvalidArguments;
+            plugin_market.search(init.io, init.gpa, stdout) catch |err| break :result err;
+            break :result {};
+        } else if (std.mem.eql(u8, command, "info")) {
             if (arguments.len != 3) break :result error.InvalidArguments;
             var document = openProject(init, arguments[2]) catch |err| break :result err;
             defer document.deinit();
