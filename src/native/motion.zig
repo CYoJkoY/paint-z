@@ -1,5 +1,55 @@
 const std = @import("std");
 const api = @import("paint_z_api");
+const abi = @import("plugin_abi");
+const host = @import("plugin_host");
+
+pub fn exportWithPlugin(io: std.Io, allocator: std.mem.Allocator, context: *api.pz_context, path: []const u8, delays: []const u16, format: []const u8, encoder: host.LoadedExtension) !void {
+    if (delays.len == 0 or std.mem.findScalar(u16, delays, 0) != null) return error.InvalidFrameDelay;
+    const response = try allocator.alloc(u8, abi.encoder_response_capacity);
+    defer allocator.free(response);
+    var output = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+    defer output.deinit(io);
+    var message: abi.EncoderMessage = .{
+        .operation = .begin,
+        .width = api.pz_width(context),
+        .height = api.pz_height(context),
+        .frame_index = @intCast(delays.len),
+        .delay_centiseconds = delays[0],
+        .payload_length = @intCast(format.len),
+    };
+    var finished = false;
+    errdefer if (!finished) {
+        message.operation = .abort;
+        message.payload_length = 0;
+        message.frame_index = 0;
+        message.delay_centiseconds = 0;
+        _ = encoder.encoderMessage(message, &.{}, response) catch {};
+    };
+    var bytes = try encoder.encoderMessage(message, format, response);
+    var has_output = bytes.len != 0;
+    try output.file.writeStreamingAll(io, bytes);
+    for (delays, 0..) |delay, frame| {
+        if (api.pz_render_frame(context, frame) == 0) return error.FrameRenderFailed;
+        var length: usize = 0;
+        const data = api.pz_result(context, &length) orelse return error.FrameRenderFailed;
+        message.operation = .frame;
+        message.frame_index = @intCast(frame);
+        message.delay_centiseconds = delay;
+        message.payload_length = std.math.cast(u32, length) orelse return error.FrameTooLarge;
+        bytes = try encoder.encoderMessage(message, data[0..length], response);
+        has_output = has_output or bytes.len != 0;
+        try output.file.writeStreamingAll(io, bytes);
+    }
+    message.operation = .finish;
+    message.frame_index = @intCast(delays.len);
+    message.delay_centiseconds = 0;
+    message.payload_length = 0;
+    bytes = try encoder.encoderMessage(message, &.{}, response);
+    finished = true;
+    if (!has_output and bytes.len == 0) return error.EmptyPluginVideo;
+    try output.file.writeStreamingAll(io, bytes);
+    try output.replace(io);
+}
 
 fn timestamps(allocator: std.mem.Allocator, delays: []const u16) ![]u8 {
     var expression: std.Io.Writer.Allocating = .init(allocator);

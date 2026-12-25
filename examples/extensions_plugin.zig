@@ -1,17 +1,23 @@
 const abi = @import("plugin_abi");
 
-const names = [_][]const u8{ "Sample brush", "Warm theme", "Inset layout", "Tool wheel", "Raw frame encoder" };
+const names = [_][]const u8{ "Sample brush", "Warm theme", "Inset layout", "Tool wheel", "Grayscale Y4M encoder" };
+const EncoderState = struct { delay: u16 = 0 };
 
 export fn paintz_extension_query(host_version: u32, output_size: u32, output: *abi.Extension) callconv(.c) u32 {
     if (host_version != abi.version or output_size != @sizeOf(abi.Extension)) return 0;
     const raw_kind = @backingInt(output.kind);
     if (raw_kind == 0 or raw_kind > names.len) return 0;
     const index: usize = raw_kind - 1;
+    const kind = output.kind;
+    const state = if (kind == .video_encoder) std.heap.page_allocator.create(EncoderState) catch return 0 else null;
+    if (state) |instance| instance.* = .{};
     output.* = .{
-        .kind = output.kind,
+        .kind = kind,
         .name = names[index].ptr,
         .name_length = names[index].len,
-        .invoke = callbackFor(output.kind),
+        .invoke = callbackFor(kind),
+        .context = state,
+        .shutdown = if (state != null) shutdownEncoder else null,
     };
     return abi.success;
 }
@@ -79,22 +85,50 @@ fn radial(_: ?*anyopaque, _: [*]const u8, length: usize, response: [*]u8, capaci
     @memset(&items, std.mem.zeroes(abi.RadialItem));
     const label = "Brush";
     @memcpy(items[0].label[0..label.len], label);
-    items[0].action_id = 1;
-    items[0].icon_id = 1;
+    items[0].action_id = @backingInt(abi.RadialAction.brush);
     items[0].label_length = label.len;
     const menu = abi.RadialMenu{ .count = 1, .items = items };
     return if (writeValue(abi.RadialMenu, menu, response, capacity, response_length)) abi.success else 0;
 }
 
-fn encoder(_: ?*anyopaque, request: [*]const u8, length: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {
+fn shutdownEncoder(context: ?*anyopaque) callconv(.c) void {
+    const state: *EncoderState = @ptrCast(@alignCast(context orelse return));
+    std.heap.page_allocator.destroy(state);
+}
+
+fn encoder(context: ?*anyopaque, request: [*]const u8, length: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {
+    const state: *EncoderState = @ptrCast(@alignCast(context orelse return 0));
     if (length < @sizeOf(abi.EncoderMessage)) return 0;
     const header = request[0..@sizeOf(abi.EncoderMessage)];
     var message: abi.EncoderMessage = undefined;
     @memcpy(@as(*[@sizeOf(abi.EncoderMessage)]u8, @ptrCast(&message)), header);
     const payload = request[@sizeOf(abi.EncoderMessage)..length];
-    if (message.operation != .frame or message.payload_length != payload.len or capacity < payload.len) return 0;
-    @memcpy(response[0..payload.len], payload);
-    response_length.* = payload.len;
+    if (!abi.validEncoderMessage(message, payload.len)) return 0;
+    response_length.* = 0;
+    switch (message.operation) {
+        .begin => {
+            if (!std.ascii.eqlIgnoreCase(payload, "y4m") or message.delay_centiseconds == 0) return 0;
+            const output = std.fmt.bufPrint(response[0..capacity], "YUV4MPEG2 W{d} H{d} F100:{d} Ip A1:1 Cmono\n", .{ message.width, message.height, message.delay_centiseconds }) catch return 0;
+            state.delay = message.delay_centiseconds;
+            response_length.* = output.len;
+        },
+        .frame => {
+            const marker = "FRAME\n";
+            const pixels = payload.len / 4;
+            if (state.delay == 0 or message.delay_centiseconds != state.delay or capacity < marker.len + pixels) return 0;
+            @memcpy(response[0..marker.len], marker);
+            const luma = response[marker.len..][0..pixels];
+            for (luma, 0..) |*pixel, index| {
+                const rgba = payload[index * 4 ..][0..4];
+                const gray = (@as(u32, rgba[0]) * 54 + @as(u32, rgba[1]) * 183 + @as(u32, rgba[2]) * 19 + 128) / 256;
+                const alpha = @as(u32, rgba[3]);
+                const flattened = (gray * alpha + 255 * (255 - alpha) + 127) / 255;
+                pixel.* = @intCast(16 + (flattened * 219 + 127) / 255);
+            }
+            response_length.* = marker.len + pixels;
+        },
+        .finish, .abort => state.delay = 0,
+    }
     return abi.success;
 }
 

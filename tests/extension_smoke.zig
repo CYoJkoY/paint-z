@@ -29,7 +29,12 @@ pub fn main(init: std.process.Init) !void {
     var encoder = try host.loadExtension(init.io, init.gpa, args[1], .video_encoder);
     defer encoder.deinit();
     const frame = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
-    var response: [frame.len]u8 = undefined;
+    var response: [128]u8 = undefined;
+    const header = try encoder.encoderMessage(.{ .operation = .begin, .width = 2, .height = 1, .frame_index = 1, .delay_centiseconds = 8, .payload_length = 3 }, "y4m", &response);
+    try std.testing.expectEqualStrings("YUV4MPEG2 W2 H1 F100:8 Ip A1:1 Cmono\n", header);
     const encoded = try encoder.encoderMessage(.{ .operation = .frame, .width = 2, .height = 1, .frame_index = 0, .delay_centiseconds = 8, .payload_length = frame.len }, &frame, &response);
-    try std.testing.expectEqualSlices(u8, &frame, encoded);
+    try std.testing.expectEqualStrings("FRAME\n\xe8\xe4", encoded);
+    try std.testing.expectError(error.PluginCallFailed, encoder.encoderMessage(.{ .operation = .frame, .width = 2, .height = 1, .frame_index = 1, .delay_centiseconds = 9, .payload_length = frame.len }, &frame, &response));
+    const aborted = try encoder.encoderMessage(.{ .operation = .abort, .width = 2, .height = 1, .frame_index = 0, .delay_centiseconds = 0, .payload_length = 0 }, &.{}, &response);
+    try std.testing.expectEqual(@as(usize, 0), aborted.len);
 }

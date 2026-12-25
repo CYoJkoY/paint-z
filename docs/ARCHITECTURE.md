@@ -42,7 +42,7 @@ platform adapter.
 - `translations`: validate the native UI CSV and install one language pack per locale.
 - `plugin-example`: build and install the reference Zig effect plugin.
 - `plugin-smoke`: load the reference plugin and test pixel output, undo and rejection of a library without the plugin entry point.
-- `extension-smoke`: load one Zig shared library for each requested extension category and exercise brush, theme, layout, radial-menu and video-encoder payloads.
+- `extension-smoke`: load and exercise all five Zig extensions through both the ABI and the native workspace, including successful video export and preservation of an existing export on failure.
 - `test`: Zig unit and integration tests.
 - `smoke`: C ABI and native integration smoke checks.
 
@@ -115,13 +115,16 @@ host OS and architecture. No plugin is loaded or discovered automatically.
 category payloads for brush sampling, RGB theme palettes, constrained layout
 insets, radial-menu entries and encoder messages. `src/plugin_host.zig`
 validates category/version/size and copies bounded responses into host-owned
-values. `examples/extensions_plugin.zig` exercises all five contracts through
-the dynamically loaded host in `zig build extension-smoke`. These interfaces
-are callable, but are not yet automatically connected to the GUI stroke
-rasterizer, theme selection, workspace layout, wheel action registry or MP4
-export pipeline. The existing FFmpeg path remains unchanged; the extension
-contract does not imply an MP4-capable encoder. See [Native Zig plugins](PLUGINS.md)
-for payloads, ownership, lifecycle, error behavior and a working reference.
+values. `src/native/extensions.zig` binds explicit local library paths to
+workspace extension slots. It copies theme and wheel data at startup, keeping
+only brush, layout and encoder instances live for later callbacks. Brush
+responses modulate the pressure of smoothed stroke samples, layout responses
+set bounded canvas insets, and wheel IDs map to existing editor actions.
+Animation export streams encoder responses to an atomic output file; the
+existing FFmpeg route handles MP4 when no encoder overrides it. The reference
+library implements a grayscale Y4M encoder and needs no external encoder.
+See [Native Zig plugins](PLUGINS.md) for payloads, ownership, lifecycle and
+build and activation steps.
 
 The `paint-z-plugin` GitHub topic is a discovery convention, not a trust signal
 or an in-app marketplace. `paint-z plugin-market` uses authenticated `gh api`

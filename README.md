@@ -24,7 +24,7 @@ paint-z 不是视频编辑器，不提供视频剪辑或音轨编辑。界面使
 
 ## 插件
 
-命令行可以加载匹配架构的原生效果插件（Windows `.dll`、Linux `.so`），通过 `paint-z plugin-effect <输入> <输出> <插件路径>` 处理活动图层。`paint-z plugin-market` 使用已安装并登录的 GitHub CLI 搜索 `paint-z-plugin` 主题仓库。笔刷、主题、布局、轮盘和视频编码器也有版本化 Zig 接口、动态库宿主调用和可运行示例（`zig build extension-smoke`）；这些接口目前尚未自动接入 GUI 对应子系统。仅加载信任的插件。
+编辑器可加载 Zig 原生笔刷、主题、画布布局、轮盘和视频编码器插件（Windows `.dll`、Linux `.so`）。命令 `paint-z plugin-effect <输入> <输出> <插件路径>` 可对活动图层应用效果插件；`paint-z plugin-market` 使用已登录的 GitHub CLI 查找标有 `paint-z-plugin` 主题的仓库。参阅[插件开发指南](docs/PLUGINS.md)构建并启用可运行的示例。仅加载信任的插件。
 
 部分 Paint.NET 经典效果和 FileType 插件可通过独立的 Windows .NET 桥接运行。托管 DLL 不能当作原生效果插件加载。插件 ABI、所有权、安全边界和 GUI 接入边界见[原生 Zig 插件指南](docs/PLUGINS.md)。
 

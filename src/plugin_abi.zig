@@ -70,10 +70,22 @@ pub const LayoutInsets = extern struct { left: u16, top: u16, right: u16, bottom
 
 pub const radial_menu_max_items = 12;
 pub const radial_label_capacity = 48;
+pub const RadialAction = enum(u32) {
+    brush = 1,
+    eraser = 2,
+    line = 3,
+    rectangle = 4,
+    ellipse = 5,
+    fill = 6,
+    undo = 7,
+    colors = 8,
+    pencil = 9,
+};
 pub const RadialItem = extern struct { action_id: u32, icon_id: u32, label_length: u8, label: [radial_label_capacity]u8 };
 pub const RadialMenu = extern struct { count: u8, items: [radial_menu_max_items]RadialItem };
 
 pub const EncoderOperation = enum(u32) { begin = 1, frame = 2, finish = 3, abort = 4 };
+pub const encoder_response_capacity = 64 * 1024 * 1024;
 pub const EncoderMessage = extern struct {
     operation: EncoderOperation,
     width: u32,
