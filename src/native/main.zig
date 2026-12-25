@@ -675,7 +675,7 @@ pub const App = struct {
     fn edgeHandle(self: *const App, panel: RecallPanel) Rect {
         if (self.mode != .immersive or self.viewport_width < 2 * edge_gutter or self.viewport_height < 2 * edge_gutter) return .{};
         const top = self.canvasTop();
-        const height = self.canvasBottom() - top;
+        const height = @max(0, self.statusTop() - dock_expanded_height - top);
         const horizontal_length = @min(edge_handle_length, @max(0, self.viewport_width - 2 * edge_gutter));
         const vertical_length = @min(edge_handle_length, height);
         const left = @divTrunc(self.viewport_width - horizontal_length, 2);
@@ -2283,26 +2283,28 @@ test "immersive edge handles recall drawers without painting at the window edge"
     for ([_]i32{ ui.min_window_width, 1100 }) |width| {
         app.resize(width, ui.min_window_height);
         app.pan_x = -300;
-        for (edge_panels) |panel| {
-            app.closePanel();
-            const bounds = app.edgeHandle(panel);
-            try std.testing.expect(bounds.left >= 0 and bounds.right() <= width);
-            try std.testing.expect(bounds.top >= 0 and bounds.bottom() <= app.viewport_height);
-            try std.testing.expect(!bounds.overlaps(app.documentClip()));
-            for (app.toolbar().items()) |control| try std.testing.expect(!bounds.overlaps(control.bounds));
-            for (app.dockControls().items()) |control| try std.testing.expect(!bounds.overlaps(control.bounds));
-            const horizontal = bounds.left + @divTrunc(bounds.width, 2);
-            const vertical = bounds.top + @divTrunc(bounds.height, 2);
-            _ = app.move(horizontal, vertical);
-            try std.testing.expectEqual(panel, app.panel);
-            const hovered_bounds = app.edgeHandle(panel);
-            try std.testing.expect(hovered_bounds.contains(horizontal, vertical));
-            try std.testing.expect(!hovered_bounds.overlaps(app.panelBounds()));
-            app.down(horizontal, vertical);
-            try std.testing.expectEqual(panel, app.panel);
-            try std.testing.expect(app.panel_hold and !app.dragging and !app.dirty);
-            app.down(horizontal, vertical);
-            try std.testing.expectEqual(RecallPanel.none, app.panel);
+        for ([_]bool{ false, true }) |timeline_open| {
+            app.timeline_open = timeline_open;
+            for (edge_panels) |panel| {
+                app.closePanel();
+                const bounds = app.edgeHandle(panel);
+                try std.testing.expect(bounds.left >= 0 and bounds.right() <= width);
+                try std.testing.expect(bounds.top >= 0 and bounds.bottom() <= app.viewport_height);
+                try std.testing.expect(!bounds.overlaps(app.documentClip()));
+                for (app.toolbar().items()) |control| try std.testing.expect(!bounds.overlaps(control.bounds));
+                for (app.dockControls().items()) |control| try std.testing.expect(!bounds.overlaps(control.bounds));
+                const horizontal = bounds.left + @divTrunc(bounds.width, 2);
+                const vertical = bounds.top + @divTrunc(bounds.height, 2);
+                _ = app.move(horizontal, vertical);
+                try std.testing.expectEqual(panel, app.panel);
+                try std.testing.expectEqual(bounds, app.edgeHandle(panel));
+                try std.testing.expect(!bounds.overlaps(app.panelBounds()));
+                app.down(horizontal, vertical);
+                try std.testing.expectEqual(panel, app.panel);
+                try std.testing.expect(app.panel_hold and !app.dragging and !app.dirty);
+                app.down(horizontal, vertical);
+                try std.testing.expectEqual(RecallPanel.none, app.panel);
+            }
         }
     }
     app.mode = .studio;
