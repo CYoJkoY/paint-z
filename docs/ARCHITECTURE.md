@@ -87,7 +87,7 @@ C ABI and from the managed Paint.NET bridge. The Zig CLI runs an explicitly
 selected native library with `paint-z plugin-effect <input> <output> <plugin>`.
 `zig build plugin-example` installs `paintz-invert.dll` under `zig-out/bin/`
 or `libpaintz-invert.so` under `zig-out/lib/`. Use a library built for the
-host OS and architecture. No plugin is loaded or discovered automatically.
+host OS and architecture. The CLI does not discover or load effects automatically.
 
 - Export `paintz_effect_query` with the C calling convention. The caller
   supplies its ABI version, output structure size in bytes and a pointer to
@@ -126,11 +126,16 @@ library implements a grayscale Y4M encoder and needs no external encoder.
 See [Native Zig plugins](PLUGINS.md) for payloads, ownership, lifecycle and
 build and activation steps.
 
-The `paint-z-plugin` GitHub topic is a discovery convention, not a trust signal
-or an in-app marketplace. `paint-z plugin-market` uses authenticated `gh api`
-search and prints repository metadata only; paint-z does not automatically
-install or load remote repositories. Search results depend on GitHub's live
-topic index and must be reviewed independently.
+The `paint-z-plugin` topic is discovery, not trust. The CLI only lists results.
+The GUI's `src/native/market.zig` owns the modal, confirmation state and startup
+slot selection. `market_github.zig` runs one user-initiated `gh api` request at
+a time off the UI thread. Results own their arena; the UI cannot change the
+borrowed request or token until the worker finishes. `market_store.zig` keeps
+the per-user registry separate from credentials. Content-addressed files allow
+an update to be staged without overwriting a loaded library. A locked revision
+check precedes atomic registry replacement; a stale instance must restart.
+Only explicitly approved versions are eligible for startup. Explicit paths
+override marketplace slots. See [package and trust rules](PLUGINS.md#plugin-market).
 
 ### Paint.NET interoperability
 

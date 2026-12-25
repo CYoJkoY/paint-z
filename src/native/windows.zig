@@ -2,6 +2,16 @@ const std = @import("std");
 const win = @import("win32");
 const ui = @import("ui.zig");
 
+fn pasteToken(window: win.HWND, market: anytype) void {
+    if (win.OpenClipboard(window) == 0) return;
+    defer _ = win.CloseClipboard();
+    const handle = win.GetClipboardData(win.CF_TEXT) orelse return;
+    const ptr: [*]const u8 = @ptrCast(win.GlobalLock(handle) orelse return);
+    defer _ = win.GlobalUnlock(handle);
+    const bytes = ptr[0..@min(257, win.GlobalSize(handle))];
+    market.input(std.mem.sliceTo(bytes, 0));
+}
+
 const Canvas = struct {
     dc: win.HDC,
     width: i32,
@@ -301,7 +311,10 @@ pub fn run(app: anytype, smoke: bool) !void {
                         win.VK_F8 => 0x108,
                         else => @intCast(wparam),
                     };
-                    instance.key(key, win.GetKeyState(win.VK_CONTROL) < 0);
+                    const control = win.GetKeyState(win.VK_CONTROL) < 0;
+                    if (control and key == 'V' and instance.dialog == .market and instance.market.editing()) {
+                        pasteToken(window, &instance.market);
+                    } else instance.key(key, control);
                 },
                 win.WM_CHAR => {
                     const unit: u16 = @truncate(wparam);
@@ -360,6 +373,8 @@ pub fn run(app: anytype, smoke: bool) !void {
     if (smoke) {
         defer _ = win.DestroyWindow(window);
         if (!Handler.painted) return error.PaintSmokeFailed;
+        if (app.dialog != .market) return error.MarketSmokeFailed;
+        _ = win.SendMessageW(window, win.WM_KEYDOWN, win.VK_ESCAPE, 0);
         try Handler.checkStroke(window);
         var minimum: win.RECT = .{ .left = 0, .top = 0, .right = ui.min_window_width, .bottom = ui.min_window_height };
         _ = win.AdjustWindowRectEx(&minimum, win.WS_OVERLAPPEDWINDOW, 0, 0);

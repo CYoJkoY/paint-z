@@ -10,7 +10,6 @@ pub fn search(io: std.Io, allocator: std.mem.Allocator, writer: *std.Io.Writer) 
     defer allocator.free(result.stderr);
     if (!result.term.success()) {
         try writer.writeAll("GitHub topic search failed; check gh installation and authentication.\n");
-        if (result.stderr.len != 0) try writer.writeAll(result.stderr);
         return error.GitHubSearchFailed;
     }
     const parsed = try std.json.parseFromSlice(std.json.Value, allocator, result.stdout, .{});
