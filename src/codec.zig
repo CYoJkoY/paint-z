@@ -488,6 +488,11 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Surface {
     if (std.mem.startsWith(u8, bytes, "BM")) return decodeBmp(allocator, bytes);
     if (bytes.len >= 2 and bytes[0] == 0xff and bytes[1] == 0xd8) return jpeg.decode(allocator, bytes);
     if (gif.isGif(bytes)) return gif.decode(allocator, bytes);
+    const text = if (std.mem.startsWith(u8, bytes, "\xef\xbb\xbf")) bytes[3..] else bytes;
+    const trimmed = std.mem.trimStart(u8, text, " \t\r\n");
+    if (trimmed.len >= 2 and trimmed[0] == '<' and (std.ascii.isAlphabetic(trimmed[1]) or trimmed[1] == '?' or trimmed[1] == '!')) {
+        return error.UnsupportedXml;
+    }
     return decodeTga(allocator, bytes);
 }
 

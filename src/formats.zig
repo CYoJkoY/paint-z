@@ -84,6 +84,24 @@ test "document format dispatch preserves layers and rejects unknown outputs" {
     try std.testing.expectError(error.UnsupportedOutput, encode(std.testing.allocator, document, "test.unknown"));
 }
 
+test "SVG cannot silently round-trip through the raster document dispatcher" {
+    const svg =
+        \\<?xml version="1.0" encoding="UTF-8"?>
+        \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12">
+        \\  <defs><linearGradient id="ink"><stop offset="0" stop-color="#00f"/></linearGradient></defs>
+        \\  <g transform="translate(1 1)"><path d="M0 0 L10 0 L0 10 Z" fill="url(#ink)"/></g>
+        \\  <text x="2" y="8">Vector</text>
+        \\</svg>
+    ;
+    const root = svg[std.mem.indexOfScalarPos(u8, svg, 1, '<').?..];
+    for ([_][]const u8{ svg, root, "\xef\xbb\xbf \n" ++ svg }) |bytes| {
+        try std.testing.expectError(error.UnsupportedXml, decode(std.testing.allocator, bytes));
+    }
+    var document = try Document.init(std.testing.allocator, 12, 12);
+    defer document.deinit();
+    try std.testing.expectError(error.UnsupportedOutput, encode(std.testing.allocator, document, "vector.SVG"));
+}
+
 test "animated GIF imports frames and preserves their timing on export" {
     const bytes = "\x47\x49\x46\x38\x39\x61\x04\x00\x04\x00\x81\x00\x00\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x21\xff\x0b\x4e\x45\x54\x53\x43\x41\x50\x45\x32\x2e\x30\x03\x01\x00\x00\x00\x21\xf9\x04\x04\x0a\x00\x00\x00\x2c\x00\x00\x00\x00\x04\x00\x04\x00\x00\x08\x09\x00\x01\x08\x1c\x48\xb0\x20\x80\x80\x00\x21\xf9\x04\x09\x14\x00\x02\x00\x2c\x01\x00\x01\x00\x02\x00\x02\x00\x81\xff\x00\x00\x00\xff\x00\x00\x00\x00\x00\x00\x00\x08\x06\x00\x03\x08\x0c\x10\x10\x00\x3b";
     var document = try decode(std.testing.allocator, bytes);

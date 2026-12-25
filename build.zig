@@ -17,13 +17,24 @@ pub fn build(builder: *std.Build) void {
         .optimize = optimize,
         .imports = &.{.{ .name = "paintz", .module = core }},
     });
+    const plugin_abi = builder.addModule("paintz_plugin_abi", .{
+        .root_source_file = builder.path("src/plugin_abi.zig"),
+    });
+    const plugin_host = builder.createModule(.{
+        .root_source_file = builder.path("src/plugin_host.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = target.result.os.tag == .linux,
+        .imports = &.{ .{ .name = "paintz", .module = core }, .{ .name = "frontend", .module = frontend_module }, .{ .name = "plugin_abi", .module = plugin_abi } },
+    });
+    if (target.result.os.tag == .windows) plugin_host.linkSystemLibrary("kernel32", .{});
     const executable = builder.addExecutable(.{
         .name = "paint-z",
         .root_module = builder.createModule(.{
             .root_source_file = builder.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{ .{ .name = "paintz", .module = core }, .{ .name = "frontend", .module = frontend_module }, .{ .name = "build_options", .module = build_options.createModule() } },
+            .imports = &.{ .{ .name = "paintz", .module = core }, .{ .name = "frontend", .module = frontend_module }, .{ .name = "build_options", .module = build_options.createModule() }, .{ .name = "plugin_host", .module = plugin_host } },
         }),
     });
     builder.installArtifact(executable);
@@ -37,6 +48,8 @@ pub fn build(builder: *std.Build) void {
     test_step.dependOn(&cli_tests.step);
     const frontend_tests = builder.addRunArtifact(builder.addTest(.{ .root_module = frontend_module }));
     test_step.dependOn(&frontend_tests.step);
+    const plugin_tests = builder.addRunArtifact(builder.addTest(.{ .root_module = plugin_host }));
+    test_step.dependOn(&plugin_tests.step);
     const library = builder.addLibrary(.{
         .name = "paintz",
         .linkage = .dynamic,
@@ -50,6 +63,30 @@ pub fn build(builder: *std.Build) void {
     const install_library = builder.addInstallArtifact(library, .{});
     builder.getInstallStep().dependOn(&install_library.step);
     builder.installFile("include/paint-z.h", "include/paint-z.h");
+    const sample_plugin = builder.addLibrary(.{
+        .name = "paintz-invert",
+        .linkage = .dynamic,
+        .root_module = builder.createModule(.{
+            .root_source_file = builder.path("examples/invert_plugin.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "plugin_abi", .module = plugin_abi }},
+        }),
+    });
+    const install_plugin = builder.addInstallArtifact(sample_plugin, .{});
+    builder.step("plugin-example", "Build and install the Zig invert effect plugin").dependOn(&install_plugin.step);
+    const plugin_smoke = builder.addRunArtifact(builder.addExecutable(.{
+        .name = "plugin-smoke",
+        .root_module = builder.createModule(.{
+            .root_source_file = builder.path("tests/plugin_smoke.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{ .{ .name = "paintz", .module = core }, .{ .name = "plugin_host", .module = plugin_host } },
+        }),
+    }));
+    plugin_smoke.addArtifactArg(sample_plugin);
+    plugin_smoke.addArtifactArg(library);
+    builder.step("plugin-smoke", "Load a Zig effect plugin and verify transaction behavior").dependOn(&plugin_smoke.step);
     const abi_test = builder.addExecutable(.{ .name = "c-abi-test", .root_module = builder.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }) });
     abi_test.root_module.addCSourceFile(.{ .file = builder.path("tests/c_api.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
     abi_test.root_module.addIncludePath(builder.path("include"));

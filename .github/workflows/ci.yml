@@ -114,11 +114,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb libx11-6
       - name: Format check
-        run: zig fmt --check build.zig build.zig.zon src
+        run: zig fmt --check build.zig build.zig.zon src examples tests
       - name: Build
         run: zig build
       - name: Unit tests
         run: zig build test
+      - name: Smoke test native plugin loading
+        run: zig build plugin-smoke
       - name: Native UI smoke test
         env:
           PAINTZ_LOCALE: zh-CN

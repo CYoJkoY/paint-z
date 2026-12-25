@@ -40,6 +40,8 @@ platform adapter.
   and a shared object on Linux.
 - `paint-z-gui`: the native workspace, using Win32 on Windows and X11 on Linux.
 - `translations`: validate the native UI CSV and install one language pack per locale.
+- `plugin-example`: build and install the reference Zig effect plugin.
+- `plugin-smoke`: load the reference plugin and test pixel output, undo and rejection of a library without the plugin entry point.
 - `test`: Zig unit and integration tests.
 - `smoke`: C ABI and native integration smoke checks.
 
@@ -77,6 +79,58 @@ document behavior. New exported functions should remain small adapters over
 existing core operations, validate pointer/length pairs before access, and
 report failures through the documented return values and `pz_error`.
 
+## Native effect plugins
+
+The native effect ABI (`src/plugin_abi.zig`) is separate from the public `pz_*`
+C ABI and from the managed Paint.NET bridge. The Zig CLI runs an explicitly
+selected native library with `paint-z plugin-effect <input> <output> <plugin>`.
+`zig build plugin-example` installs `paintz-invert.dll` under `zig-out/bin/`
+or `libpaintz-invert.so` under `zig-out/lib/`. Use a library built for the
+host OS and architecture. No plugin is loaded or discovered automatically.
+
+- Export `paintz_effect_query` with the C calling convention. The caller
+  supplies its ABI version, output structure size in bytes and a pointer to
+  a host-owned `Effect`. The entry point must check version and size before
+  writing. ABI v1 requires an exact version/size match, a non-null `render`
+  callback and return value `1` (any other value rejects the request).
+- `render` receives width, height, independent source and destination byte
+  pointers, and their shared length (`width * height * 4`). Pixels are
+  contiguous row-major, straight-alpha RGBA8 in the document's working color
+  space. Destination starts as a copy of source. The host owns both buffers;
+  the plugin may only write within destination and must not free or retain
+  either buffer or the descriptor pointer. Calls are synchronous. The library
+  is unloaded after the operation; threads and callbacks must not outlive it.
+- The host applies only to an editable active raster layer, blends the result
+  through the document selection (including feathering and layer offsets),
+  and commits one undoable edit only after a successful render (`1`). Returns
+  of other values do not change the document or write the CLI output. An empty
+  selection skips execution. ABI v1 requires whole-layer buffers, not tiles.
+- This is in-process native code, not a sandbox. The library can execute code
+  as soon as it loads, before ABI negotiation; it can crash the host or access
+  anything the host can access. Use only trusted libraries. The contract
+  handles reported failure, not invalid pointers, crashes or arbitrary writes.
+
+Effects are the first extension point. Brushes, themes, skins, layout, radial
+menus, codecs and video exporters have no public plugin API today. Expand
+extension points through capability-specific, versioned contracts rather than
+giving plugins direct access to internal Zig data structures or destabilizing
+the existing C ABI.
+
+### Paint.NET interoperability
+
+Paint.NET plugin DLLs are normally .NET assemblies, not native libraries
+exporting `paintz_effect_query`. Even if the CLR can read their IL, execution
+depends on the correct runtime, Paint.NET API assemblies and any
+Windows-specific components the plugin uses. A portable assembly container
+does not make a Windows-dependent plugin portable.
+
+Keep the existing opt-in Windows CLI bridge. `pdn-host/` runs separately from
+the Zig process and reuses Paint.NET assemblies; it is not a security sandbox.
+CI covers selected classic effects and a bitmap FileType sample against pinned
+versions. No general compatibility is promised for `BitmapEffect`, GPU effects,
+configuration dialogs or untested FileType features. See the
+[managed compatibility decision](decisions/implemented/architecture/2026-12-13-plugin-compatibility-boundary.md).
+
 ## Native UI boundaries
 
 `src/native/main.zig` contains platform-independent application state and
@@ -94,13 +148,22 @@ reuses its DIB backbuffer between paints, reallocating it when the client size
 changes. Shared interaction state and document mutations belong in Zig modules
 that can be tested without a window system.
 
-The animation dock and active-layer card use frame metadata and an on-demand
-layer thumbnail from the C ABI. Playback selects existing frames without
+The animation dock and active-layer card use frame metadata and a static
+32-pixel thumbnail from the C ABI, regenerated on workspace refresh or stroke
+commit, not on each pointer movement. Playback selects existing frames without
 creating undo entries. Onion skinning composites tinted neighboring frames only
 for the canvas preview. GIF uses the shared Zig format dispatcher; the GUI's
 optional MP4 adapter (`src/native/motion.zig`) streams rendered frames to FFmpeg
 with their document timings and replaces the output file only after a successful
 encode. The shared library and core do not require FFmpeg.
+
+Sparse tile storage and damaged-region stroke previews already avoid some
+unnecessary work. A full workspace refresh still composites and converts the
+entire active canvas, including off-screen regions. Viewport-only rendering,
+thumbnail invalidation and lazy document decoding are separate performance
+work; off-screen pixels may contribute to a visible composite or export and
+must never be discarded from project data. Measure large pans/zooms and
+thumbnail refreshes before claiming a memory or latency improvement.
 
 The native UI looks up stable message keys through `src/native/localization.zig`.
 A Zig tool runs on the build host, reads one CSV record at a time, and writes
@@ -123,10 +186,35 @@ the GUI. The CLI, library and C ABI do not depend on language packs. See
 - `src/c_api.zig`: stable native interoperability boundary.
 - `src/native/`: Windows and Linux native application adapters.
 
+The blend formulas follow the MIT-licensed Paint.NET 3.36 math documented in
+the [paint.c NOTICE](https://github.com/vancevoj/paint.c/blob/d35776d9da210e5e55baf9b9a9c7800d99f10acc/NOTICE).
+
+## SVG fidelity boundary
+
+The local UI artwork follows a restricted icon syntax; the icon compiler is
+not a document parser. There is no SVG vector document representation or SVG
+encoder. The raster decoder rejects XML-shaped UTF-8 inputs before its TGA
+fallback, and `.svg` is rejected on export. The dispatcher test uses SVG with
+text, a transformed group and a referenced gradient, including a BOM variant,
+to prove rejection rather than silent conversion or data loss. This is not a
+lossless round-trip test for an implemented SVG editor.
+
+Future SVG editing must retain the source tree (including unsupported nodes
+and attributes, IDs, namespaces, references and ordering) independently of
+the raster preview. The document test corpus should check unedited and edited
+exports for preserved structure and verify that a targeted edit changes only
+the intended element. Vector rendering and format fidelity are distinct gates.
+
+## Repository language policy
+
+Use Zig for new core, host, plugin, UI and tooling code by default. The current
+non-Zig inventory and what would be needed to retire exceptions are documented
+in [Repository inventory](REPOSITORY-INVENTORY.md).
+
 ## Verification and releases
 
-Run `zig fmt --check build.zig build.zig.zon src`, `zig build`,
-`zig build test` and `zig build smoke`. The CI workflow verifies Windows and
+Run `zig fmt --check build.zig build.zig.zon src examples tests`, `zig build`,
+`zig build test`, `zig build plugin-smoke` and `zig build smoke`. The CI workflow verifies Windows and
 Linux builds and tests and checks that obsolete web and desktop artifacts are
 absent. The release workflow builds native CLI, GUI and shared-library
 packages for supported Windows and Linux architectures when a `v*` tag is
