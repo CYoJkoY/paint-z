@@ -87,6 +87,30 @@ pub fn build(builder: *std.Build) void {
     plugin_smoke.addArtifactArg(sample_plugin);
     plugin_smoke.addArtifactArg(library);
     builder.step("plugin-smoke", "Load a Zig effect plugin and verify transaction behavior").dependOn(&plugin_smoke.step);
+    const extension_plugin = builder.addLibrary(.{
+        .name = "paintz-extensions",
+        .linkage = .dynamic,
+        .root_module = builder.createModule(.{
+            .root_source_file = builder.path("examples/extensions_plugin.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "plugin_abi", .module = plugin_abi }},
+        }),
+    });
+    const install_extension = builder.addInstallArtifact(extension_plugin, .{});
+    builder.step("extension-example", "Build and install the Zig workspace extensions").dependOn(&install_extension.step);
+    const extension_smoke = builder.addRunArtifact(builder.addExecutable(.{
+        .name = "extension-smoke",
+        .root_module = builder.createModule(.{
+            .root_source_file = builder.path("tests/extension_smoke.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "plugin_host", .module = plugin_host }},
+        }),
+    }));
+    extension_smoke.addArtifactArg(extension_plugin);
+    const extension_smoke_step = builder.step("extension-smoke", "Load and exercise all five Zig extension interfaces");
+    extension_smoke_step.dependOn(&extension_smoke.step);
     const abi_test = builder.addExecutable(.{ .name = "c-abi-test", .root_module = builder.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }) });
     abi_test.root_module.addCSourceFile(.{ .file = builder.path("tests/c_api.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
     abi_test.root_module.addIncludePath(builder.path("include"));
@@ -105,6 +129,8 @@ pub fn build(builder: *std.Build) void {
         .link_libc = true,
         .imports = &.{.{ .name = "paint_z_api", .module = api_translate.createModule() }},
     });
+    gui_module.addImport("plugin_host", plugin_host);
+    gui_module.addImport("plugin_abi", plugin_abi);
     const generator_module = builder.createModule(.{
         .root_source_file = builder.path("src/native/localization_generator.zig"),
         .target = builder.graph.host,
@@ -170,4 +196,12 @@ pub fn build(builder: *std.Build) void {
     smoke.step.dependOn(&install_gui.step);
     smoke.step.dependOn(&install_translations.step);
     builder.step("smoke", "Exercise the native UI and shared library without a display").dependOn(&smoke.step);
+    const extension_gui_smoke = std.Build.Step.Run.create(builder, "exercise workspace extensions without a display");
+    extension_gui_smoke.addFileArg(installed_gui);
+    extension_gui_smoke.addArg("--extension-smoke-test");
+    extension_gui_smoke.addArtifactArg(extension_plugin);
+    _ = extension_gui_smoke.addOutputFileArg("plugin-motion.y4m");
+    extension_gui_smoke.step.dependOn(&install_gui.step);
+    extension_gui_smoke.step.dependOn(&install_translations.step);
+    extension_smoke_step.dependOn(&extension_gui_smoke.step);
 }

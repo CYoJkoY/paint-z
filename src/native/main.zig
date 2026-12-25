@@ -6,8 +6,10 @@ const ui = @import("ui.zig");
 const picker = @import("color_picker.zig");
 const stroke_input = @import("stroke_input.zig");
 const motion = @import("motion.zig");
+const extensions = @import("extensions.zig");
+const plugin_abi = @import("plugin_abi");
+const RadialAction = plugin_abi.RadialAction;
 const Rect = ui.Rect;
-const theme = ui.color;
 const Catalog = @import("localization.zig");
 const Key = Catalog.Key;
 const platform = if (builtin.os.tag == .windows) @import("windows.zig") else @import("linux.zig");
@@ -53,7 +55,6 @@ const wheel = [_]struct { icon: icons.Icon, label: Key }{
 };
 const radial_outer = 104;
 const radial_inner = 47;
-const radial_step: f32 = 2 * std.math.pi / @as(f32, @floatFromInt(wheel.len));
 const tool_entries = [_]struct { tool: Tool, icon: icons.Icon, label: Key }{
     .{ .tool = .brush, .icon = .brush, .label = .tool_brush },
     .{ .tool = .pencil, .icon = .pencil, .label = .tool_pencil },
@@ -153,14 +154,20 @@ const RadialFace = struct {
     horizontal: i32,
     vertical: i32,
     selected: ?usize,
-    current: usize,
+    current: ?usize,
+    count: usize = wheel.len,
+    theme: plugin_abi.ThemePalette = extensions.default_theme,
 
-    fn angle(dx: f32, dy: f32) f32 {
-        return @mod(std.math.atan2(dx, -dy) + radial_step / 2, 2 * std.math.pi);
+    fn step(self: RadialFace) f32 {
+        return 2 * std.math.pi / @as(f32, @floatFromInt(self.count));
     }
 
-    fn sector(turn: f32) usize {
-        return @min(wheel.len - 1, @as(usize, @intFromFloat(turn / radial_step)));
+    fn angle(self: RadialFace, dx: f32, dy: f32) f32 {
+        return @mod(std.math.atan2(dx, -dy) + self.step() / 2, 2 * std.math.pi);
+    }
+
+    fn sector(self: RadialFace, turn: f32) usize {
+        return @min(self.count - 1, @as(usize, @intFromFloat(turn / self.step())));
     }
 
     fn bounds(self: RadialFace) Rect {
@@ -168,7 +175,7 @@ const RadialFace = struct {
     }
 
     fn iconBounds(self: RadialFace, index: usize) Rect {
-        const turn: f32 = @as(f32, @floatFromInt(index)) * radial_step;
+        const turn: f32 = @as(f32, @floatFromInt(index)) * self.step();
         const middle = ui.number(radial_outer + radial_inner) / 2;
         const left: i32 = @intFromFloat(@round(middle * @sin(turn)));
         const top: i32 = @intFromFloat(@round(-middle * @cos(turn)));
@@ -176,17 +183,18 @@ const RadialFace = struct {
     }
 
     pub fn sample(self: RadialFace, horizontal: f32, vertical: f32) ui.Paint {
+        const theme = self.theme;
         const dx = horizontal - ui.number(self.horizontal);
         const dy = vertical - ui.number(self.vertical);
         const radius = @sqrt(dx * dx + dy * dy);
         const rim = @max(radius - radial_outer, radial_inner - radius);
         const alpha = ui.coverage(rim);
         if (alpha == 0) return .{ .rgb = 0, .alpha = 0 };
-        const turn = angle(dx, dy);
-        const index = sector(turn);
-        const offset = @mod(turn, radial_step);
-        const seam = radius * @sin(@min(offset, radial_step - offset));
-        const divider = ui.coverage(0.8 - seam);
+        const turn = self.angle(dx, dy);
+        const index = self.sector(turn);
+        const offset = @mod(turn, self.step());
+        const seam = radius * @sin(@min(offset, self.step() - offset));
+        const divider = if (self.count == 1) 0 else ui.coverage(0.8 - seam);
         const base = if (self.selected == index) theme.active else if (self.current == index) theme.hover else theme.surface;
         const border = if (self.selected == index) theme.active_outline else theme.outline;
         const face = ui.mix(border, base, ui.coverage(rim + 1.4));
@@ -281,6 +289,9 @@ pub const App = struct {
     context: *api.pz_context,
     io: std.Io,
     catalog: Catalog = .{},
+    extensions: extensions.Runtime = .{},
+    video_extension: []const u8 = "mp4",
+    insets: plugin_abi.LayoutInsets = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 },
     tool: Tool = .brush,
     color: u32 = palette[0],
     hsv: picker.Hsv = picker.Hsv.fromColor(palette[0], .{}),
@@ -364,6 +375,7 @@ pub const App = struct {
     }
 
     fn deinit(self: *App) void {
+        self.extensions.deinit();
         api.pz_destroy(self.context);
         allocator.free(self.image);
         allocator.free(self.onion_background);
@@ -552,7 +564,7 @@ pub const App = struct {
     }
 
     pub fn draw(self: *App, canvas: anytype) void {
-        canvas.fill(0, 0, canvas.width, canvas.height, theme.backdrop);
+        canvas.fill(0, 0, canvas.width, canvas.height, self.extensions.theme.backdrop);
         self.drawDocument(canvas);
         self.drawToolbar(canvas);
         self.drawStatus(canvas);
@@ -625,6 +637,7 @@ pub const App = struct {
     }
 
     fn drawAnimationDock(self: *const App, canvas: anytype) void {
+        const theme = self.extensions.theme;
         const height = self.dockHeight();
         if (height == 0) return;
         const top = self.canvasBottom();
@@ -659,6 +672,7 @@ pub const App = struct {
     }
 
     fn drawTimelineHandle(self: *const App, canvas: anytype, bounds: Rect, compact: bool) void {
+        const theme = self.extensions.theme;
         const hovered = !self.dragging and !self.radial_open and self.dialog == .none and bounds.contains(self.pointer_x, self.pointer_y);
         const foreground = if (hovered) theme.accent else theme.muted;
         if (hovered) ui.rounded(canvas, bounds.inset(1), 6, theme.hover);
@@ -689,6 +703,7 @@ pub const App = struct {
     }
 
     fn drawEdgeHandles(self: *const App, canvas: anytype) void {
+        const theme = self.extensions.theme;
         if (self.mode != .immersive) return;
         for (edge_panels) |panel| {
             const bounds = self.edgeHandle(panel);
@@ -703,17 +718,18 @@ pub const App = struct {
     }
 
     fn imageLeft(self: *const App) i32 {
-        return @max(16, @divTrunc(self.viewport_width - @as(i32, @intCast(self.image_width)), 2));
+        return @as(i32, self.insets.left) + @max(16, @divTrunc(self.viewport_width - self.insets.left - self.insets.right - @as(i32, @intCast(self.image_width)), 2));
     }
 
     fn imageTop(self: *const App) i32 {
-        return self.canvasTop() + @max(0, @divTrunc(self.canvasBottom() - self.canvasTop() - @as(i32, @intCast(self.image_height)), 2));
+        return self.canvasTop() + self.insets.top + @max(0, @divTrunc(self.canvasBottom() - self.canvasTop() - self.insets.top - self.insets.bottom - @as(i32, @intCast(self.image_height)), 2));
     }
 
     fn drawDocument(self: *const App, canvas: anytype) void {
+        const theme = self.extensions.theme;
         const clip = self.documentClip();
         if (clip.width == 0 or clip.height == 0) return;
-        ui.rounded(canvas, .{ .left = clip.left - 3, .top = clip.top - 2, .width = clip.width + 6, .height = clip.height + 8 }, 3, theme.shadow);
+        ui.rounded(canvas, .{ .left = clip.left - 3, .top = clip.top - 2, .width = clip.width + 6, .height = clip.height + 8 }, 3, ui.color.shadow);
         canvas.fill(clip.left - 1, clip.top - 1, clip.width + 2, clip.height + 2, theme.outline);
         canvas.beginClip(clip.left, clip.top, clip.width, clip.height);
         canvas.image(self.imageLeft() + @as(i32, @intFromFloat(self.pan_x)), self.imageTop() + @as(i32, @intFromFloat(self.pan_y)), self.image_width, self.image_height, self.zoom, self.image);
@@ -767,6 +783,7 @@ pub const App = struct {
     }
 
     fn drawToolbar(self: *const App, canvas: anytype) void {
+        const theme = self.extensions.theme;
         const height = @min(self.canvasTop() - 6, self.statusTop());
         if (height <= 0) return;
         canvas.beginClip(0, 0, canvas.width, height);
@@ -782,6 +799,7 @@ pub const App = struct {
     }
 
     fn drawStatus(self: *const App, canvas: anytype) void {
+        const theme = self.extensions.theme;
         const top = self.statusTop();
         const info_top = @max(top, canvas.height - status_info_height);
         const info_height = canvas.height - info_top - if (self.mode == .immersive) @as(i32, edge_gutter) else 0;
@@ -834,6 +852,7 @@ pub const App = struct {
     }
 
     fn drawControlHint(self: *const App, canvas: anytype) void {
+        const theme = self.extensions.theme;
         if (self.dragging or self.radial_open or self.dialog != .none or canvas.width < 40) return;
         const from_panel = self.panelContains(self.pointer_x, self.pointer_y);
         const controls = if (from_panel) self.panelControls(self.panelBounds()) else if (self.pointer_y >= self.canvasBottom()) self.dockControls() else self.toolbar();
@@ -918,10 +937,10 @@ pub const App = struct {
         const image_right = image_left + @as(i32, @intFromFloat(@as(f64, @floatFromInt(self.image_width)) * self.zoom));
         const image_bottom = image_top + @as(i32, @intFromFloat(@as(f64, @floatFromInt(self.image_height)) * self.zoom));
         const gutter = if (self.mode == .immersive) @as(i32, edge_gutter) else 0;
-        const left = @max(gutter, image_left);
-        const top = @max(self.canvasTop(), image_top);
-        const right = @min(self.viewport_width - gutter, image_right);
-        const bottom = @min(self.canvasBottom(), image_bottom);
+        const left = @max(gutter + self.insets.left, image_left);
+        const top = @max(self.canvasTop() + self.insets.top, image_top);
+        const right = @min(self.viewport_width - gutter - self.insets.right, image_right);
+        const bottom = @min(self.canvasBottom() - self.insets.bottom, image_bottom);
         return .{ .left = left, .top = top, .width = @max(0, right - left), .height = @max(0, bottom - top) };
     }
 
@@ -1001,12 +1020,13 @@ pub const App = struct {
     }
 
     fn drawDialog(self: *const App, canvas: anytype) void {
+        const theme = self.extensions.theme;
         const message = self.dialogMessage();
         const instructions = canvas.labelText(self.text(message), Catalog.english(message));
         const layout = self.dialogLayout(canvas, instructions);
         const bounds = layout.bounds;
         if (!self.dialogVisible(layout)) return;
-        ui.rounded(canvas, bounds.shift(0, 5), 13, theme.shadow);
+        ui.rounded(canvas, bounds.shift(0, 5), 13, ui.color.shadow);
         ui.card(canvas, bounds, 13, theme.surface, theme.outline);
         icons.draw(canvas, if (!self.dialogHasPath()) .warning else if (self.dialog == .open) .open else .save, bounds.left + @divTrunc(bounds.width - 18, 2), bounds.top + 6, 18, theme.accent);
         ui.centerWrapped(canvas, layout.message, dialog_line_height, instructions, theme.text);
@@ -1124,9 +1144,10 @@ pub const App = struct {
     }
 
     fn drawRecallPanel(self: *const App, canvas: anytype) void {
+        const theme = self.extensions.theme;
         const bounds = self.panelBounds();
         if (bounds.height < 40 or bounds.width < 74) return;
-        ui.rounded(canvas, bounds.shift(0, 5), 12, theme.shadow);
+        ui.rounded(canvas, bounds.shift(0, 5), 12, ui.color.shadow);
         ui.card(canvas, bounds, 12, theme.surface, if (self.panel_pinned) theme.active_outline else theme.outline);
         ui.rounded(canvas, .{ .left = bounds.left + 12, .top = bounds.top + 15, .width = 3, .height = 14 }, 1, theme.accent);
         self.fitLabel(canvas, bounds.left + 23, ui.textBaseline(canvas, .{ .top = bounds.top + 8, .height = 28 }), bounds.width - if (self.panel == .layers) @as(i32, 151) else 99, panelTitle(self.panel), theme.text);
@@ -1149,6 +1170,7 @@ pub const App = struct {
     }
 
     fn drawPalette(self: *const App, canvas: anytype, layout: PaletteLayout) void {
+        const theme = self.extensions.theme;
         const disc: picker.Disc = .{ .bounds = layout.disc };
         const value: picker.Value = .{ .bounds = layout.value, .hsv = self.hsv };
         canvas.raster(layout.disc, disc);
@@ -1168,20 +1190,51 @@ pub const App = struct {
         ui.centerText(canvas, layout.hint, canvas.labelText(self.text(message), Catalog.english(message)), if (self.hex_error) theme.warning else theme.muted);
     }
 
+    fn radialCount(self: *const App) usize {
+        return if (self.extensions.radial_menu) |menu| menu.count else wheel.len;
+    }
+
+    fn radialIcon(self: *const App, index: usize, display: bool) icons.Icon {
+        if (self.extensions.radial_menu) |*menu| {
+            const item = &menu.items[index];
+            const raw = if (display and item.icon_id != 0) item.icon_id else item.action_id;
+            const action = std.enums.fromInt(RadialAction, raw).?;
+            return switch (action) {
+                inline else => |known| @field(icons.Icon, @tagName(known)),
+            };
+        }
+        return wheel[index].icon;
+    }
+
+    fn radialCurrent(self: *const App) ?usize {
+        for (0..self.radialCount()) |index| {
+            if (std.mem.eql(u8, @tagName(self.radialIcon(index, false)), @tagName(self.tool))) return index;
+        }
+        return null;
+    }
+
     fn radialFace(self: *const App) RadialFace {
-        return .{ .horizontal = self.radial_x, .vertical = self.radial_y, .selected = self.radialSelection(), .current = @backingInt(self.tool) };
+        var face: RadialFace = .{ .horizontal = self.radial_x, .vertical = self.radial_y, .selected = null, .current = self.radialCurrent(), .count = self.radialCount(), .theme = self.extensions.theme };
+        face.selected = self.selectRadial(face);
+        return face;
     }
 
     fn drawRadial(self: *const App, canvas: anytype) void {
+        const theme = self.extensions.theme;
         const face = self.radialFace();
         canvas.raster(face.bounds(), face);
-        for (wheel, 0..) |entry, index| {
+        for (0..self.radialCount()) |index| {
             const bounds = face.iconBounds(index);
             const foreground = if (face.selected == index or face.current == index) theme.accent else theme.text;
-            icons.draw(canvas, entry.icon, bounds.left, bounds.top, bounds.width, foreground);
+            icons.draw(canvas, self.radialIcon(index, true), bounds.left, bounds.top, bounds.width, foreground);
         }
-        const message = if (face.selected) |index| wheel[index].label else .dialog_cancel;
-        const label = canvas.labelText(self.text(message), Catalog.english(message));
+        const label = if (face.selected != null and self.extensions.radial_menu != null) labels: {
+            const item = &self.extensions.radial_menu.?.items[face.selected.?];
+            break :labels canvas.labelText(item.label[0..item.label_length], @tagName(self.radialIcon(face.selected.?, false)));
+        } else labels: {
+            const message = if (face.selected) |index| wheel[index].label else .dialog_cancel;
+            break :labels canvas.labelText(self.text(message), Catalog.english(message));
+        };
         const width = @min(82, canvas.textWidth(label) +| 10);
         const badge: Rect = .{ .left = self.radial_x - @divTrunc(width, 2), .top = self.radial_y - 11, .width = width, .height = 22 };
         ui.card(canvas, badge, 9, theme.rail, theme.outline);
@@ -1189,6 +1242,10 @@ pub const App = struct {
     }
 
     fn radialSelection(self: *const App) ?usize {
+        return self.radialFace().selected;
+    }
+
+    fn selectRadial(self: *const App, face: RadialFace) ?usize {
         if (self.radial_keyboard) |selected| return selected;
         const origin_dx = ui.number(self.pointer_x) - ui.number(self.radial_origin_x);
         const origin_dy = ui.number(self.pointer_y) - ui.number(self.radial_origin_y);
@@ -1199,7 +1256,7 @@ pub const App = struct {
         if (distance < radial_inner * radial_inner) return null;
         const shifted = self.radial_x != self.radial_origin_x or self.radial_y != self.radial_origin_y;
         if (shifted and distance >= radial_outer * radial_outer) return null;
-        return RadialFace.sector(RadialFace.angle(dx, dy));
+        return face.sector(face.angle(dx, dy));
     }
 
     const ControlContent = struct { icon: Rect, label: bool };
@@ -1216,6 +1273,7 @@ pub const App = struct {
     }
 
     fn drawControl(self: *const App, canvas: anytype, control: Control) void {
+        const theme = self.extensions.theme;
         const bounds = control.bounds;
         if (control.action == .hex_edit) {
             var buffer: [9]u8 = undefined;
@@ -1296,6 +1354,15 @@ pub const App = struct {
     pub fn resize(self: *App, width: i32, height: i32) void {
         self.viewport_width = @max(1, width);
         self.viewport_height = @max(1, height);
+        if (self.extensions.layout) |layout| {
+            self.insets = layout.layoutInsets(.{ .width = @intCast(self.viewport_width), .height = @intCast(self.viewport_height) }) catch std.mem.zeroes(plugin_abi.LayoutInsets);
+            const side_limit: u16 = @intCast(@min(std.math.maxInt(u16), @divTrunc(self.viewport_width, 4)));
+            const vertical_limit: u16 = @intCast(@min(std.math.maxInt(u16), @divTrunc(@max(0, self.statusTop() - 148 - dock_expanded_height), 4)));
+            self.insets.left = @min(self.insets.left, side_limit);
+            self.insets.right = @min(self.insets.right, side_limit);
+            self.insets.top = @min(self.insets.top, vertical_limit);
+            self.insets.bottom = @min(self.insets.bottom, vertical_limit);
+        }
         if (self.radial_open) self.placeRadial(self.radial_origin_x, self.radial_origin_y);
     }
 
@@ -1335,10 +1402,10 @@ pub const App = struct {
         if (!self.radial_open) return;
         self.pointer_x = horizontal;
         self.pointer_y = vertical;
-        const selection = self.radialSelection();
+        const selection = self.radialFace().selected;
         self.radial_open = false;
         self.radial_keyboard = null;
-        if (selection) |selected| switch (wheel[selected].icon) {
+        if (selection) |selected| switch (self.radialIcon(selected, false)) {
             .undo => self.command("{\"op\":\"undo\"}"),
             .colors => {
                 self.showPersistentPanel(.colors);
@@ -1688,7 +1755,23 @@ pub const App = struct {
 
     fn paintSamples(self: *App, samples: []const api.pz_stroke_sample) bool {
         if (samples.len == 0) return true;
-        if (!self.check(api.pz_stroke_points(self.context, samples.ptr, samples.len)) or !self.updateStrokePreview()) {
+        var adjusted: [16]api.pz_stroke_sample = undefined;
+        var input = samples;
+        if (self.tool == .brush) if (self.extensions.brush) |brush| {
+            const hardness: f32 = if (self.preset == .soft) 0.15 else 1;
+            const diameter: f32 = @floatCast(self.toolDiameter());
+            for (samples, adjusted[0..samples.len]) |sample, *output| {
+                const result = brush.brushSample(.{ .x = @floatCast(sample.horizontal), .y = @floatCast(sample.vertical), .pressure = @floatCast(sample.pressure), .diameter = diameter, .hardness = hardness }) catch |err| {
+                    self.cancelStroke();
+                    self.tell(@errorName(err));
+                    return false;
+                };
+                output.* = sample;
+                output.pressure = result.coverage;
+            }
+            input = adjusted[0..samples.len];
+        };
+        if (!self.check(api.pz_stroke_points(self.context, input.ptr, input.len)) or !self.updateStrokePreview()) {
             const message = self.status;
             const length = self.status_len;
             self.cancelStroke();
@@ -1917,7 +2000,9 @@ pub const App = struct {
         if (extension.len < 2) return error.MissingExtension;
         if (self.dialog == .export_gif and !std.ascii.eqlIgnoreCase(extension, ".gif")) return error.MissingExtension;
         if (self.dialog == .export_mp4 and !std.ascii.eqlIgnoreCase(extension, ".mp4")) return error.MissingExtension;
-        if (std.ascii.eqlIgnoreCase(extension, ".mp4")) {
+        if (self.extensions.video_encoder != null and std.ascii.eqlIgnoreCase(extension[1..], self.video_extension)) {
+            try motion.exportWithPlugin(self.io, allocator, self.context, self.path.items, self.frame_delays[0..self.frame_count], self.video_extension, self.extensions.video_encoder.?);
+        } else if (std.ascii.eqlIgnoreCase(extension, ".mp4")) {
             try motion.exportMp4(self.io, allocator, self.context, self.path.items, self.frame_delays[0..self.frame_count]);
         } else {
             if (api.pz_encode(self.context, extension.ptr + 1, extension.len - 1) == 0) return error.EncodeFailed;
@@ -2024,8 +2109,8 @@ pub const App = struct {
         }
         if (self.radial_keyboard) |selected| {
             switch (key_code) {
-                0x100, 0x102 => self.radial_keyboard = (selected + wheel.len - 1) % wheel.len,
-                0x101, 0x103 => self.radial_keyboard = (selected + 1) % wheel.len,
+                0x100, 0x102 => self.radial_keyboard = (selected + self.radialCount() - 1) % self.radialCount(),
+                0x101, 0x103 => self.radial_keyboard = (selected + 1) % self.radialCount(),
                 13 => self.endRadial(self.pointer_x, self.pointer_y),
                 else => {},
             }
@@ -2033,7 +2118,7 @@ pub const App = struct {
         }
         if (key_code == 0x108 and self.mode == .immersive and !self.dragging and !self.radial_open) {
             self.beginRadial(@divTrunc(self.viewport_width, 2), @divTrunc(self.viewport_height, 2));
-            self.radial_keyboard = @backingInt(self.tool);
+            self.radial_keyboard = self.radialCurrent() orelse 0;
             return;
         }
         if (key_code == 0x70 and self.panel != .none and !self.dragging and !self.radial_open) {
@@ -2133,6 +2218,10 @@ pub fn main(init: std.process.Init) !void {
     const locale = init.environ_map.get("PAINTZ_LOCALE") orelse platform.preferredLocale(init.environ_map, &locale_buffer);
     app.catalog = Catalog.load(init.io, init.gpa, locale);
     defer app.catalog.deinit();
+    if (args.len == 4 and std.mem.eql(u8, args[1], "--extension-smoke-test")) {
+        try smokeExtensions(&app, args[2], args[3]);
+        return;
+    }
     if (args.len > 1 and std.mem.eql(u8, args[1], "--smoke-test")) {
         const left = app.imageLeft();
         const top = app.imageTop();
@@ -2150,8 +2239,68 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     const window_smoke = args.len > 1 and std.mem.eql(u8, args[1], "--window-smoke-test");
+    const slots = .{
+        .{ "PAINTZ_PLUGIN_BRUSH", .brush },
+        .{ "PAINTZ_PLUGIN_THEME", .theme },
+        .{ "PAINTZ_PLUGIN_LAYOUT", .layout },
+        .{ "PAINTZ_PLUGIN_RADIAL_MENU", .radial_menu },
+        .{ "PAINTZ_PLUGIN_VIDEO_ENCODER", .video_encoder },
+    };
+    inline for (slots) |slot| {
+        if (init.environ_map.get(slot[0])) |path| {
+            app.extensions.load(init.io, init.gpa, path, slot[1]) catch |err| {
+                std.log.err("{s}: {s}", .{ slot[0], @errorName(err) });
+                return err;
+            };
+        }
+    }
+    if (app.extensions.video_encoder != null) if (init.environ_map.get("PAINTZ_VIDEO_EXTENSION")) |extension| {
+        if (!validVideoExtension(extension)) return error.InvalidVideoExtension;
+        app.video_extension = extension;
+    };
+    app.resize(app.viewport_width, app.viewport_height);
     if (args.len > 1 and !window_smoke) try app.load(args[1]);
     try platform.run(&app, window_smoke);
+}
+
+fn validVideoExtension(extension: []const u8) bool {
+    if (extension.len == 0 or extension.len > 16 or std.ascii.eqlIgnoreCase(extension, "pzdoc")) return false;
+    for (extension) |byte| if (!std.ascii.isAlphanumeric(byte)) return false;
+    return true;
+}
+
+fn smokeExtensions(app: *App, path: []const u8, output: []const u8) !void {
+    for (std.enums.values(plugin_abi.ExtensionKind)) |kind| try app.extensions.load(app.io, allocator, path, kind);
+    if (app.extensions.theme.accent != 0x8bd3c7) return error.SmokeThemeFailed;
+    app.resize(1200, 800);
+    if (app.insets.left != 96 or app.documentClip().left < 96) return error.SmokeLayoutFailed;
+    app.tool = .pencil;
+    app.key(0x108, false);
+    app.key(13, false);
+    if (app.tool != .brush or app.radial_open) return error.SmokeRadialFailed;
+    app.preset = .soft;
+    const x = app.imageLeft() + 20;
+    const y = app.imageTop() + 20;
+    app.down(x, y);
+    app.up(x, y);
+    if (!app.dirty or testPixel(app, 20, 20) == testPixel(app, 0, 0) or testPixel(app, 23, 20) != testPixel(app, 0, 0)) return error.SmokePluginBrushFailed;
+    app.video_extension = "y4m";
+    try app.path.appendSlice(allocator, output);
+    try app.save();
+    const folder = std.Io.Dir.cwd();
+    const encoded = try folder.readFileAlloc(app.io, output, allocator, .limited(500_000));
+    defer allocator.free(encoded);
+    const header = "YUV4MPEG2 W800 H600 F100:10 Ip A1:1 Cmono\nFRAME\n";
+    if (!std.mem.startsWith(u8, encoded, header) or encoded.len != header.len + 800 * 600) return error.SmokePluginVideoFailed;
+    app.command("{\"op\":\"add_frame\"}");
+    if (app.frame_count != 2) return error.SmokeVideoMissingFrame;
+    app.frame_delays[1] = 12;
+    if (app.save()) |_| return error.SmokeVideoAcceptedUnevenTiming else |err| {
+        if (err != error.PluginCallFailed) return err;
+    }
+    const preserved = try folder.readFileAlloc(app.io, output, allocator, .limited(500_000));
+    defer allocator.free(preserved);
+    if (!std.mem.eql(u8, preserved, encoded)) return error.SmokePluginVideoReplacedOnFailure;
 }
 
 fn testPixel(app: *const App, x: i32, y: i32) u32 {

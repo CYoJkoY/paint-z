@@ -121,6 +121,8 @@ jobs:
         run: zig build test
       - name: Smoke test native plugin loading
         run: zig build plugin-smoke
+      - name: Verify native workspace extensions
+        run: zig build extension-smoke
       - name: Native UI smoke test
         env:
           PAINTZ_LOCALE: zh-CN
