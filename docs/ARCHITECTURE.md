@@ -79,11 +79,13 @@ input and drawing facilities. `src/native/linux.zig` provides the corresponding
 X11 adapter. `src/native/win32.h` contains the minimal platform declarations
 needed by the Zig implementation.
 
-The native application currently exposes brush, eraser, line, rectangle,
-ellipse and fill tools, basic layer and file operations, undo/redo, colour
-selection, zoom and pan. Stroke and shape previews are drawn without committing
-the document until the interaction completes. Platform files should be kept
-thin: shared interaction state and document mutations belong in Zig modules
+The native application currently exposes a hard-edged pixel pencil with its own
+diameter and a brush with round, soft and flat tips plus direct, spline and
+stabilized input, alongside eraser, line, rectangle, ellipse and fill tools.
+Freehand previews composite the damaged image region before the stroke commits.
+The Windows adapter paints the first mark during the mouse-down event and
+reuses its DIB backbuffer between paints, reallocating it when the client size
+changes. Shared interaction state and document mutations belong in Zig modules
 that can be tested without a window system.
 
 The native UI looks up stable message keys through `src/native/localization.zig`.

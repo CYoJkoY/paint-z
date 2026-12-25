@@ -85,12 +85,18 @@ track the chosen color. Click the field and enter `#RRGGBB` or `#RRGGBBAA`
 discards the draft. Invalid input leaves the active color unchanged. The ten
 preset swatches remain available for quick selection.
 
-The toolbar shows the brush diameter and current color. The selected tool is
-highlighted in the tools drawer, studio toolbar and wheel.
-Contextual hardness/opacity, selection-combination and
-gradient-stop controls are not implemented because the current native tools
-and C ABI stroke surface do not expose them. The wheel intentionally contains
-only the six painting tools, undo and the color-panel entry; there is no
+The toolbar shows the active diameter and current color. Choose Pencil (`P`)
+for hard, pixel-aligned edges and its own diameter (1 px by default). Choose
+Brush (`B`) for antialiased strokes. In the Tools drawer, choose Round, Soft
+or Flat, and click the path control to cycle between Direct, Spline (default),
+and Stabilized. Direct joins input without filtering; Spline rounds corners;
+Stabilized also damps small pointer movements. All paths show the first mark
+on press and finish at the release point. `[` and `]` change the active diameter.
+The native preview updates only the affected canvas area during a stroke.
+
+Independent hardness/opacity, selection-combination and gradient-stop controls
+are not implemented. The wheel retains its eight shortcuts; Pencil is in the
+Tools drawer and Studio toolbar or available with `P`. There is no
 separate command palette or color-swatch group. The panels are basic native
 management views: layers (previous/next/add), history (undo/redo), tools,
 document (new/open/save) and colors. They are not the complete
@@ -113,19 +119,19 @@ implemented.
 
 The full studio layout retains its toolbar and palette:
 
-- Tools: brush, eraser, line, rectangle, ellipse and flood fill. Brush and
-  eraser strokes preview live while dragging; line, rectangle and ellipse show
+- Tools: brush, pencil, eraser, line, rectangle, ellipse and flood fill. Freehand
+  strokes preview live while dragging; line, rectangle and ellipse show
   their outline while dragging.
 - Buttons: New, Open, Save, Undo, Redo, add layer, previous layer and next
   layer.
-- Options: the Colors drawer, brush diameter and zoom.
-- Keyboard: `B` brush, `E` eraser, `L` line, `R` rectangle, `O` ellipse,
+- Options: the Colors drawer, diameter, brush presets, path mode and zoom.
+- Keyboard: `B` brush, `P` pencil, `E` eraser, `L` line, `R` rectangle, `O` ellipse,
   `F` fill, `[`/`]` brush diameter, `+`/`-` zoom, arrow keys pan, `Esc`
   cancels the gesture, and `Ctrl+N`, `Ctrl+O`, `Ctrl+S`, `Ctrl+Z`, `Ctrl+Y`
   map to the toolbar buttons.
 
-The GUI is built on the same core as the CLI and talks to it through the
-shared library's C ABI.
+The GUI is built on the same core as the CLI and uses the shared library's
+C ABI, including incremental stroke previews.
 
 The command line flags `--smoke-test`, `--window-smoke-test` and `--help` are
 available for automated checks; `zig build smoke` runs the headless smoke
@@ -160,6 +166,11 @@ hosts written in any language that can call C.
   `pz_result_clear`.
 - `pz_stroke_begin`, `pz_stroke_point`, `pz_stroke_end` for live-preview
   strokes that commit one undo transaction (or cancel with `commit = 0`).
+- `pz_stroke_begin_styled`, `pz_stroke_points` and `pz_stroke_preview` expose
+  hard pixel-aligned pencil strokes, round/soft/flat brush tips, batched input
+  samples and an affected-region RGBA preview. The preview consumes only the
+  accumulated dirty rectangle; call it between sample batches to avoid
+  re-rendering the full canvas on every pointer event.
 
 Each `pz_context` is independent and results remain valid until the next
 successful result-producing call, `pz_result_clear` or `pz_destroy`. See the

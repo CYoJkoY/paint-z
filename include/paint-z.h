@@ -43,6 +43,16 @@ int pz_stroke_begin(pz_context *, uint32_t rgba, double diameter, int erase);
 int pz_stroke_point(pz_context *, double x, double y, double pressure);
 int pz_stroke_end(pz_context *, int commit);
 
+typedef struct { double horizontal, vertical, pressure; } pz_stroke_sample;
+typedef struct { int32_t left, top, right, bottom; } pz_stroke_region;
+enum pz_stroke_style { PZ_ROUND, PZ_SOFT, PZ_FLAT, PZ_PENCIL, PZ_ERASER };
+int pz_stroke_begin_styled(pz_context *, uint32_t rgba, double diameter, int style);
+int pz_stroke_points(pz_context *, const pz_stroke_sample *, size_t count);
+/* Consume the accumulated dirty rectangle in document coordinates and return
+ * packed RGBA8 (through pz_result). The returned byte count is
+ * (right-left)*(bottom-top)*4. An empty rectangle leaves pz_result intact. */
+int pz_stroke_preview(pz_context *, pz_stroke_region *region);
+
 #ifdef __cplusplus
 }
 #endif

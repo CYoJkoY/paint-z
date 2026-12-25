@@ -4,13 +4,38 @@ const api = @import("paint_z_api");
 const icons = @import("icons.zig");
 const ui = @import("ui.zig");
 const picker = @import("color_picker.zig");
+const stroke_input = @import("stroke_input.zig");
 const Rect = ui.Rect;
 const theme = ui.color;
 const Catalog = @import("localization.zig");
 const Key = Catalog.Key;
 const platform = if (builtin.os.tag == .windows) @import("windows.zig") else @import("linux.zig");
 const allocator = std.heap.page_allocator;
-const Tool = enum { brush, eraser, line, rectangle, ellipse, fill };
+const Tool = enum {
+    brush,
+    pencil,
+    eraser,
+    line,
+    rectangle,
+    ellipse,
+    fill,
+
+    pub fn freehand(self: Tool) bool {
+        return self == .brush or self == .pencil or self == .eraser;
+    }
+};
+const Preset = enum { round, soft, flat };
+const PresetControl = struct { preset: Preset, icon: icons.Icon, label: Key };
+const presets = [_]PresetControl{
+    .{ .preset = .round, .icon = .tip_round, .label = .brush_round },
+    .{ .preset = .soft, .icon = .tip_soft, .label = .brush_soft },
+    .{ .preset = .flat, .icon = .tip_flat, .label = .brush_flat },
+};
+const path_modes = [_]struct { icon: icons.Icon, label: Key, hint: Key }{
+    .{ .icon = .line, .label = .path_direct, .hint = .path_direct_hint },
+    .{ .icon = .path_curve, .label = .path_spline, .hint = .path_spline_hint },
+    .{ .icon = .path_stable, .label = .path_stabilized, .hint = .path_stabilized_hint },
+};
 const WorkspaceMode = enum { immersive, studio };
 const RecallPanel = enum { none, layers, history, tools, document, colors };
 const RadialTrigger = enum { middle, back, forward };
@@ -27,15 +52,25 @@ const wheel = [_]struct { icon: icons.Icon, label: Key }{
 const radial_outer = 104;
 const radial_inner = 47;
 const radial_step: f32 = 2 * std.math.pi / @as(f32, @floatFromInt(wheel.len));
-const tool_labels = [_]Key{ .tool_brush, .tool_eraser, .tool_line, .tool_rectangle, .tool_ellipse, .tool_fill };
+const tool_entries = [_]struct { tool: Tool, icon: icons.Icon, label: Key }{
+    .{ .tool = .brush, .icon = .brush, .label = .tool_brush },
+    .{ .tool = .pencil, .icon = .pencil, .label = .tool_pencil },
+    .{ .tool = .eraser, .icon = .eraser, .label = .tool_eraser },
+    .{ .tool = .line, .icon = .line, .label = .tool_line },
+    .{ .tool = .rectangle, .icon = .rectangle, .label = .tool_rectangle },
+    .{ .tool = .ellipse, .icon = .ellipse, .label = .tool_ellipse },
+    .{ .tool = .fill, .icon = .fill, .label = .tool_fill },
+};
 const compact_toolbar_width = 590;
 const compact_status_width = 640;
 const status_info_height = 28;
 const status_line_height = 17;
 const status_detail_height = 2 * status_line_height;
 const brush_size_width = 110;
-const tool_row_step = 26;
-const tool_row_count: i32 = (tool_labels.len + 1) / 2;
+const tool_row_step = 24;
+const tool_columns = 4;
+const tool_grid_height: i32 = ((tool_entries.len + tool_columns - 1) / tool_columns) * tool_row_step;
+const tool_header_height = 44;
 const Dialog = enum { none, open, save, confirm_new, confirm_open, confirm_quit };
 const dialog_line_height = 20;
 const dialog_button_height = 2 * status_line_height;
@@ -127,6 +162,8 @@ const RadialFace = struct {
 const Action = union(enum) {
     panel: RecallPanel,
     tool: Tool,
+    preset: Preset,
+    cycle_path,
     swatch: usize,
     hex_edit,
     hex_apply,
@@ -203,6 +240,10 @@ pub const App = struct {
     hex_len: usize = 0,
     hex_caret: usize = 0,
     diameter: f64 = 8,
+    pencil_diameter: f64 = 1,
+    preset: Preset = .round,
+    path_mode: stroke_input.Mode = .spline,
+    stroke_input_state: stroke_input.Input = .{},
     zoom: f64 = 1,
     pan_x: f64 = 0,
     pan_y: f64 = 0,
@@ -301,12 +342,7 @@ pub const App = struct {
         self.image_width = api.pz_width(self.context);
         self.image_height = api.pz_height(self.context);
         for (self.image, 0..) |*pixel, index| {
-            const alpha: u32 = rgba[index * 4 + 3];
-            const checker: u32 = if ((index % self.image_width / 12 + index / self.image_width / 12) % 2 == 0) 230 else 192;
-            const red = (rgba[index * 4] * alpha + checker * (255 - alpha) + 127) / 255;
-            const green = (rgba[index * 4 + 1] * alpha + checker * (255 - alpha) + 127) / 255;
-            const blue = (rgba[index * 4 + 2] * alpha + checker * (255 - alpha) + 127) / 255;
-            pixel.* = red << 16 | green << 8 | blue;
+            pixel.* = displayPixel(rgba[index * 4 ..][0..4].*, index % self.image_width, index / self.image_width);
         }
         if (!self.dragging and api.pz_state(self.context) != 0) {
             const state = api.pz_result(self.context, &length);
@@ -330,6 +366,36 @@ pub const App = struct {
             self.active_layer = @intCast(active.integer);
             self.layer_count = @max(1, layers.array.items.len);
         }
+    }
+
+    fn displayPixel(rgba: [4]u8, horizontal: usize, vertical: usize) u32 {
+        const alpha: u32 = rgba[3];
+        const checker: u32 = if ((horizontal / 12 + vertical / 12) % 2 == 0) 230 else 192;
+        const background = checker * (255 - alpha) + 127;
+        const red = (@as(u32, rgba[0]) * alpha + background) / 255;
+        const green = (@as(u32, rgba[1]) * alpha + background) / 255;
+        const blue = (@as(u32, rgba[2]) * alpha + background) / 255;
+        return red << 16 | green << 8 | blue;
+    }
+
+    fn updateStrokePreview(self: *App) bool {
+        var patch: api.pz_stroke_region = undefined;
+        if (!self.check(api.pz_stroke_preview(self.context, &patch))) return false;
+        if (patch.left == patch.right) return true;
+        const left: usize = @intCast(patch.left);
+        const top: usize = @intCast(patch.top);
+        const width: usize = @intCast(patch.right - patch.left);
+        const height: usize = @intCast(patch.bottom - patch.top);
+        const rgba = api.pz_result(self.context, null);
+        for (0..height) |row| {
+            for (0..width) |column| {
+                const horizontal = left + column;
+                const vertical = top + row;
+                const index = (row * width + column) * 4;
+                self.image[vertical * self.image_width + horizontal] = displayPixel(rgba[index..][0..4].*, horizontal, vertical);
+            }
+        }
+        return true;
     }
 
     pub fn draw(self: *App, canvas: anytype) void {
@@ -406,9 +472,9 @@ pub const App = struct {
         if (self.mode == .studio) {
             const action_width = @max(0, @min(132, @divTrunc(width - 2 * padding, @as(i32, studio_actions.len))));
             const inline_palette_width: i32 = if (width >= 850) 270 else 0;
-            const tool_width = @max(0, @min(132, @divTrunc(width - 2 * padding - inline_palette_width, @as(i32, tool_labels.len))));
+            const tool_width = @max(0, @min(132, @divTrunc(width - 2 * padding - inline_palette_width, @as(i32, tool_entries.len))));
             for (studio_actions, 0..) |entry, index| controls.add(.{ .left = padding + @as(i32, @intCast(index)) * action_width, .top = 58, .width = action_width - gap, .height = 34 }, entry.action, entry.label, entry.icon);
-            for (tool_labels, 0..) |label, index| controls.add(.{ .left = padding + @as(i32, @intCast(index)) * tool_width, .top = 102, .width = tool_width - gap, .height = 32 }, .{ .tool = @fromBackingInt(@intCast(index)) }, label, wheel[index].icon);
+            for (tool_entries, 0..) |entry, index| controls.add(.{ .left = padding + @as(i32, @intCast(index)) * tool_width, .top = 102, .width = tool_width - gap, .height = 32 }, .{ .tool = entry.tool }, entry.label, entry.icon);
             if (inline_palette_width != 0) for (palette, 0..) |_, index| {
                 controls.add(.{ .left = width - padding - inline_palette_width + @as(i32, @intCast(index)) * 27, .top = 106, .width = 24, .height = 24 }, .{ .swatch = index }, null, .check);
             };
@@ -492,10 +558,11 @@ pub const App = struct {
                 .dismiss => .panel_close,
                 .smaller => .hud_size_down,
                 .larger => .hud_size_up,
+                .cycle_path => path_modes[@backingInt(self.path_mode)].hint,
                 else => control.label orelse return,
             };
             const label = canvas.labelText(self.text(message), Catalog.english(message));
-            if (control.label != null and controlContent(control.bounds, canvas.textWidth(label)).label) return;
+            if (control.action != .cycle_path and control.label != null and controlContent(control.bounds, canvas.textWidth(label)).label) return;
             const width = @min(canvas.width - 30, canvas.textWidth(label)) + 18;
             const bounds = self.hintBounds(control.bounds, width, from_panel) orelse return;
             ui.card(canvas, bounds, 6, theme.rail, theme.outline);
@@ -516,7 +583,7 @@ pub const App = struct {
     };
 
     fn liveOutline(self: *const App) ?LiveOutline {
-        if (!self.dragging or self.tool == .brush or self.tool == .eraser) return null;
+        if (!self.dragging or self.tool.freehand()) return null;
         const canvas_left: f64 = @floatFromInt(self.imageLeft());
         const canvas_top = self.imageTop();
         const start_x: i32 = @intFromFloat(canvas_left + self.pan_x + @as(f64, @floatFromInt(self.start_x)) * self.zoom);
@@ -553,7 +620,8 @@ pub const App = struct {
     const BrushPreview = struct {
         left: i32,
         top: i32,
-        diameter: i32,
+        width: i32,
+        height: i32,
     };
 
     fn documentClip(self: *const App) Rect {
@@ -569,21 +637,24 @@ pub const App = struct {
     }
 
     fn brushPreview(self: *const App) ?BrushPreview {
-        if (self.tool != .brush and self.tool != .eraser) return null;
+        if (!self.tool.freehand()) return null;
         if (!self.documentClip().contains(self.pointer_x, self.pointer_y) or self.radial_open or self.dialog != .none) return null;
         if (!self.dragging and self.panelContains(self.pointer_x, self.pointer_y)) return null;
-        const diameter = @max(1, @as(i32, @intFromFloat(@round(self.diameter * self.zoom))));
+        const diameter = @max(1, @as(i32, @intFromFloat(@round(self.toolDiameter() * self.zoom))));
+        const height = if (self.tool == .brush and self.preset == .flat) @max(1, @divTrunc(2 * diameter, 5)) else diameter;
         return .{
             .left = self.pointer_x - @divTrunc(diameter, 2),
-            .top = self.pointer_y - @divTrunc(diameter, 2),
-            .diameter = diameter,
+            .top = self.pointer_y - @divTrunc(height, 2),
+            .width = diameter,
+            .height = height,
         };
     }
 
     fn drawBrushPreview(self: *const App, canvas: anytype) void {
         const preview = self.brushPreview() orelse return;
-        canvas.ellipse(preview.left, preview.top, preview.diameter, preview.diameter, 0xffffff);
-        if (preview.diameter > 2) canvas.ellipse(preview.left + 1, preview.top + 1, preview.diameter - 2, preview.diameter - 2, 0x40d0ff);
+        if (preview.width <= 2 or preview.height <= 2) return;
+        canvas.ellipse(preview.left, preview.top, preview.width, preview.height, 0xffffff);
+        canvas.ellipse(preview.left + 1, preview.top + 1, preview.width - 2, preview.height - 2, 0x40d0ff);
     }
 
     fn dialogHasPath(self: *const App) bool {
@@ -683,7 +754,7 @@ pub const App = struct {
         controls.add(.{ .left = bounds.right() - 70, .top = bounds.top + 8, .width = 29, .height = 28 }, .pin, null, if (self.panel_pinned) .unpin else .pin);
         controls.add(.{ .left = bounds.right() - 36, .top = bounds.top + 8, .width = 28, .height = 28 }, .dismiss, null, .close);
         const body_top: i32 = switch (self.panel) {
-            .tools => 44,
+            .tools => tool_header_height,
             .document => 46,
             else => 49,
         };
@@ -707,14 +778,22 @@ pub const App = struct {
                 }
             },
             .tools => {
-                for (tool_labels, 0..) |label, index| {
-                    const cell_width = @divTrunc(body.width - 6, 2);
-                    const row = @as(i32, @intCast(index / 2)) * tool_row_step;
-                    const column: i32 = if (index % 2 == 0) 0 else cell_width + 6;
-                    if (row + 24 <= body.height) controls.add(.{ .left = body.left + column, .top = body.top + row, .width = cell_width, .height = 24 }, .{ .tool = @fromBackingInt(@intCast(index)) }, label, wheel[index].icon);
+                const cell_width = @divTrunc(body.width + 4, tool_columns);
+                for (tool_entries, 0..) |entry, index| {
+                    const row = @as(i32, @intCast(index / tool_columns)) * tool_row_step;
+                    const column = @as(i32, @intCast(index % tool_columns)) * cell_width;
+                    if (row + 22 <= body.height) controls.add(.{ .left = body.left + column, .top = body.top + row, .width = cell_width - 4, .height = 22 }, .{ .tool = entry.tool }, entry.label, entry.icon);
                 }
-                if (self.viewport_width < compact_toolbar_width and body.width >= brush_size_width and body.height >= tool_row_count * tool_row_step + 30) {
-                    controls.addBrushSize(body.left, body.top + tool_row_count * tool_row_step);
+                if (body.width >= brush_size_width and body.height >= tool_grid_height + 30) {
+                    controls.addBrushSize(body.left, body.top + tool_grid_height);
+                    if (self.tool == .brush) {
+                        const mode = path_modes[@backingInt(self.path_mode)];
+                        controls.add(.{ .left = body.left + brush_size_width + 4, .top = body.top + tool_grid_height, .width = body.width - brush_size_width - 4, .height = 30 }, .cycle_path, mode.label, mode.icon);
+                    }
+                }
+                if (self.tool == .brush and body.height >= tool_grid_height + 56) {
+                    const step = @divTrunc(body.width + 4, @as(i32, presets.len));
+                    for (presets, 0..) |entry, index| controls.add(.{ .left = body.left + @as(i32, @intCast(index)) * step, .top = body.top + tool_grid_height + 32, .width = step - 4, .height = 24 }, .{ .preset = entry.preset }, entry.label, entry.icon);
                 }
             },
             .colors => if (PaletteLayout.init(bounds)) |layout| {
@@ -838,12 +917,14 @@ pub const App = struct {
         if (control.action == .smaller) {
             ui.rounded(canvas, .{ .left = bounds.left, .top = bounds.top, .width = brush_size_width, .height = bounds.height }, 8, theme.backdrop);
             var buffer: [32]u8 = undefined;
-            const size = std.fmt.bufPrint(&buffer, "{d:.0} px", .{self.diameter}) catch "";
+            const size = std.fmt.bufPrint(&buffer, "{d:.0} px", .{self.toolDiameter()}) catch "";
             ui.centerText(canvas, .{ .left = bounds.right(), .top = bounds.top, .width = brush_size_width - 2 * bounds.width, .height = bounds.height }, size, theme.muted);
         }
         const selected = switch (control.action) {
             .panel => |panel| self.panel == panel,
             .tool => |tool| self.tool == tool,
+            .preset => |preset| self.preset == preset,
+            .cycle_path => self.path_mode != .direct,
             .swatch => |index| self.color == palette[index],
             .pin => self.panel_pinned,
             else => false,
@@ -1015,7 +1096,7 @@ pub const App = struct {
         const preferred_height: i32 = switch (self.panel) {
             .layers => 147,
             .history => 129,
-            .tools => 50 + tool_row_count * tool_row_step + if (self.viewport_width < compact_toolbar_width) @as(i32, 30) else 0,
+            .tools => tool_header_height + tool_grid_height + 6 + if (self.tool == .brush) @as(i32, 56) else 30,
             .document => 151,
             .colors => palette_height,
             .none => 0,
@@ -1125,6 +1206,12 @@ pub const App = struct {
         switch (action) {
             .panel => |panel| if (self.panel == panel and (self.panel_hold or self.panel_pinned)) self.closePanel() else self.showPersistentPanel(panel),
             .tool => |tool| self.tool = tool,
+            .preset => |preset| self.preset = preset,
+            .cycle_path => self.path_mode = switch (self.path_mode) {
+                .direct => .spline,
+                .spline => .stabilized,
+                .stabilized => .direct,
+            },
             .swatch => |index| self.setColor(palette[index]),
             .hex_edit => self.beginHexEdit(),
             .hex_apply => self.applyHex(),
@@ -1136,8 +1223,8 @@ pub const App = struct {
             .add_layer => self.command("{\"op\":\"add_layer\"}"),
             .previous_layer => self.selectLayer(false),
             .next_layer => self.selectLayer(true),
-            .smaller => self.diameter = @max(1, self.diameter - 1),
-            .larger => self.diameter = @min(256, self.diameter + 1),
+            .smaller => self.changeDiameter(-1),
+            .larger => self.changeDiameter(1),
             .mode => {
                 self.mode = if (self.mode == .immersive) .studio else .immersive;
                 self.closePanel();
@@ -1145,6 +1232,53 @@ pub const App = struct {
             .pin => self.togglePin(),
             .dismiss => self.closePanel(),
         }
+    }
+
+    fn toolDiameter(self: *const App) f64 {
+        return if (self.tool == .pencil) self.pencil_diameter else self.diameter;
+    }
+
+    fn changeDiameter(self: *App, delta: f64) void {
+        const diameter = if (self.tool == .pencil) &self.pencil_diameter else &self.diameter;
+        diameter.* = std.math.clamp(diameter.* + delta, 1, 256);
+    }
+
+    fn strokeStyle(self: *const App) c_int {
+        return switch (self.tool) {
+            .pencil => api.PZ_PENCIL,
+            .eraser => api.PZ_ERASER,
+            .brush => switch (self.preset) {
+                .round => api.PZ_ROUND,
+                .soft => api.PZ_SOFT,
+                .flat => api.PZ_FLAT,
+            },
+            else => unreachable,
+        };
+    }
+
+    fn appendStroke(self: *App, horizontal: i32, vertical: i32) bool {
+        const canvas_x: i32 = self.imageLeft() + @as(i32, @intFromFloat(self.pan_x));
+        const canvas_y: i32 = self.imageTop() + @as(i32, @intFromFloat(self.pan_y));
+        const x = (@as(f64, @floatFromInt(horizontal - canvas_x)) + 0.5) / self.zoom;
+        const y = (@as(f64, @floatFromInt(vertical - canvas_y)) + 0.5) / self.zoom;
+        var samples: [16]api.pz_stroke_sample = undefined;
+        return self.paintSamples(self.stroke_input_state.append(.{
+            .horizontal = if (self.tool == .pencil) @floor(x) + 0.5 else x,
+            .vertical = if (self.tool == .pencil) @floor(y) + 0.5 else y,
+            .pressure = 1,
+        }, &samples));
+    }
+
+    fn paintSamples(self: *App, samples: []const api.pz_stroke_sample) bool {
+        if (samples.len == 0) return true;
+        if (!self.check(api.pz_stroke_points(self.context, samples.ptr, samples.len)) or !self.updateStrokePreview()) {
+            const message = self.status;
+            const length = self.status_len;
+            self.cancelStroke();
+            self.tell(message[0..length]);
+            return false;
+        }
+        return true;
     }
 
     pub fn down(self: *App, horizontal: i32, vertical: i32) void {
@@ -1188,12 +1322,13 @@ pub const App = struct {
         self.last_x = point.x;
         self.last_y = point.y;
         self.dragging = true;
-        if (self.tool == .brush or self.tool == .eraser) {
-            if (!self.check(api.pz_stroke_begin(self.context, self.color, self.diameter, @intFromBool(self.tool == .eraser)))) {
+        if (self.tool.freehand()) {
+            self.stroke_input_state = .{ .mode = if (self.tool == .brush) self.path_mode else .direct, .zoom = self.zoom };
+            if (!self.check(api.pz_stroke_begin_styled(self.context, self.color, self.toolDiameter(), self.strokeStyle()))) {
                 self.dragging = false;
                 return;
             }
-            _ = self.move(horizontal, vertical);
+            _ = self.appendStroke(horizontal, vertical);
         } else if (self.tool == .fill) self.up(horizontal, vertical);
     }
 
@@ -1222,16 +1357,10 @@ pub const App = struct {
             }
             return true;
         }
+        if (self.tool.freehand()) return self.appendStroke(horizontal, vertical);
         const point = self.position(horizontal, vertical);
         self.last_x = point.x;
         self.last_y = point.y;
-        if (self.tool == .brush or self.tool == .eraser) {
-            if (!self.check(api.pz_stroke_point(self.context, @floatFromInt(point.x), @floatFromInt(point.y), 1))) {
-                self.dragging = false;
-                return false;
-            }
-        }
-        if (self.tool == .brush or self.tool == .eraser) self.refresh();
         return true;
     }
 
@@ -1243,16 +1372,14 @@ pub const App = struct {
             return;
         }
         if (!self.dragging) return;
-        const moved = self.move(horizontal, vertical);
-        self.dragging = false;
-        if (self.tool == .brush or self.tool == .eraser) {
-            if (!moved) {
-                _ = api.pz_stroke_end(self.context, 0);
-                self.refresh();
-                return;
-            }
-            if (self.check(api.pz_stroke_end(self.context, 1))) self.dirty = true;
+        if (!self.move(horizontal, vertical)) return;
+        if (self.tool.freehand()) {
+            var samples: [16]api.pz_stroke_sample = undefined;
+            if (!self.paintSamples(self.stroke_input_state.finish(&samples))) return;
+            self.dragging = false;
+            if (self.check(api.pz_stroke_end(self.context, 1))) self.dirty = true else self.refresh();
         } else {
+            self.dragging = false;
             var buffer: [512]u8 = undefined;
             const json = if (self.tool == .line)
                 std.fmt.bufPrint(&buffer, "{{\"op\":\"line\",\"points\":[{{\"horizontal\":{d},\"vertical\":{d},\"pressure\":1}},{{\"horizontal\":{d},\"vertical\":{d},\"pressure\":1}}],\"diameter\":{d},\"color\":\"#{x:0>8}\"}}", .{ self.start_x, self.start_y, self.last_x, self.last_y, self.diameter, self.color }) catch unreachable
@@ -1265,7 +1392,6 @@ pub const App = struct {
             };
             self.command(json);
         }
-        self.refresh();
     }
 
     pub fn cancelStroke(self: *App) void {
@@ -1275,8 +1401,10 @@ pub const App = struct {
         self.radial_keyboard = null;
         if (!self.dragging) return;
         self.dragging = false;
-        if (self.tool == .brush or self.tool == .eraser) _ = api.pz_stroke_end(self.context, 0);
-        self.refresh();
+        if (self.tool.freehand()) {
+            _ = api.pz_stroke_end(self.context, 0);
+            self.refresh();
+        }
     }
 
     fn selectLayer(self: *App, next: bool) void {
@@ -1467,13 +1595,14 @@ pub const App = struct {
             }
         } else switch (key_code) {
             'B' => self.tool = .brush,
+            'P' => self.tool = .pencil,
             'E' => self.tool = .eraser,
             'L' => self.tool = .line,
             'R' => self.tool = .rectangle,
             'O' => self.tool = .ellipse,
             'F' => self.tool = .fill,
-            '[' => self.diameter = @max(1, self.diameter - 1),
-            ']' => self.diameter = @min(256, self.diameter + 1),
+            '[' => self.changeDiameter(-1),
+            ']' => self.changeDiameter(1),
             '+', '=' => self.zoom = @min(8, self.zoom * 1.25),
             '-' => self.zoom = @max(0.125, self.zoom / 1.25),
             0x100 => self.pan_x += 40,
@@ -1526,10 +1655,12 @@ pub fn main(init: std.process.Init) !void {
         app.down(left + 10, top + 26);
         _ = app.move(left + 40, top + 46);
         if (!app.dragging) return error.SmokeStrokeFailed;
+        app.up(left + 40, top + 46);
+        if (!app.dirty or app.dragging) return error.SmokeCommitFailed;
         const preview = try allocator.dupe(u32, app.image);
         defer allocator.free(preview);
-        app.up(left + 40, top + 46);
-        if (!std.mem.eql(u32, preview, app.image) or !app.dirty) return error.SmokePreviewMismatch;
+        app.refresh();
+        if (!std.mem.eql(u32, preview, app.image)) return error.SmokePreviewMismatch;
         app.command("{\"op\":\"undo\"}");
         if (std.mem.eql(u32, preview, app.image)) return error.SmokeUndoFailed;
         return;
@@ -1703,7 +1834,8 @@ test "brush and eraser previews follow zoomed diameter inside the canvas" {
     app.zoom = 2;
     _ = app.move(16 + 32, app.canvasTop() + 40);
     const brush = app.brushPreview() orelse return error.ExpectedBrushPreview;
-    try std.testing.expectEqual(@as(i32, 16), brush.diameter);
+    try std.testing.expectEqual(@as(i32, 16), brush.width);
+    try std.testing.expectEqual(@as(i32, 16), brush.height);
     try std.testing.expectEqual(@as(i32, 40), brush.left);
     try std.testing.expectEqual(@as(i32, app.canvasTop() + 32), brush.top);
     const clip = app.documentClip();
@@ -1715,16 +1847,38 @@ test "brush and eraser previews follow zoomed diameter inside the canvas" {
     _ = app.move(16, app.canvasTop() + 40);
     const edge = app.brushPreview() orelse return error.ExpectedEdgeBrushPreview;
     try std.testing.expect(edge.left < clip.left);
-    try std.testing.expect(edge.left + edge.diameter > clip.left);
+    try std.testing.expect(edge.left + edge.width > clip.left);
 
     app.tool = .eraser;
     const eraser = app.brushPreview() orelse return error.ExpectedEraserPreview;
-    try std.testing.expectEqual(@as(i32, 16), eraser.diameter);
+    try std.testing.expectEqual(@as(i32, 16), eraser.width);
     _ = app.move(16 + @as(i32, @intCast(app.image_width)) * 2, app.canvasTop() + 40);
     try std.testing.expect(app.brushPreview() == null);
     app.tool = .line;
     _ = app.move(16 + 32, app.canvasTop() + 40);
     try std.testing.expect(app.brushPreview() == null);
+}
+
+test "pencil size stays independent while brush tip and path controls switch" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.resize(ui.min_window_width, ui.min_window_height);
+    app.mode = .studio;
+    app.panel = .tools;
+    app.tool = .pencil;
+    try std.testing.expectEqual(@as(usize, 11), app.panelControls(app.panelBounds()).count);
+    try testClick(&app, app.panelControls(app.panelBounds()), .larger);
+    try std.testing.expectEqual(@as(f64, 2), app.pencil_diameter);
+    try std.testing.expectEqual(@as(f64, 8), app.diameter);
+    try testClick(&app, app.panelControls(app.panelBounds()), .{ .tool = .brush });
+    for ([_]Preset{ .flat, .soft, .round }) |preset| {
+        try testClick(&app, app.panelControls(app.panelBounds()), .{ .preset = preset });
+        try std.testing.expectEqual(preset, app.preset);
+    }
+    for ([_]stroke_input.Mode{ .stabilized, .direct, .spline }) |mode| {
+        try testClick(&app, app.panelControls(app.panelBounds()), .cycle_path);
+        try std.testing.expectEqual(mode, app.path_mode);
+    }
 }
 
 test "radial tool selection cancels at center and selects by direction" {
@@ -1928,7 +2082,7 @@ test "window layout keeps all controls and hints apart at supported boundary siz
                     const count: usize = switch (panel) {
                         .layers, .document => 5,
                         .history => 4,
-                        .tools => if (width < compact_toolbar_width) 10 else 8,
+                        .tools => 15,
                         .colors => 14,
                         .none => unreachable,
                     };
