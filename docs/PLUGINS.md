@@ -41,8 +41,8 @@ zig build gui
 ```
 
 On Linux, set the same environment variables with `export`, pointing to the
-installed `.so`. Each slot is optional; unset it to restore the built-in
-behavior. The example changes the accent color and canvas margins, reduces
+installed `.so`. Each slot is optional; unset it to use the approved market
+plugin or the built-in behavior. The example changes the accent color and canvas margins, reduces
 pressure for the Soft brush, and provides a one-item wheel in immersive mode.
 To test the encoder, use **Save As** with a path ending in `.y4m` and open the
 result with a Y4M-capable player. Give all animation frames the same duration
@@ -164,20 +164,93 @@ library is still loaded. If an explicitly configured library fails to load or
 register, startup reports the slot and error. No GitHub result is loaded
 automatically.
 
-## GitHub discovery
+## Plugin market
 
-Mark a source repository with the GitHub topic `paint-z-plugin`. Search from a
-machine with authenticated GitHub CLI:
+Open **Plugin market** (shopping bag in the top toolbar). Network actions use
+GitHub CLI (`gh` on `PATH`) against github.com. Nothing is fetched on startup.
+The separate `paint-z plugin-market` command only lists repositories.
+
+1. **Token**: leave it empty to use normal `gh` authentication, including
+   `GH_TOKEN` or `gh auth login`. For a temporary override, type or paste
+   (Ctrl+V) a GitHub token. Use minimal read access; public releases need no
+   write permissions. The field is masked. paint-z passes the override to
+   `gh` via its environment, never as a command argument or registry field.
+   It lasts until **Clear** or exit, not just until the panel closes. Clear
+   your clipboard separately. Native plugins share the process; masking is
+   not protection from malicious code.
+2. **Check limit** reads remaining / limit from `rate_limit.resources.search`.
+   Authentication can affect the quota, but another token for the same account
+   need not increase it. This is a snapshot, not the core API quota or a
+   guarantee against secondary limits. **Explore → Search** requests the first
+   100 `paint-z-plugin` topic matches once. Arrows browse that set locally.
+3. Select a repository and **Install**. Check the owner, release tag, category
+   and SHA-256 against an independent trusted source before **Download**.
+   A topic or matching GitHub digest is not a signature or endorsement.
+   A missing or incompatible release leaves existing installations untouched.
+4. In **Local**, select **Enable**, review the warning and confirm trust.
+   Restart paint-z to activate. The library runs **without a sandbox** and may
+   execute code before ABI validation. Only one market plugin per category
+   can be enabled. A `PAINTZ_PLUGIN_*` path takes precedence for that category;
+   uninstalling a market entry never deletes a manually configured file.
+5. **Update** checks the latest formal release by asset digest, not by comparing
+   version numbers. An unchanged digest is already current. A replacement of
+   the same category starts disabled; the prior approved version stays active
+   until the replacement is trusted. **Restore** reverts the pending change.
+   On successful startup registration, the previous copy is retired. If the
+   new version fails verification or reports a load error, paint-z tries to
+   restore the backup. This cannot recover a process crash or a later callback
+   failure. **Disable** and confirmed **Remove** take effect on restart; removal
+   drops both the entry and its backup. Local management works offline.
+
+### Package a release
+
+Add the `paint-z-plugin` topic to the source repository. Upload **one** matching
+standalone v1 extension per OS/architecture to the latest published, non-draft,
+non-prerelease GitHub Release. Use this exact case-sensitive asset name:
 
 ```text
-paint-z plugin-market
+paintz-v1-<os>-<arch>-<kind>.<suffix>
+paintz-v1-windows-x86_64-theme.dll
+paintz-v1-linux-x86_64-theme.so
 ```
 
-The command uses `gh api` to query repositories tagged with that topic and
-prints repository, URL and description. It downloads, installs and runs
-nothing. A topic can be applied incorrectly or maliciously; inspect source,
-license, ABI compatibility, build target and release provenance independently.
-There is no automatic update or installation mechanism.
+Use the host Zig architecture name (`x86_64` or `aarch64`) and one of `brush`,
+`theme`, `layout`, `radial_menu`, `video_encoder`. Each repository represents
+one category. For example, build the reference extension on Windows with
+`zig build extension-example`, copy `zig-out/bin/paintz-extensions.dll` to
+`paintz-v1-windows-x86_64-theme.dll`, then in your **own** plugin repository
+with the intended release tag already pushed:
+
+```text
+gh repo edit --add-topic paint-z-plugin
+gh release create v1.0.0 paintz-v1-windows-x86_64-theme.dll --verify-tag --generate-notes
+```
+
+Use a printable ASCII tag without spaces (1–64 bytes). The release asset must
+have GitHub's `sha256:` digest and be at most 32 MiB. The market checks byte
+length, digest, PE/ELF platform headers and presence of the query symbol name
+without loading the download. These are preliminary checks only; the loader
+checks the actual export and ABI after approval. No archives, install scripts,
+managed DLLs or `paintz_effect_query`-only libraries are supported here.
+
+### Storage and testing
+
+The user directory is `%LOCALAPPDATA%\paint-z\plugins` on Windows or
+`$XDG_DATA_HOME/paint-z/plugins` (default `~/.local/share/paint-z/plugins`)
+on Linux. It contains `installed-v1.json` (up to 100 entries), `registry.lock`
+and digest-named libraries. Shared files are retained while referenced. Windows
+can lock a loaded DLL; paint-z retries deletion on exit. If another instance
+changed the registry, restart before retrying. A damaged registry is not
+overwritten: close all instances and back up the directory before repairing it.
+To bypass a crashing market plugin, move the registry aside with paint-z closed.
+
+Run `zig build market-smoke` for the isolated offline UI and reference library
+workflow. `zig build test` covers storage and response validation. For an
+optional live quota and topic check, set `PAINTZ_TEST_GITHUB=1` and run:
+
+```text
+zig test --dep plugin_abi -Mroot=src/native/market_github.zig -Mplugin_abi=src/plugin_abi.zig
+```
 
 ## Existing effect ABI
 

@@ -9,6 +9,7 @@ const FontSet = *opaque {};
 const Window = c_ulong;
 const Event = extern union {
     kind: c_int,
+    selection: extern struct { kind: c_int, serial: c_ulong, send: c_int, display: *Display, requestor: Window, selection: c_ulong, target: c_ulong, property: c_ulong, time: c_ulong },
     pad: [24]c_long,
     input: extern struct { kind: c_int, serial: c_ulong, send: c_int, display: *Display, window: Window, root: Window, subwindow: Window, time: c_ulong, x: c_int, y: c_int, root_x: c_int, root_y: c_int, state: c_uint, button: c_uint, same_screen: c_int },
     configure: extern struct { kind: c_int, serial: c_ulong, send: c_int, display: *Display, event: Window, window: Window, x: c_int, y: c_int, width: c_int, height: c_int, border: c_int, above: Window, override: c_int },
@@ -78,6 +79,10 @@ const X11 = struct {
     XConnectionNumber: *const fn (*Display) callconv(.c) c_int,
     XLookupString: *const fn (*anyopaque, [*]u8, c_int, *c_ulong, ?*anyopaque) callconv(.c) c_int,
     XInternAtom: *const fn (*Display, [*:0]const u8, c_int) callconv(.c) c_ulong,
+    XConvertSelection: *const fn (*Display, c_ulong, c_ulong, c_ulong, Window, c_ulong) callconv(.c) c_int,
+    XGetWindowProperty: *const fn (*Display, Window, c_ulong, c_long, c_long, c_int, c_ulong, *c_ulong, *c_int, *c_ulong, *c_ulong, *?[*]u8) callconv(.c) c_int,
+    XDeleteProperty: *const fn (*Display, Window, c_ulong) callconv(.c) c_int,
+    XFree: *const fn (*anyopaque) callconv(.c) c_int,
     XSetWMProtocols: *const fn (*Display, Window, [*]c_ulong, c_int) callconv(.c) c_int,
     XSetWMNormalHints: *const fn (*Display, Window, *const SizeHints) callconv(.c) void,
     XSync: *const fn (*Display, c_int) callconv(.c) c_int,
@@ -128,6 +133,9 @@ const X11 = struct {
         result.XConnectionNumber = result.library.lookup(@TypeOf(result.XConnectionNumber), "XConnectionNumber\x00") orelse return error.MissingX11Symbol;
         result.XLookupString = result.library.lookup(@TypeOf(result.XLookupString), "XLookupString\x00") orelse return error.MissingX11Symbol;
         result.XInternAtom = result.library.lookup(@TypeOf(result.XInternAtom), "XInternAtom\x00") orelse return error.MissingX11Symbol;
+        inline for (.{ "XConvertSelection", "XGetWindowProperty", "XDeleteProperty", "XFree" }) |name| {
+            @field(result, name) = result.library.lookup(@TypeOf(@field(result, name)), name ++ "\x00") orelse return error.MissingX11Symbol;
+        }
         result.XSetWMProtocols = result.library.lookup(@TypeOf(result.XSetWMProtocols), "XSetWMProtocols\x00") orelse return error.MissingX11Symbol;
         result.XSetWMNormalHints = result.library.lookup(@TypeOf(result.XSetWMNormalHints), "XSetWMNormalHints\x00") orelse return error.MissingX11Symbol;
         result.XSync = result.library.lookup(@TypeOf(result.XSync), "XSync\x00") orelse return error.MissingX11Symbol;
@@ -275,6 +283,9 @@ pub fn run(app: anytype, smoke: bool) !void {
     const title = app.text(.window_title);
     const title_property = api.XInternAtom(display, "_NET_WM_NAME", 0);
     const utf8_string = api.XInternAtom(display, "UTF8_STRING", 0);
+    const clipboard = api.XInternAtom(display, "CLIPBOARD", 0);
+    const paste_property = api.XInternAtom(display, "PAINTZ_PASTE", 0);
+    var pending_paste = false;
     _ = api.XChangeProperty(display, window, title_property, utf8_string, 8, 0, title.ptr, @intCast(title.len));
     _ = api.XSelectInput(display, window, 1 | 4 | 8 | 32 | 64 | 32768 | 131072 | 2097152);
     _ = api.XMapWindow(display, window);
@@ -327,9 +338,30 @@ pub fn run(app: anytype, smoke: bool) !void {
                     'a'...'z' => @intCast(symbol - 32),
                     else => if (symbol < 128) @intCast(symbol) else 0,
                 };
-                app.key(key, event.input.state & 4 != 0);
+                if (key == 'V' and event.input.state & 4 != 0 and app.dialog == .market and app.market.editing()) {
+                    pending_paste = true;
+                    _ = api.XConvertSelection(display, clipboard, utf8_string, paste_property, window, event.input.time);
+                } else app.key(key, event.input.state & 4 != 0);
                 if (event.input.state & 4 == 0 and length > 0) {
                     for (characters[0..@intCast(length)]) |character| app.character(character);
+                }
+            },
+            31 => if (pending_paste and event.selection.requestor == window and event.selection.selection == clipboard) {
+                pending_paste = false;
+                defer _ = api.XDeleteProperty(display, window, paste_property);
+                var actual: c_ulong = 0;
+                var format: c_int = 0;
+                var size: c_ulong = 0;
+                var left: c_ulong = 0;
+                var data: ?[*]u8 = null;
+                if (event.selection.property == paste_property and api.XGetWindowProperty(display, window, paste_property, 0, 65, 1, utf8_string, &actual, &format, &size, &left, &data) == 0) {
+                    if (data) |ptr| {
+                        defer _ = api.XFree(ptr);
+                        if (actual == utf8_string and format == 8 and app.dialog == .market) {
+                            defer std.crypto.secureZero(u8, ptr[0..size]);
+                            app.market.input(ptr[0..size]);
+                        }
+                    }
                 }
             },
             4 => switch (event.input.button) {

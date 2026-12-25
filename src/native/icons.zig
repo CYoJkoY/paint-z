@@ -52,6 +52,7 @@ pub const Icon = enum {
     split,
     eye,
     eye_off,
+    market,
 };
 const sprite = @embedFile("icons.svg");
 const Point = struct { horizontal: i32, vertical: i32 };

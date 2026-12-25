@@ -123,6 +123,8 @@ jobs:
         run: zig build plugin-smoke
       - name: Verify native workspace extensions
         run: zig build extension-smoke
+      - name: Verify offline marketplace workflow
+        run: zig build market-smoke
       - name: Native UI smoke test
         env:
           PAINTZ_LOCALE: zh-CN

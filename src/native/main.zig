@@ -7,6 +7,7 @@ const picker = @import("color_picker.zig");
 const stroke_input = @import("stroke_input.zig");
 const motion = @import("motion.zig");
 const extensions = @import("extensions.zig");
+const Market = @import("market.zig");
 const plugin_abi = @import("plugin_abi");
 const RadialAction = plugin_abi.RadialAction;
 const Rect = ui.Rect;
@@ -79,7 +80,7 @@ const tool_row_step = 24;
 const tool_columns = 4;
 const tool_grid_height: i32 = ((tool_entries.len + tool_columns - 1) / tool_columns) * tool_row_step;
 const tool_header_height = 44;
-const Dialog = enum { none, open, save, export_gif, export_mp4, frame_duration, confirm_new, confirm_open, confirm_quit };
+const Dialog = enum { none, market, open, save, export_gif, export_mp4, frame_duration, confirm_new, confirm_open, confirm_quit };
 const Blend = enum {
     normal,
     multiply,
@@ -237,6 +238,7 @@ const Action = union(enum) {
     export_mp4,
     smaller,
     larger,
+    market,
     mode,
     pin,
     dismiss,
@@ -290,6 +292,7 @@ pub const App = struct {
     io: std.Io,
     catalog: Catalog = .{},
     extensions: extensions.Runtime = .{},
+    market: Market = .{},
     video_extension: []const u8 = "mp4",
     insets: plugin_abi.LayoutInsets = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 },
     tool: Tool = .brush,
@@ -376,6 +379,7 @@ pub const App = struct {
 
     fn deinit(self: *App) void {
         self.extensions.deinit();
+        self.market.deinit(self.io);
         api.pz_destroy(self.context);
         allocator.free(self.image);
         allocator.free(self.onion_background);
@@ -745,14 +749,18 @@ pub const App = struct {
         const padding: i32 = if (compact) 6 else 12;
         const gap: i32 = if (compact) 3 else 6;
         const size_width: i32 = if (compact) 0 else brush_size_width;
-        const item = @max(0, @min(132, @divTrunc(width - padding * 2 - gap * (if (size_width > 0) @as(i32, 6) else 5) - size_width, 6)));
+        const item = @max(0, @min(132, @divTrunc(width - padding * 2 - gap * (if (size_width > 0) @as(i32, 7) else 6) - size_width, 7)));
         var left = padding;
         for ([_]RecallPanel{ .document, .layers, .tools, .colors, .history, .none }, 0..) |panel, index| {
             if (index == 3 and size_width > 0) {
                 controls.addBrushSize(left, 10);
                 left += size_width + gap;
             }
-            if (index == 4) left = width - padding - item * 2 - gap;
+            if (index == 4) {
+                left = width - padding - item * 3 - gap * 2;
+                controls.add(.{ .left = left, .top = 8, .width = item, .height = 34 }, .market, .market_title, .market);
+                left += item + gap;
+            }
             const bounds: Rect = .{ .left = left, .top = 8, .width = item, .height = 34 };
             if (panel == .none) {
                 const studio = self.mode == .studio;
@@ -1020,6 +1028,7 @@ pub const App = struct {
     }
 
     fn drawDialog(self: *const App, canvas: anytype) void {
+        if (self.dialog == .market) return self.market.draw(self, canvas);
         const theme = self.extensions.theme;
         const message = self.dialogMessage();
         const instructions = canvas.labelText(self.text(message), Catalog.english(message));
@@ -1421,8 +1430,9 @@ pub const App = struct {
     }
 
     pub fn panelDelay(self: *const App) ?u32 {
-        const deadline = if (self.panel_close_at) |close_at| @min(close_at, self.playback_at orelse close_at) else self.playback_at orelse return null;
-        return @intCast(@max(0, deadline - self.nowMs()));
+        const poll: ?u32 = if (self.market.job != null) 60 else null;
+        const deadline = if (self.panel_close_at) |close_at| @min(close_at, self.playback_at orelse close_at) else self.playback_at orelse return poll;
+        return @intCast(@min(poll orelse std.math.maxInt(u32), @max(0, deadline - self.nowMs())));
     }
 
     fn expirePanelAt(self: *App, now: i64) bool {
@@ -1433,7 +1443,8 @@ pub const App = struct {
 
     pub fn expirePanel(self: *App) bool {
         const now = self.nowMs();
-        const expired = self.expirePanelAt(now);
+        const market_changed = self.market.poll(self.io);
+        const expired = self.expirePanelAt(now) or market_changed;
         const deadline = self.playback_at orelse return expired;
         if (now < deadline) return expired;
         const frame = (self.active_frame + 1) % self.frame_count;
@@ -1677,6 +1688,11 @@ pub const App = struct {
             .export_gif, .export_mp4 => self.exportDialog(action == .export_mp4),
             .smaller => self.changeDiameter(-1),
             .larger => self.changeDiameter(1),
+            .market => {
+                self.stopPlayback();
+                self.closePanel();
+                self.dialog = .market;
+            },
             .mode => {
                 self.mode = if (self.mode == .immersive) .studio else .immersive;
                 self.closePanel();
@@ -1847,6 +1863,10 @@ pub const App = struct {
     pub fn dialogClick(self: *App, canvas: anytype, horizontal: i32, vertical: i32) void {
         self.pointer_x = horizontal;
         self.pointer_y = vertical;
+        if (self.dialog == .market) {
+            if (self.market.click(self, canvas, horizontal, vertical)) self.cancelDialog();
+            return;
+        }
         const message = self.dialogMessage();
         const layout = self.dialogLayout(canvas, canvas.labelText(self.text(message), Catalog.english(message)));
         if (!self.dialogVisible(layout)) return;
@@ -2077,11 +2097,17 @@ pub const App = struct {
                 self.command(json);
                 self.cancelDialog();
             },
-            .none => {},
+            .none, .market => {},
         }
     }
 
     pub fn key(self: *App, key_code: u32, control: bool) void {
+        if (self.dialog == .market) {
+            if (key_code == 27) {
+                if (self.market.confirmation != null) self.market.confirmation = null else self.cancelDialog();
+            } else if (key_code == 8) self.market.backspace();
+            return;
+        }
         if (self.dialog == .none and self.hex_editing) {
             self.hexKey(key_code, control);
             return;
@@ -2183,6 +2209,10 @@ pub const App = struct {
     }
 
     pub fn character(self: *App, codepoint: u32) void {
+        if (self.dialog == .market) {
+            if (codepoint >= 32 and codepoint < 127) self.market.input(&.{@intCast(codepoint)});
+            return;
+        }
         if (self.dialog == .none and self.hex_editing) {
             if (codepoint < 32 or codepoint >= 127) return;
             if (self.hex_selected) self.removeHex(0, self.hex_len);
@@ -2222,6 +2252,13 @@ pub fn main(init: std.process.Init) !void {
         try smokeExtensions(&app, args[2], args[3]);
         return;
     }
+    if (args.len == 4 and std.mem.eql(u8, args[1], "--market-smoke-test")) {
+        app.resize(ui.min_window_width, ui.min_window_height);
+        try testClick(&app, app.toolbar(), .market);
+        if (app.dialog != .market) return error.MarketControlMissing;
+        try app.market.smoke(init.io, args[2], args[3]);
+        return;
+    }
     if (args.len > 1 and std.mem.eql(u8, args[1], "--smoke-test")) {
         const left = app.imageLeft();
         const top = app.imageTop();
@@ -2239,6 +2276,11 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     const window_smoke = args.len > 1 and std.mem.eql(u8, args[1], "--window-smoke-test");
+    if (window_smoke) {
+        app.activate(.market);
+        return platform.run(&app, true);
+    }
+    app.market.open(init.io, init.environ_map);
     const slots = .{
         .{ "PAINTZ_PLUGIN_BRUSH", .brush },
         .{ "PAINTZ_PLUGIN_THEME", .theme },
@@ -2252,15 +2294,15 @@ pub fn main(init: std.process.Init) !void {
                 std.log.err("{s}: {s}", .{ slot[0], @errorName(err) });
                 return err;
             };
-        }
+        } else app.market.load(&app.extensions, slot[1]);
     }
     if (app.extensions.video_encoder != null) if (init.environ_map.get("PAINTZ_VIDEO_EXTENSION")) |extension| {
         if (!validVideoExtension(extension)) return error.InvalidVideoExtension;
         app.video_extension = extension;
     };
     app.resize(app.viewport_width, app.viewport_height);
-    if (args.len > 1 and !window_smoke) try app.load(args[1]);
-    try platform.run(&app, window_smoke);
+    if (args.len > 1) try app.load(args[1]);
+    try platform.run(&app, false);
 }
 
 fn validVideoExtension(extension: []const u8) bool {
@@ -2787,6 +2829,10 @@ test "narrow toolbar keeps drawer entries reachable without overlapping" {
         for ([_]WorkspaceMode{ .immersive, .studio }) |mode| {
             app.mode = mode;
             const controls = app.toolbar();
+            try testClick(&app, controls, .market);
+            try std.testing.expectEqual(Dialog.market, app.dialog);
+            app.key(27, false);
+            try std.testing.expectEqual(Dialog.none, app.dialog);
             for (controls.items(), 0..) |control, index| {
                 try std.testing.expect(control.bounds.left >= 0 and control.bounds.right() <= width);
                 for (controls.items()[index + 1 ..]) |other| {

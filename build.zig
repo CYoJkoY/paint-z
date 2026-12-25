@@ -204,4 +204,11 @@ pub fn build(builder: *std.Build) void {
     extension_gui_smoke.step.dependOn(&install_gui.step);
     extension_gui_smoke.step.dependOn(&install_translations.step);
     extension_smoke_step.dependOn(&extension_gui_smoke.step);
+    const market_smoke = std.Build.Step.Run.create(builder, "exercise native market with a local reference plugin");
+    market_smoke.addFileArg(installed_gui);
+    market_smoke.addArg("--market-smoke-test");
+    market_smoke.addArtifactArg(extension_plugin);
+    _ = market_smoke.addOutputDirectoryArg("market-store");
+    market_smoke.step.dependOn(&install_gui.step);
+    builder.step("market-smoke", "Exercise marketplace installation, consent, rollback and removal offline").dependOn(&market_smoke.step);
 }
