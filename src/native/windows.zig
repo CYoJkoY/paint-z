@@ -124,11 +124,52 @@ pub fn preferredLocale(_: *const std.process.Environ.Map, buffer: []u8) []const 
 pub fn run(app: anytype, smoke: bool) !void {
     const Handler = struct {
         var instance: @TypeOf(app) = undefined;
-        var smoke_test: bool = false;
         var painted: bool = false;
         var high_surrogate: ?u16 = null;
         var tracking_leave: bool = false;
         var font: win.HFONT = null;
+        var backbuffer_dc: win.HDC = null;
+        var backbuffer_bitmap: win.HBITMAP = null;
+        var backbuffer_previous: win.HGDIOBJ = null;
+        var backbuffer_pixels: ?[*]u32 = null;
+        var backbuffer_width: i32 = 0;
+        var backbuffer_height: i32 = 0;
+
+        fn releaseBackbuffer() void {
+            if (backbuffer_dc != null and backbuffer_previous != null) _ = win.SelectObject(backbuffer_dc, backbuffer_previous);
+            if (backbuffer_bitmap != null) _ = win.DeleteObject(backbuffer_bitmap);
+            if (backbuffer_dc != null) _ = win.DeleteDC(backbuffer_dc);
+            backbuffer_dc = null;
+            backbuffer_bitmap = null;
+            backbuffer_previous = null;
+            backbuffer_pixels = null;
+            backbuffer_width = 0;
+            backbuffer_height = 0;
+        }
+
+        fn ensureBackbuffer(dc: win.HDC, width: i32, height: i32) bool {
+            if (backbuffer_dc != null and backbuffer_width == width and backbuffer_height == height) return true;
+            releaseBackbuffer();
+            backbuffer_dc = win.CreateCompatibleDC(dc);
+            if (backbuffer_dc == null) return false;
+            var bitmap_info: win.BITMAPINFO = std.mem.zeroes(win.BITMAPINFO);
+            bitmap_info.bmiHeader = .{ .biSize = @sizeOf(win.BITMAPINFOHEADER), .biWidth = width, .biHeight = -height, .biPlanes = 1, .biBitCount = 32, .biCompression = win.BI_RGB, .biSizeImage = 0, .biXPelsPerMeter = 0, .biYPelsPerMeter = 0, .biClrUsed = 0, .biClrImportant = 0 };
+            var bits: ?*anyopaque = null;
+            backbuffer_bitmap = win.CreateDIBSection(backbuffer_dc, &bitmap_info, win.DIB_RGB_COLORS, &bits, null, 0);
+            if (backbuffer_bitmap == null or bits == null) {
+                releaseBackbuffer();
+                return false;
+            }
+            backbuffer_previous = win.SelectObject(backbuffer_dc, backbuffer_bitmap);
+            if (backbuffer_previous == null) {
+                releaseBackbuffer();
+                return false;
+            }
+            backbuffer_pixels = @ptrCast(@alignCast(bits.?));
+            backbuffer_width = width;
+            backbuffer_height = height;
+            return true;
+        }
 
         fn updatePanelTimer(window: win.HWND) void {
             if (instance.panelDelay()) |delay| {
@@ -138,7 +179,25 @@ pub fn run(app: anytype, smoke: bool) !void {
             }
         }
 
+        fn checkStroke(window: win.HWND) !void {
+            const horizontal = @divTrunc(backbuffer_width, 2);
+            const vertical = @divTrunc(backbuffer_height, 2);
+            const start: win.LPARAM = (vertical << 16) | horizontal;
+            const end = start + 32;
+            const pixels = backbuffer_pixels orelse return error.PaintSmokeFailed;
+            const index: usize = @intCast(vertical * backbuffer_width + horizontal);
+            _ = win.GdiFlush();
+            const before = pixels[index] & 0xffffff;
+            _ = win.SendMessageW(window, win.WM_LBUTTONDOWN, 1, start);
+            _ = win.GdiFlush();
+            if (!instance.dragging or (pixels[index] & 0xffffff) == before) return error.StrokePreviewSmokeFailed;
+            _ = win.SendMessageW(window, win.WM_MOUSEMOVE, 1, end);
+            _ = win.SendMessageW(window, win.WM_LBUTTONUP, 0, end);
+            if (instance.dragging or !instance.dirty) return error.StrokeCommitSmokeFailed;
+        }
+
         fn procedure(window: win.HWND, message: win.UINT, wparam: win.WPARAM, lparam: win.LPARAM) callconv(.winapi) win.LRESULT {
+            var present_stroke_start = false;
             switch (message) {
                 win.WM_CLOSE => {
                     instance.close();
@@ -146,6 +205,7 @@ pub fn run(app: anytype, smoke: bool) !void {
                     return 0;
                 },
                 win.WM_DESTROY => {
+                    releaseBackbuffer();
                     win.PostQuitMessage(0);
                     return 0;
                 },
@@ -165,29 +225,21 @@ pub fn run(app: anytype, smoke: bool) !void {
                     var rect: win.RECT = undefined;
                     _ = win.GetClientRect(window, &rect);
                     if (rect.right <= 0 or rect.bottom <= 0) return 0;
-                    const memory = win.CreateCompatibleDC(dc);
-                    defer _ = win.DeleteDC(memory);
-                    var bitmap_info: win.BITMAPINFO = std.mem.zeroes(win.BITMAPINFO);
-                    bitmap_info.bmiHeader = .{ .biSize = @sizeOf(win.BITMAPINFOHEADER), .biWidth = rect.right, .biHeight = -rect.bottom, .biPlanes = 1, .biBitCount = 32, .biCompression = win.BI_RGB, .biSizeImage = 0, .biXPelsPerMeter = 0, .biYPelsPerMeter = 0, .biClrUsed = 0, .biClrImportant = 0 };
-                    var bits: ?*anyopaque = null;
-                    const bitmap = win.CreateDIBSection(memory, &bitmap_info, win.DIB_RGB_COLORS, &bits, null, 0);
-                    if (bitmap == null) {
-                        if (smoke_test) _ = win.PostMessageW(window, win.WM_CLOSE, 0, 0);
-                        return 0;
+                    if (!ensureBackbuffer(dc, rect.right, rect.bottom)) return 0;
+                    const previous_font = if (font != null) win.SelectObject(backbuffer_dc, font) else null;
+                    defer {
+                        if (previous_font) |selected| _ = win.SelectObject(backbuffer_dc, selected);
                     }
-                    defer _ = win.DeleteObject(bitmap);
-                    const previous = win.SelectObject(memory, bitmap);
-                    defer _ = win.SelectObject(memory, previous);
-                    if (font != null) _ = win.SelectObject(memory, font);
-                    instance.draw(Canvas{ .dc = memory, .width = rect.right, .height = rect.bottom, .pixels = @ptrCast(@alignCast(bits)) });
-                    _ = win.BitBlt(dc, 0, 0, rect.right, rect.bottom, memory, 0, 0, win.SRCCOPY);
+                    instance.draw(Canvas{ .dc = backbuffer_dc, .width = rect.right, .height = rect.bottom, .pixels = backbuffer_pixels });
+                    _ = win.BitBlt(dc, 0, 0, rect.right, rect.bottom, backbuffer_dc, 0, 0, win.SRCCOPY);
                     painted = true;
-                    if (smoke_test) _ = win.PostMessageW(window, win.WM_CLOSE, 0, 0);
                     return 0;
                 },
                 win.WM_LBUTTONDOWN => {
                     if (instance.dialog == .none) {
+                        const was_dragging = instance.dragging;
                         instance.down(coordinate(lparam, 0), coordinate(lparam, 16));
+                        present_stroke_start = !was_dragging and instance.dragging and instance.tool.freehand();
                     } else {
                         const dc = win.GetDC(window);
                         defer _ = win.ReleaseDC(window, dc);
@@ -267,12 +319,17 @@ pub fn run(app: anytype, smoke: bool) !void {
                 if (win.GetCapture() != window) _ = win.SetCapture(window);
             } else if (win.GetCapture() == window) _ = win.ReleaseCapture();
             updatePanelTimer(window);
-            if (instance.quit) _ = win.DestroyWindow(window) else _ = win.InvalidateRect(window, null, 0);
+            if (instance.quit) {
+                _ = win.DestroyWindow(window);
+            } else {
+                _ = win.InvalidateRect(window, null, 0);
+                if (present_stroke_start) _ = win.UpdateWindow(window);
+            }
             return if (message == win.WM_XBUTTONDOWN or message == win.WM_XBUTTONUP) 1 else 0;
         }
     };
     Handler.instance = app;
-    Handler.smoke_test = smoke;
+    Handler.painted = false;
     Handler.font = win.CreateFontW(-15, 0, 0, 0, win.FW_NORMAL, 0, 0, 0, win.DEFAULT_CHARSET, win.OUT_DEFAULT_PRECIS, win.CLIP_DEFAULT_PRECIS, win.CLEARTYPE_QUALITY, win.DEFAULT_PITCH, std.unicode.utf8ToUtf16LeStringLiteral("Segoe UI"));
     defer if (Handler.font != null) {
         _ = win.DeleteObject(Handler.font);
@@ -296,10 +353,23 @@ pub fn run(app: anytype, smoke: bool) !void {
     if (win.DwmSetWindowAttribute(window, 20, &dark, @sizeOf(win.BOOL)) != 0) _ = win.DwmSetWindowAttribute(window, 19, &dark, @sizeOf(win.BOOL));
     const caption = Canvas.nativeColor(ui.color.rail);
     _ = win.DwmSetWindowAttribute(window, 35, &caption, @sizeOf(u32));
-    _ = win.ShowWindow(window, if (smoke) win.SW_HIDE else win.SW_SHOW);
+    _ = win.ShowWindow(window, if (smoke) win.SW_SHOWNOACTIVATE else win.SW_SHOW);
     _ = win.InvalidateRect(window, null, 0);
     _ = win.UpdateWindow(window);
-    if (smoke and !Handler.painted) _ = win.SendMessageW(window, win.WM_PAINT, 0, 0);
+    if (smoke) {
+        defer _ = win.DestroyWindow(window);
+        if (!Handler.painted) return error.PaintSmokeFailed;
+        try Handler.checkStroke(window);
+        var minimum: win.RECT = .{ .left = 0, .top = 0, .right = ui.min_window_width, .bottom = ui.min_window_height };
+        _ = win.AdjustWindowRectEx(&minimum, win.WS_OVERLAPPEDWINDOW, 0, 0);
+        if (win.SetWindowPos(window, null, 0, 0, minimum.right - minimum.left, minimum.bottom - minimum.top, win.SWP_NOMOVE | win.SWP_NOZORDER | win.SWP_NOACTIVATE) == 0) return error.ResizeSmokeFailed;
+        _ = win.UpdateWindow(window);
+        if (Handler.backbuffer_width != ui.min_window_width or Handler.backbuffer_height != ui.min_window_height) return error.ResizeSmokeFailed;
+        _ = win.SendMessageW(window, win.WM_KEYDOWN, 'P', 0);
+        if (Handler.instance.tool != .pencil) return error.PencilSmokeFailed;
+        try Handler.checkStroke(window);
+        return;
+    }
     var message: win.MSG = undefined;
     while (true) {
         const result = win.GetMessageW(&message, null, 0, 0);
@@ -308,5 +378,4 @@ pub fn run(app: anytype, smoke: bool) !void {
         _ = win.TranslateMessage(&message);
         _ = win.DispatchMessageW(&message);
     }
-    if (smoke and !Handler.painted) return error.PaintSmokeFailed;
 }

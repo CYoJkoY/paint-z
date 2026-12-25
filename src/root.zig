@@ -7,6 +7,7 @@ pub const surface = @import("surface.zig");
 pub const Document = @import("document.zig").Document;
 pub const Offset = @import("document.zig").Offset;
 pub const Editor = @import("history.zig").Editor;
+pub const Edit = @import("history.zig").Edit;
 pub const tools = @import("tools.zig");
 pub const codec = @import("codec.zig");
 pub const jpeg = @import("jpeg.zig");

@@ -38,6 +38,29 @@ int main(void) {
     CHECK(pz_render(first));
     CHECK(pz_result(first, &length)[(5 * 32 + 10) * 4 + 1] == 255);
     CHECK(command(first, "{\"op\":\"redo\"}"));
+    pz_stroke_region region;
+    const pz_stroke_sample samples[] = {
+        { 2.5, 2.5, 1 }, { 12.5, 3.5, 0.75 }, { 16.5, 9.5, 0.5 }
+    };
+    CHECK(pz_stroke_begin_styled(first, 0x0000ffff, 7, PZ_SOFT));
+    CHECK(pz_stroke_points(first, samples, sizeof samples / sizeof samples[0]));
+    CHECK(pz_stroke_preview(first, &region));
+    CHECK(region.right > region.left && region.bottom > region.top);
+    size_t patch_length = 0;
+    const uint8_t *patch = pz_result(first, &patch_length);
+    CHECK(patch && patch_length == (size_t)(region.right - region.left) * (size_t)(region.bottom - region.top) * 4);
+    pz_stroke_region empty;
+    CHECK(pz_stroke_preview(first, &empty));
+    CHECK(empty.left == empty.right && empty.top == empty.bottom);
+    CHECK(pz_result(first, &length) == patch && length == patch_length);
+    CHECK(pz_stroke_end(first, 0));
+    CHECK(pz_stroke_begin_styled(first, 0x000000ff, 3, PZ_FLAT));
+    CHECK(pz_stroke_point(first, 18, 12, 1));
+    CHECK(pz_stroke_end(first, 0));
+    CHECK(pz_stroke_begin_styled(first, 0x000000ff, 3, PZ_PENCIL));
+    CHECK(pz_stroke_point(first, 18, 12, 1));
+    CHECK(pz_stroke_end(first, 0));
+    CHECK(!pz_stroke_begin_styled(first, 0, 3, 99));
     CHECK(pz_stroke_begin(first, 0x00ff00ff, 5, 0));
     CHECK(pz_stroke_point(first, 10, 10, 0.5));
     CHECK(pz_stroke_end(first, 0));

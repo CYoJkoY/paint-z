@@ -36,9 +36,10 @@ pub const Brush = struct {
     selection: ?Rect = null,
     mask: ?*const @import("selection.zig").Selection = null,
     pixelated: bool = false,
+    nib_aspect: f64 = 1,
 
     fn validate(self: Brush) !void {
-        if (!std.math.isFinite(self.diameter) or self.diameter <= 0 or self.diameter > 32768 or !std.math.isFinite(self.hardness) or self.hardness < 0 or self.hardness > 1) return error.InvalidBrush;
+        if (!std.math.isFinite(self.diameter) or self.diameter <= 0 or self.diameter > 32768 or !std.math.isFinite(self.hardness) or self.hardness < 0 or self.hardness > 1 or !std.math.isFinite(self.nib_aspect) or self.nib_aspect <= 0 or self.nib_aspect > 1) return error.InvalidBrush;
     }
 };
 
@@ -59,13 +60,17 @@ fn distanceSquared(point: Point, start: Point, end: Point) f64 {
 
 fn segmentCoverage(point: Point, start: Point, end: Point, brush: Brush) f64 {
     const delta_x = end.horizontal - start.horizontal;
-    const delta_y = end.vertical - start.vertical;
+    const delta_y = (end.vertical - start.vertical) / brush.nib_aspect;
+    const from_x = point.horizontal - start.horizontal;
+    const from_y = (point.vertical - start.vertical) / brush.nib_aspect;
     const length = delta_x * delta_x + delta_y * delta_y;
-    const fraction = if (length == 0) 0 else std.math.clamp(((point.horizontal - start.horizontal) * delta_x + (point.vertical - start.vertical) * delta_y) / length, 0, 1);
+    const fraction = if (length == 0) 0 else std.math.clamp((from_x * delta_x + from_y * delta_y) / length, 0, 1);
     const pressure = start.pressure * (1 - fraction) + end.pressure * fraction;
     if (pressure == 0) return 0;
     const radius = brush.diameter * pressure / 2;
-    const distance = distanceSquared(point, start, end);
+    const residual_x = from_x - delta_x * fraction;
+    const residual_y = from_y - delta_y * fraction;
+    const distance = residual_x * residual_x + residual_y * residual_y;
     if (brush.pixelated) return if (distance <= radius * radius) pressure else 0;
     if (brush.hardness == 1) {
         const inner_radius = radius - 0.5;

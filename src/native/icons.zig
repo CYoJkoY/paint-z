@@ -31,6 +31,12 @@ pub const Icon = enum {
     check,
     warning,
     unsaved,
+    pencil,
+    tip_round,
+    tip_soft,
+    tip_flat,
+    path_curve,
+    path_stable,
 };
 const sprite = @embedFile("icons.svg");
 const Point = struct { horizontal: i32, vertical: i32 };

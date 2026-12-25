@@ -1,6 +1,16 @@
 key,en,zh-CN,zh-TW,ja,ko,fr,de,es,it,pt-BR,ru,pl,nl
 window_title,paint-z | Native Zig workspace,paint-z | 原生 Zig 工作区,paint-z | 原生 Zig 工作區,paint-z | Zig ネイティブ作業領域,paint-z | Zig 네이티브 작업 공간,paint-z | Espace de travail Zig natif,paint-z | Native Zig-Arbeitsfläche,paint-z | Espacio de trabajo nativo en Zig,paint-z | Area di lavoro nativa in Zig,paint-z | Área de trabalho nativa em Zig,paint-z | Рабочая область на Zig,paint-z | Natywny obszar roboczy Zig,paint-z | Native Zig-werkruimte
 tool_brush,Brush,画笔,畫筆,ブラシ,브러시,Pinceau,Pinsel,Pincel,Pennello,Pincel,Кисть,Pędzel,Penseel
+tool_pencil,Pencil,铅笔,鉛筆,鉛筆,연필,Crayon,Bleistift,Lápiz,Matita,Lápis,Карандаш,Ołówek,Potlood
+brush_round,Round,圆笔,圓筆,丸筆,원형,Rond,Rund,Redondo,Tondo,Redondo,Круглая,Okrągły,Rond
+brush_soft,Soft,柔边,柔邊,ソフト,부드럽게,Doux,Weich,Suave,Morbido,Suave,Мягкая,Miękki,Zacht
+brush_flat,Flat,扁笔,扁筆,平筆,납작,Plat,Flach,Plano,Piatto,Chato,Плоская,Płaski,Plat
+path_direct,Direct,直连,直連,直線,직선,Direct,Direkt,Directo,Diretto,Direto,Прямая,Prosty,Direct
+path_spline,Spline,样条,樣條,曲線,곡선,Courbe,Kurve,Curva,Curva,Curva,Кривая,Krzywa,Kromme
+path_stabilized,Stabilized,防抖,防手震,手ぶれ補正,손떨림 보정,Stabilisé,Stabilisiert,Estabilizado,Stabilizzato,Estabilizado,Стабилизация,Stabilizacja,Gestabiliseerd
+path_direct_hint,Direct → Spline,直连 → 样条,直連 → 樣條,直線 → 曲線,직선 → 곡선,Direct → Courbe,Direkt → Kurve,Directo → Curva,Diretto → Curva,Direto → Curva,Прямая → Кривая,Prosty → Krzywa,Direct → Kromme
+path_spline_hint,Spline → Stabilized,样条 → 防抖,樣條 → 防手震,曲線 → 手ぶれ補正,곡선 → 손떨림 보정,Courbe → Stabilisé,Kurve → Stabilisiert,Curva → Estabilizado,Curva → Stabilizzato,Curva → Estabilizado,Кривая → Стабилизация,Krzywa → Stabilizacja,Kromme → Gestabiliseerd
+path_stabilized_hint,Stabilized → Direct,防抖 → 直连,防手震 → 直連,手ぶれ補正 → 直線,손떨림 보정 → 직선,Stabilisé → Direct,Stabilisiert → Direkt,Estabilizado → Directo,Stabilizzato → Diretto,Estabilizado → Direto,Стабилизация → Прямая,Stabilizacja → Prosty,Gestabiliseerd → Direct
 tool_eraser,Eraser,橡皮,橡皮擦,消しゴム,지우개,Gomme,Radierer,Borrador,Gomma,Borracha,Ластик,Gumka,Gum
 tool_line,Line,直线,直線,直線,직선,Ligne,Linie,Línea,Linea,Linha,Линия,Linia,Lijn
 tool_rectangle,Rectangle,矩形,矩形,長方形,사각형,Rectangle,Rechteck,Rectángulo,Rettangolo,Retângulo,Прямоуг.,Prostokąt,Rechthoek

@@ -30,18 +30,23 @@ pub const Context = struct {
 };
 
 const Stroke = struct {
-    draft: frontend.Session,
+    edit: core.Edit,
     coverage: core.tools.StrokeCoverage,
     brush: core.tools.Brush,
-    points: std.ArrayList(core.tools.Point) = .empty,
-    erase: bool,
+    offset: struct { horizontal: i32, vertical: i32 },
+    selection: ?core.Selection,
+    damaged: ?core.tools.Rect = null,
 
     fn deinit(self: *Stroke) void {
         self.coverage.deinit(allocator);
-        self.draft.deinit();
-        self.points.deinit(allocator);
+        if (self.selection) |*selection| selection.deinit();
+        self.edit.deinit();
     }
 };
+
+const StrokeStyle = enum(c_int) { round, soft, flat, pencil, eraser };
+const StrokeSample = extern struct { horizontal: f64, vertical: f64, pressure: f64 };
+const StrokeRegion = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
 
 fn bytes(pointer: ?[*]const u8, length: usize) ![]const u8 {
     if (length == 0) return &.{};
@@ -107,8 +112,12 @@ pub export fn pz_height(context: ?*Context) u32 {
 
 pub export fn pz_render(context: ?*Context) c_int {
     const self = context orelse return 0;
-    const session = if (self.stroke) |*stroke| &stroke.draft else &self.session;
-    return self.result(session.render(allocator) catch |err| return self.fail(err));
+    if (self.stroke) |*stroke| {
+        var pixels = stroke.edit.document.composite() catch |err| return self.fail(err);
+        defer pixels.deinit();
+        return self.result(frontend.surfaceToRgba(allocator, pixels) catch |err| return self.fail(err));
+    }
+    return self.result(self.session.render(allocator) catch |err| return self.fail(err));
 }
 
 pub export fn pz_state(context: ?*Context) c_int {
@@ -150,68 +159,123 @@ pub export fn pz_result_clear(context: ?*Context) void {
 }
 
 pub export fn pz_stroke_begin(context: ?*Context, rgba: u32, diameter: f64, erase: c_int) c_int {
+    return beginStroke(context orelse return 0, rgba, diameter, if (erase != 0) .eraser else .round);
+}
+
+pub export fn pz_stroke_begin_styled(context: ?*Context, rgba: u32, diameter: f64, style: c_int) c_int {
     const self = context orelse return 0;
+    return beginStroke(self, rgba, diameter, std.enums.fromInt(StrokeStyle, style) orelse return self.fail(error.InvalidBrush));
+}
+
+fn beginStroke(self: *Context, rgba: u32, diameter: f64, style: StrokeStyle) c_int {
     self.resetStroke();
-    const color = core.Color{ .red = @truncate(rgba >> 24), .green = @truncate(rgba >> 16), .blue = @truncate(rgba >> 8), .alpha = @truncate(rgba) };
-    const brush: core.tools.Brush = .{ .color = color, .diameter = diameter, .erase = erase != 0 };
     if (!std.math.isFinite(diameter) or diameter <= 0 or diameter > 32768) return self.fail(error.InvalidBrush);
-    const document = self.session.editor.document.clone() catch |err| return self.fail(err);
-    var draft: frontend.Session = .{ .editor = core.Editor.initWithDocument(document) catch |err| {
-        var owned = document;
-        owned.deinit();
-        return self.fail(err);
-    } };
-    const target = draft.editor.document.editablePixels() catch |err| {
-        draft.deinit();
-        return self.fail(err);
-    };
-    const coverage = core.tools.StrokeCoverage.init(target.*) catch |err| {
-        draft.deinit();
-        return self.fail(err);
-    };
-    self.stroke = .{ .draft = draft, .coverage = coverage, .brush = brush, .erase = erase != 0 };
+    self.stroke = startStroke(self, rgba, diameter, style) catch |err| return self.fail(err);
     self.message[0] = 0;
     return 1;
 }
 
-pub export fn pz_stroke_point(context: ?*Context, horizontal: f64, vertical: f64, pressure: f64) c_int {
-    const self = context orelse return 0;
-    const stroke = if (self.stroke) |*value| value else return self.fail(error.NoLiveStroke);
-    const point: core.tools.Point = .{ .horizontal = horizontal, .vertical = vertical, .pressure = pressure };
-    const document = &stroke.draft.editor.document;
-    const offset = document.offset(document.active);
-    var local = point;
-    local.horizontal -= @floatFromInt(offset.horizontal);
-    local.vertical -= @floatFromInt(offset.vertical);
+fn startStroke(self: *Context, rgba: u32, diameter: f64, style: StrokeStyle) !Stroke {
+    var edit = try self.session.editor.begin(switch (style) {
+        .pencil => "pencil",
+        .eraser => "erase",
+        else => "stroke",
+    });
+    errdefer edit.deinit();
+    const target = try edit.document.editablePixels();
+    const offset = edit.document.offset(edit.document.active);
     var selection: ?core.Selection = null;
-    defer if (selection) |*mask| mask.deinit();
-    if (document.selection) |mask| selection = mask.inLayer(allocator, offset.horizontal, offset.vertical) catch |err| {
-        self.resetStroke();
-        return self.fail(err);
+    errdefer if (selection) |*mask| mask.deinit();
+    if (edit.document.selection) |mask| {
+        if (offset.horizontal != 0 or offset.vertical != 0) selection = try mask.inLayer(allocator, offset.horizontal, offset.vertical);
+    }
+    return .{
+        .edit = edit,
+        .coverage = try core.tools.StrokeCoverage.init(target.*),
+        .offset = .{ .horizontal = offset.horizontal, .vertical = offset.vertical },
+        .selection = selection,
+        .brush = .{
+            .color = .{ .red = @truncate(rgba >> 24), .green = @truncate(rgba >> 16), .blue = @truncate(rgba >> 8), .alpha = @truncate(rgba) },
+            .diameter = diameter,
+            .hardness = if (style == .soft) 0.15 else 1,
+            .nib_aspect = if (style == .flat) 0.4 else 1,
+            .erase = style == .eraser,
+            .pixelated = style == .pencil,
+        },
     };
+}
+
+pub export fn pz_stroke_point(context: ?*Context, horizontal: f64, vertical: f64, pressure: f64) c_int {
+    return strokePoints(context orelse return 0, &.{.{ .horizontal = horizontal, .vertical = vertical, .pressure = pressure }});
+}
+
+pub export fn pz_stroke_points(context: ?*Context, samples: ?[*]const StrokeSample, count: usize) c_int {
+    const self = context orelse return 0;
+    return strokePoints(self, if (count == 0) &.{} else (samples orelse return self.fail(error.NullPointer))[0..count]);
+}
+
+fn strokePoints(self: *Context, points: []const StrokeSample) c_int {
+    const stroke = if (self.stroke) |*value| value else return self.fail(error.NoLiveStroke);
+    const document = &stroke.edit.document;
+    const offset = stroke.offset;
     var brush = stroke.brush;
-    brush.mask = if (selection) |*mask| mask else null;
-    stroke.points.append(allocator, point) catch |err| {
-        self.resetStroke();
-        return self.fail(err);
-    };
-    _ = stroke.coverage.append(document.activePixels(), self.session.editor.document.layers.items[document.active].pixels, brush, &.{local}) catch |err| {
-        self.resetStroke();
-        return self.fail(err);
-    };
+    brush.mask = if (stroke.selection) |*mask| mask else if (document.selection) |*mask| mask else null;
+    const base = self.session.editor.document.layers.items[document.active].pixels;
+    var local: [32]core.tools.Point = undefined;
+    var rest = points;
+    while (rest.len > 0) {
+        const batch = local[0..@min(local.len, rest.len)];
+        for (batch, rest[0..batch.len]) |*destination, point| destination.* = .{
+            .horizontal = point.horizontal - @as(f64, @floatFromInt(offset.horizontal)),
+            .vertical = point.vertical - @as(f64, @floatFromInt(offset.vertical)),
+            .pressure = point.pressure,
+        };
+        const dirty = stroke.coverage.append(document.activePixels(), base, brush, batch) catch |err| {
+            self.resetStroke();
+            return self.fail(err);
+        };
+        if (dirty) |rect| {
+            const translated: core.tools.Rect = .{
+                .left = @max(0, rect.left +| offset.horizontal),
+                .top = @max(0, rect.top +| offset.vertical),
+                .right = @min(@as(i32, @intCast(document.width)), rect.right +| offset.horizontal),
+                .bottom = @min(@as(i32, @intCast(document.height)), rect.bottom +| offset.vertical),
+            };
+            if (translated.right > translated.left and translated.bottom > translated.top) {
+                stroke.damaged = if (stroke.damaged) |previous| previous.joined(translated) else translated;
+            }
+        }
+        rest = rest[batch.len..];
+    }
     self.message[0] = 0;
     return 1;
+}
+
+pub export fn pz_stroke_preview(context: ?*Context, output: ?*StrokeRegion) c_int {
+    const self = context orelse return 0;
+    const rectangle = output orelse return self.fail(error.NullPointer);
+    rectangle.* = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
+    const stroke = if (self.stroke) |*value| value else return self.fail(error.NoLiveStroke);
+    const region = stroke.damaged orelse {
+        self.message[0] = 0;
+        return 1;
+    };
+    var pixels = stroke.edit.document.compositeRegion(region) catch |err| return self.fail(err);
+    defer pixels.deinit();
+    const width: usize = @intCast(region.right - region.left);
+    const height: usize = @intCast(region.bottom - region.top);
+    const rgba = allocator.alloc(u8, width * height * 4) catch |err| return self.fail(err);
+    frontend.writeRgbaRegion(pixels, @intCast(region.left), @intCast(region.top), @intCast(region.right), @intCast(region.bottom), rgba);
+    stroke.damaged = null;
+    rectangle.* = .{ .left = region.left, .top = region.top, .right = region.right, .bottom = region.bottom };
+    return self.result(rgba);
 }
 
 pub export fn pz_stroke_end(context: ?*Context, commit: c_int) c_int {
     const self = context orelse return 0;
     const stroke = if (self.stroke) |*value| value else return self.fail(error.NoLiveStroke);
     defer self.resetStroke();
-    if (commit != 0 and stroke.points.items.len != 0) {
-        var color: [9]u8 = undefined;
-        const text = std.fmt.bufPrint(&color, "#{x:0>2}{x:0>2}{x:0>2}{x:0>2}", .{ stroke.brush.color.red, stroke.brush.color.green, stroke.brush.color.blue, stroke.brush.color.alpha }) catch unreachable;
-        self.session.apply(.{ .op = if (stroke.erase) .erase else .stroke, .points = stroke.points.items, .color = text, .diameter = stroke.brush.diameter }, &.{}) catch |err| return self.fail(err);
-    }
+    if (commit != 0 and stroke.coverage.count != 0) stroke.edit.commit() catch |err| return self.fail(err);
     self.message[0] = 0;
     return 1;
 }
