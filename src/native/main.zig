@@ -39,6 +39,7 @@ const path_modes = [_]struct { icon: icons.Icon, label: Key, hint: Key }{
 };
 const WorkspaceMode = enum { immersive, studio };
 const RecallPanel = enum { none, layers, history, tools, document, colors };
+const edge_panels = [_]RecallPanel{ .layers, .history, .tools, .document };
 const RadialTrigger = enum { middle, back, forward };
 const wheel = [_]struct { icon: icons.Icon, label: Key }{
     .{ .icon = .brush, .label = .wheel_brush },
@@ -67,6 +68,11 @@ const compact_status_width = 640;
 const status_info_height = 28;
 const status_line_height = 17;
 const status_detail_height = 2 * status_line_height;
+const dock_handle_height = 24;
+const dock_row_height = 48;
+const dock_expanded_height = 116;
+const edge_gutter = 8;
+const edge_handle_length = 44;
 const brush_size_width = 110;
 const tool_row_step = 24;
 const tool_columns = 4;
@@ -551,6 +557,7 @@ pub const App = struct {
         self.drawToolbar(canvas);
         self.drawStatus(canvas);
         self.drawAnimationDock(canvas);
+        if (!self.radial_open and self.dialog == .none) self.drawEdgeHandles(canvas);
         if (self.panel != .none and !self.radial_open and self.dialog == .none) self.drawRecallPanel(canvas);
         self.drawControlHint(canvas);
         if (self.radial_open) self.drawRadial(canvas);
@@ -573,8 +580,9 @@ pub const App = struct {
     fn dockHeight(self: *const App) i32 {
         const available_height = self.statusTop() - self.canvasTop();
         const needed = if (self.panel == .none) 44 else self.panelHeight() + 12;
-        if (self.timeline_open and available_height >= needed + 116) return 116;
-        if (available_height >= needed + 48) return 48;
+        if (self.timeline_open and available_height >= needed + dock_expanded_height) return dock_expanded_height;
+        if (available_height >= needed + dock_row_height) return dock_row_height;
+        if (available_height >= 44 + dock_handle_height) return dock_handle_height;
         return 0;
     }
 
@@ -582,11 +590,17 @@ pub const App = struct {
         var controls: Controls = .{};
         const width = self.viewport_width - 16;
         const top = self.canvasBottom();
-        if (self.dockHeight() == 0) return controls;
+        const height = self.dockHeight();
+        if (height == 0) return controls;
+        if (height == dock_handle_height) {
+            const handle_width = @min(76, width);
+            controls.add(.{ .left = @divTrunc(self.viewport_width - handle_width, 2), .top = top, .width = handle_width, .height = height }, .timeline, .timeline, .timeline);
+            return controls;
+        }
         const toggle_width = @min(144, @divTrunc(width, 2));
         controls.add(.{ .left = 8, .top = top + 6, .width = toggle_width, .height = 36 }, .timeline, .timeline, .timeline);
         controls.add(.{ .left = 14 + toggle_width, .top = top + 6, .width = width - toggle_width - 6, .height = 36 }, .{ .panel = .layers }, .panel_layers, .layers);
-        if (self.dockHeight() != 116) return controls;
+        if (height != dock_expanded_height) return controls;
         const entries = [_]struct { action: Action, label: Key, icon: icons.Icon }{
             .{ .action = .playback, .label = if (self.playback_at == null) .animation_play else .animation_stop, .icon = if (self.playback_at == null) .play else .pause },
             .{ .action = .onion, .label = .animation_onion, .icon = .onion },
@@ -611,12 +625,17 @@ pub const App = struct {
     }
 
     fn drawAnimationDock(self: *const App, canvas: anytype) void {
-        if (self.dockHeight() == 0) return;
+        const height = self.dockHeight();
+        if (height == 0) return;
         const top = self.canvasBottom();
-        canvas.fill(0, top, canvas.width, self.statusTop() - top, theme.rail);
+        canvas.fill(0, top, canvas.width, height, theme.rail);
         canvas.fill(0, top, canvas.width, 1, theme.divider);
         const controls = self.dockControls();
         for (controls.items()) |control| {
+            if (control.action == .timeline and height != dock_expanded_height) {
+                self.drawTimelineHandle(canvas, control.bounds, height == dock_handle_height);
+                continue;
+            }
             if (control.action != .panel) {
                 self.drawControl(canvas, control);
                 continue;
@@ -636,6 +655,50 @@ pub const App = struct {
             icons.draw(canvas, .settings, bounds.right() - 21, bounds.top + 11, 14, theme.accent);
             const label: Rect = .{ .left = thumb.right() + 4, .top = bounds.top, .width = bounds.right() - thumb.right() - 29, .height = bounds.height };
             ui.centerText(canvas, label, canvas.labelText(self.layer_name[0..self.layer_name_len], self.text(.layer)), theme.text);
+        }
+    }
+
+    fn drawTimelineHandle(self: *const App, canvas: anytype, bounds: Rect, compact: bool) void {
+        const hovered = !self.dragging and !self.radial_open and self.dialog == .none and bounds.contains(self.pointer_x, self.pointer_y);
+        const foreground = if (hovered) theme.accent else theme.muted;
+        if (hovered) ui.rounded(canvas, bounds.inset(1), 6, theme.hover);
+        const center = bounds.left + @divTrunc(bounds.width, 2);
+        const mark_width = @min(34, bounds.width);
+        ui.rounded(canvas, .{ .left = center - @divTrunc(mark_width, 2), .top = bounds.top + 2, .width = mark_width, .height = 3 }, 2, if (hovered) theme.accent else theme.active_outline);
+        const body: Rect = .{ .left = bounds.left, .top = bounds.top + 5, .width = bounds.width, .height = bounds.height - 5 };
+        const label = if (compact) "" else canvas.labelText(self.text(.timeline), Catalog.english(.timeline));
+        const content = controlContent(body, canvas.textWidth(label));
+        icons.draw(canvas, .timeline, content.icon.left, content.icon.top, content.icon.width, foreground);
+        if (content.label) canvas.text(content.icon.right() + 6, ui.textBaseline(canvas, body), label, foreground);
+    }
+
+    fn edgeHandle(self: *const App, panel: RecallPanel) Rect {
+        if (self.mode != .immersive or self.viewport_width < 2 * edge_gutter or self.viewport_height < 2 * edge_gutter) return .{};
+        const top = self.canvasTop();
+        const height = self.canvasBottom() - top;
+        const horizontal_length = @min(edge_handle_length, @max(0, self.viewport_width - 2 * edge_gutter));
+        const vertical_length = @min(edge_handle_length, height);
+        const left = @divTrunc(self.viewport_width - horizontal_length, 2);
+        const middle_top = top + @divTrunc(height - vertical_length, 2);
+        return switch (panel) {
+            .tools => .{ .left = left, .width = horizontal_length, .height = edge_gutter },
+            .document => .{ .left = left, .top = self.viewport_height - edge_gutter, .width = horizontal_length, .height = edge_gutter },
+            .layers, .history => .{ .left = if (panel == .layers) 0 else self.viewport_width - edge_gutter, .top = middle_top, .width = edge_gutter, .height = vertical_length },
+            else => .{},
+        };
+    }
+
+    fn drawEdgeHandles(self: *const App, canvas: anytype) void {
+        if (self.mode != .immersive) return;
+        for (edge_panels) |panel| {
+            const bounds = self.edgeHandle(panel);
+            if (bounds.width == 0 or bounds.height == 0) continue;
+            const highlighted = self.panel == panel or (!self.dragging and bounds.contains(self.pointer_x, self.pointer_y));
+            const line: Rect = if (panel == .layers or panel == .history)
+                .{ .left = bounds.left + 2, .top = bounds.top, .width = 3, .height = bounds.height }
+            else
+                .{ .left = bounds.left, .top = bounds.top + 2, .width = bounds.width, .height = 3 };
+            ui.rounded(canvas, line, 2, if (highlighted) theme.accent else theme.active_outline);
         }
     }
 
@@ -721,16 +784,17 @@ pub const App = struct {
     fn drawStatus(self: *const App, canvas: anytype) void {
         const top = self.statusTop();
         const info_top = @max(top, canvas.height - status_info_height);
-        const baseline = ui.textBaseline(canvas, .{ .top = info_top, .height = canvas.height - info_top });
+        const info_height = canvas.height - info_top - if (self.mode == .immersive) @as(i32, edge_gutter) else 0;
+        const baseline = ui.textBaseline(canvas, .{ .top = info_top, .height = info_height });
         canvas.fill(0, top, canvas.width, canvas.height - top, theme.rail);
         canvas.fill(0, top, canvas.width, 1, theme.divider);
-        if (canvas.height - info_top < 20) return;
+        if (info_height < 20) return;
         var buffer: [128]u8 = undefined;
         const zoom = std.fmt.bufPrint(&buffer, "{d:.0}%", .{self.zoom * 100}) catch "";
         const zoom_left = canvas.width - 12 - canvas.textWidth(zoom);
         if (zoom_left >= 12) canvas.text(zoom_left, baseline, zoom, theme.accent);
         const show_unsaved = self.dirty and zoom_left >= 56;
-        if (show_unsaved) icons.draw(canvas, .unsaved, 12, info_top + 7, 14, theme.accent);
+        if (show_unsaved) icons.draw(canvas, .unsaved, 12, info_top + @divTrunc(info_height - 14, 2), 14, theme.accent);
         const summary_left: i32 = if (show_unsaved) 32 else 12;
         const summary_width = zoom_left - summary_left - 12;
         const full_summary = std.fmt.bufPrint(&buffer, "{d} x {d}   /   {s} {d}/{d}", .{ self.image_width, self.image_height, canvas.labelText(self.text(.layer), Catalog.english(.layer)), self.layer_position + 1, self.layer_count }) catch "";
@@ -784,7 +848,8 @@ pub const App = struct {
                 else => control.label orelse return,
             };
             const label = canvas.labelText(self.text(message), Catalog.english(message));
-            if (control.action != .cycle_path and control.label != null and controlContent(control.bounds, canvas.textWidth(label)).label) return;
+            const compact_timeline = control.action == .timeline and self.dockHeight() == dock_handle_height;
+            if (!compact_timeline and control.action != .cycle_path and control.label != null and controlContent(control.bounds, canvas.textWidth(label)).label) return;
             const width = @min(canvas.width - 30, canvas.textWidth(label)) + 18;
             const bounds = self.hintBounds(control.bounds, width, from_panel) orelse return;
             if (bounds.top >= self.statusTop()) canvas.fill(0, self.statusTop() + 1, canvas.width, status_detail_height - 1, theme.rail);
@@ -852,9 +917,10 @@ pub const App = struct {
         const image_top = self.imageTop() + @as(i32, @intFromFloat(self.pan_y));
         const image_right = image_left + @as(i32, @intFromFloat(@as(f64, @floatFromInt(self.image_width)) * self.zoom));
         const image_bottom = image_top + @as(i32, @intFromFloat(@as(f64, @floatFromInt(self.image_height)) * self.zoom));
-        const left = @max(0, image_left);
+        const gutter = if (self.mode == .immersive) @as(i32, edge_gutter) else 0;
+        const left = @max(gutter, image_left);
         const top = @max(self.canvasTop(), image_top);
-        const right = @min(self.viewport_width, image_right);
+        const right = @min(self.viewport_width - gutter, image_right);
         const bottom = @min(self.canvasBottom(), image_bottom);
         return .{ .left = left, .top = top, .width = @max(0, right - left), .height = @max(0, bottom - top) };
     }
@@ -1180,7 +1246,7 @@ pub const App = struct {
             .cycle_path => self.path_mode != .direct,
             .swatch => |index| self.color == palette[index],
             .pin => self.panel_pinned,
-            .timeline => self.timeline_open,
+            .timeline => self.dockHeight() == dock_expanded_height,
             .onion => self.onion_enabled,
             .playback => self.playback_at != null,
             .frame => |frame| control.label == null and frame == self.active_frame,
@@ -1345,7 +1411,10 @@ pub const App = struct {
         if (self.panel == .none or self.panel_pinned or self.panel_hold or self.hex_editing or self.color_drag != null) return;
         const controls = self.toolbar();
         const action = controls.hit(horizontal, vertical);
+        const dock = self.dockControls();
+        const dock_action = dock.hit(horizontal, vertical);
         if (self.panelContains(horizontal, vertical) or self.edgePanel(horizontal, vertical) == self.panel or
+            (dock_action != null and dock_action.? == .timeline) or
             (action != null and action.? == .panel and action.?.panel == self.panel))
         {
             self.panel_close_at = null;
@@ -1356,7 +1425,7 @@ pub const App = struct {
 
     fn edgePanel(self: *const App, horizontal: i32, vertical: i32) RecallPanel {
         if (horizontal < 0 or vertical < 0 or horizontal >= self.viewport_width or vertical >= self.viewport_height) return .none;
-        return if (horizontal < 8) .layers else if (horizontal >= self.viewport_width - 8) .history else if (vertical < 8) .tools else if (vertical >= self.viewport_height - 8) .document else .none;
+        return if (horizontal < edge_gutter) .layers else if (horizontal >= self.viewport_width - edge_gutter) .history else if (vertical < edge_gutter) .tools else if (vertical >= self.viewport_height - edge_gutter) .document else .none;
     }
 
     fn panelHeight(self: *const App) i32 {
@@ -1510,8 +1579,8 @@ pub const App = struct {
                 self.command(json);
             },
             .timeline => {
+                self.timeline_open = self.dockHeight() != dock_expanded_height;
                 self.closePanel();
-                self.timeline_open = !self.timeline_open;
                 if (!self.timeline_open) self.stopPlayback();
             },
             .frame => |frame| {
@@ -1665,6 +1734,12 @@ pub const App = struct {
         if (dock.hit(horizontal, vertical)) |action| {
             self.activate(action);
             return;
+        }
+        for (edge_panels) |panel| {
+            if (self.edgeHandle(panel).contains(horizontal, vertical)) {
+                self.activate(.{ .panel = panel });
+                return;
+            }
         }
         if (!self.panel_pinned) self.closePanel();
         if (!self.documentClip().contains(horizontal, vertical)) return;
@@ -2167,6 +2242,73 @@ test "minimum workspace can draw across frames and manage a joined layer" {
     }
 }
 
+test "compact timeline handle opens frames beside even a pinned drawer" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.resize(ui.min_window_width, ui.min_window_height);
+    app.mode = .studio;
+    app.showPanel(.colors);
+    try std.testing.expectEqual(dock_handle_height, app.dockHeight());
+    const controls = app.dockControls();
+    try std.testing.expectEqual(1, controls.count);
+    const handle = controls.items()[0].bounds;
+    try std.testing.expectEqual(app.viewport_width, handle.left + handle.right());
+    try std.testing.expectEqual(app.statusTop(), handle.bottom());
+    try std.testing.expect(!handle.overlaps(app.documentClip()) and !handle.overlaps(app.panelBounds()));
+    app.panel_close_at = 1;
+    _ = app.move(handle.left + 1, handle.top + 1);
+    try std.testing.expectEqual(@as(?i64, null), app.panel_close_at);
+    try testClick(&app, app.panelControls(app.panelBounds()), .pin);
+    try std.testing.expect(app.panel_pinned);
+    try testClick(&app, controls, .timeline);
+    try std.testing.expectEqual(dock_expanded_height, app.dockHeight());
+    try std.testing.expectEqual(RecallPanel.none, app.panel);
+    try std.testing.expect(!app.dragging and !app.dirty);
+
+    app.showPersistentPanel(.colors);
+    try std.testing.expectEqual(dock_handle_height, app.dockHeight());
+    try testClick(&app, app.dockControls(), .timeline);
+    try std.testing.expectEqual(dock_expanded_height, app.dockHeight());
+    app.key('T', false);
+    try std.testing.expectEqual(dock_row_height, app.dockHeight());
+    app.key('T', false);
+    try std.testing.expectEqual(dock_expanded_height, app.dockHeight());
+    try testClick(&app, app.dockControls(), .timeline);
+    try std.testing.expectEqual(dock_row_height, app.dockHeight());
+}
+
+test "immersive edge handles recall drawers without painting at the window edge" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    for ([_]i32{ ui.min_window_width, 1100 }) |width| {
+        app.resize(width, ui.min_window_height);
+        app.pan_x = -300;
+        for (edge_panels) |panel| {
+            app.closePanel();
+            const bounds = app.edgeHandle(panel);
+            try std.testing.expect(bounds.left >= 0 and bounds.right() <= width);
+            try std.testing.expect(bounds.top >= 0 and bounds.bottom() <= app.viewport_height);
+            try std.testing.expect(!bounds.overlaps(app.documentClip()));
+            for (app.toolbar().items()) |control| try std.testing.expect(!bounds.overlaps(control.bounds));
+            for (app.dockControls().items()) |control| try std.testing.expect(!bounds.overlaps(control.bounds));
+            const horizontal = bounds.left + @divTrunc(bounds.width, 2);
+            const vertical = bounds.top + @divTrunc(bounds.height, 2);
+            _ = app.move(horizontal, vertical);
+            try std.testing.expectEqual(panel, app.panel);
+            const hovered_bounds = app.edgeHandle(panel);
+            try std.testing.expect(hovered_bounds.contains(horizontal, vertical));
+            try std.testing.expect(!hovered_bounds.overlaps(app.panelBounds()));
+            app.down(horizontal, vertical);
+            try std.testing.expectEqual(panel, app.panel);
+            try std.testing.expect(app.panel_hold and !app.dragging and !app.dirty);
+            app.down(horizontal, vertical);
+            try std.testing.expectEqual(RecallPanel.none, app.panel);
+        }
+    }
+    app.mode = .studio;
+    for (edge_panels) |panel| try std.testing.expectEqual(Rect{}, app.edgeHandle(panel));
+}
+
 test "native line commits the dragged endpoints in both directions" {
     var app = try App.init(std.testing.io);
     defer app.deinit();
@@ -2298,7 +2440,7 @@ test "brush and eraser previews follow zoomed diameter inside the canvas" {
     const clip = app.documentClip();
     try std.testing.expectEqual(@as(i32, 16), clip.left);
     try std.testing.expectEqual(@as(i32, app.canvasTop()), clip.top);
-    try std.testing.expectEqual(@as(i32, 624), clip.width);
+    try std.testing.expectEqual(app.viewport_width - edge_gutter, clip.right());
     try std.testing.expectEqual(@as(i32, 348), clip.height);
 
     _ = app.move(16, app.canvasTop() + 40);

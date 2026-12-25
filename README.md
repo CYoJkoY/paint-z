@@ -70,8 +70,9 @@ selected button is reserved for the wheel while immersive mode is active.
 confirms and `Esc` cancels.
 
 Click a top-bar entry to open its drawer; click it again or use the drawer's
-close button to hide it. In immersive mode, the original edge shortcuts also
-work: left for layers, right for history, top for tools and bottom for document.
+close button to hide it. In immersive mode, hover at an edge or click its thin
+marker: left for layers, right for history, top for tools and bottom for document.
+Clicking a marker keeps the drawer open until you dismiss it.
 An edge-opened drawer dismisses 220 ms after the pointer leaves. Click the pin
 or press `F10` to keep the drawer open while drawing. Click outside an unpinned
 drawer to dismiss it, or press `Esc`. `C` toggles colors in immersive mode.
@@ -136,8 +137,10 @@ test.
 
 ### Animation and layers
 
-- Click **Timeline** or press `T`. Add a blank frame or duplicate the current
-  one; select a numbered frame to draw on its own layer stack. Set each frame's
+- Click **Timeline** at the bottom of the workspace, or press `T`. If a drawer
+  leaves too little room for the dock, click the small timeline icon above the
+  status bar to open it. Add a blank frame or duplicate the current one; select
+  a numbered frame to draw on its own layer stack. Set each frame's
   duration in milliseconds (multiples of 10). Press Space to play or pause.
 - Turn on **Onion skin** to see the previous frame in pink and the next in
   blue behind transparent areas of the current frame. These guides are not
