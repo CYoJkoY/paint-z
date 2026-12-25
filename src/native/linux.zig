@@ -1,4 +1,6 @@
 const std = @import("std");
+const Catalog = @import("localization.zig");
+const ui = @import("ui.zig");
 const Display = opaque {};
 const Visual = opaque {};
 const Image = opaque {};
@@ -25,19 +27,25 @@ const X11 = struct {
     XCreateSimpleWindow: *const fn (*Display, Window, c_int, c_int, c_uint, c_uint, c_uint, c_ulong, c_ulong) callconv(.c) Window,
     XDestroyWindow: *const fn (*Display, Window) callconv(.c) c_int,
     XStoreName: *const fn (*Display, Window, [*:0]const u8) callconv(.c) c_int,
+    XChangeProperty: *const fn (*Display, Window, c_ulong, c_ulong, c_int, c_int, [*]const u8, c_int) callconv(.c) c_int,
     XSelectInput: *const fn (*Display, Window, c_long) callconv(.c) c_int,
     XMapWindow: *const fn (*Display, Window) callconv(.c) c_int,
     XCreateGC: *const fn (*Display, Window, c_ulong, ?*anyopaque) callconv(.c) GC,
     XFreeGC: *const fn (*Display, GC) callconv(.c) c_int,
     XSetForeground: *const fn (*Display, GC, c_ulong) callconv(.c) c_int,
+    XSetGraphicsExposures: *const fn (*Display, GC, c_int) callconv(.c) c_int,
     XFillRectangle: *const fn (*Display, Window, GC, c_int, c_int, c_uint, c_uint) callconv(.c) c_int,
     XDrawLine: *const fn (*Display, Window, GC, c_int, c_int, c_int, c_int) callconv(.c) c_int,
     XDrawArc: *const fn (*Display, Window, GC, c_int, c_int, c_uint, c_uint, c_int, c_int) callconv(.c) c_int,
     XDrawString: *const fn (*Display, Window, GC, c_int, c_int, [*]const u8, c_int) callconv(.c) c_int,
+    XCreatePixmap: *const fn (*Display, Window, c_uint, c_uint, c_uint) callconv(.c) Window,
+    XFreePixmap: *const fn (*Display, Window) callconv(.c) c_int,
+    XCopyArea: *const fn (*Display, Window, Window, GC, c_int, c_int, c_uint, c_uint, c_int, c_int) callconv(.c) c_int,
     XCreateFontSet: *const fn (*Display, [*:0]const u8, *?[*][*:0]u8, *c_int, *?[*:0]u8) callconv(.c) ?FontSet,
     XFreeStringList: *const fn ([*][*:0]u8) callconv(.c) void,
     XFreeFontSet: *const fn (*Display, FontSet) callconv(.c) void,
     Xutf8DrawString: *const fn (*Display, Window, FontSet, GC, c_int, c_int, [*]const u8, c_int) callconv(.c) void,
+    Xutf8TextEscapement: *const fn (FontSet, [*]const u8, c_int) callconv(.c) c_int,
     XSetClipRectangles: *const fn (*Display, GC, c_int, c_int, [*]const Rectangle, c_int, c_int) callconv(.c) c_int,
     XSetClipMask: *const fn (*Display, GC, c_ulong) callconv(.c) c_int,
     XCreateImage: *const fn (*Display, *Visual, c_uint, c_int, c_int, ?[*]u8, c_uint, c_uint, c_int, c_int) callconv(.c) ?*Image,
@@ -64,19 +72,25 @@ const X11 = struct {
         result.XCreateSimpleWindow = result.library.lookup(@TypeOf(result.XCreateSimpleWindow), "XCreateSimpleWindow\x00") orelse return error.MissingX11Symbol;
         result.XDestroyWindow = result.library.lookup(@TypeOf(result.XDestroyWindow), "XDestroyWindow\x00") orelse return error.MissingX11Symbol;
         result.XStoreName = result.library.lookup(@TypeOf(result.XStoreName), "XStoreName\x00") orelse return error.MissingX11Symbol;
+        result.XChangeProperty = result.library.lookup(@TypeOf(result.XChangeProperty), "XChangeProperty\x00") orelse return error.MissingX11Symbol;
         result.XSelectInput = result.library.lookup(@TypeOf(result.XSelectInput), "XSelectInput\x00") orelse return error.MissingX11Symbol;
         result.XMapWindow = result.library.lookup(@TypeOf(result.XMapWindow), "XMapWindow\x00") orelse return error.MissingX11Symbol;
         result.XCreateGC = result.library.lookup(@TypeOf(result.XCreateGC), "XCreateGC\x00") orelse return error.MissingX11Symbol;
         result.XFreeGC = result.library.lookup(@TypeOf(result.XFreeGC), "XFreeGC\x00") orelse return error.MissingX11Symbol;
         result.XSetForeground = result.library.lookup(@TypeOf(result.XSetForeground), "XSetForeground\x00") orelse return error.MissingX11Symbol;
+        result.XSetGraphicsExposures = result.library.lookup(@TypeOf(result.XSetGraphicsExposures), "XSetGraphicsExposures\x00") orelse return error.MissingX11Symbol;
         result.XFillRectangle = result.library.lookup(@TypeOf(result.XFillRectangle), "XFillRectangle\x00") orelse return error.MissingX11Symbol;
         result.XDrawLine = result.library.lookup(@TypeOf(result.XDrawLine), "XDrawLine\x00") orelse return error.MissingX11Symbol;
         result.XDrawArc = result.library.lookup(@TypeOf(result.XDrawArc), "XDrawArc\x00") orelse return error.MissingX11Symbol;
         result.XDrawString = result.library.lookup(@TypeOf(result.XDrawString), "XDrawString\x00") orelse return error.MissingX11Symbol;
+        result.XCreatePixmap = result.library.lookup(@TypeOf(result.XCreatePixmap), "XCreatePixmap\x00") orelse return error.MissingX11Symbol;
+        result.XFreePixmap = result.library.lookup(@TypeOf(result.XFreePixmap), "XFreePixmap\x00") orelse return error.MissingX11Symbol;
+        result.XCopyArea = result.library.lookup(@TypeOf(result.XCopyArea), "XCopyArea\x00") orelse return error.MissingX11Symbol;
         result.XCreateFontSet = result.library.lookup(@TypeOf(result.XCreateFontSet), "XCreateFontSet\x00") orelse return error.MissingX11Symbol;
         result.XFreeStringList = result.library.lookup(@TypeOf(result.XFreeStringList), "XFreeStringList\x00") orelse return error.MissingX11Symbol;
         result.XFreeFontSet = result.library.lookup(@TypeOf(result.XFreeFontSet), "XFreeFontSet\x00") orelse return error.MissingX11Symbol;
         result.Xutf8DrawString = result.library.lookup(@TypeOf(result.Xutf8DrawString), "Xutf8DrawString\x00") orelse return error.MissingX11Symbol;
+        result.Xutf8TextEscapement = result.library.lookup(@TypeOf(result.Xutf8TextEscapement), "Xutf8TextEscapement\x00") orelse return error.MissingX11Symbol;
         result.XSetClipRectangles = result.library.lookup(@TypeOf(result.XSetClipRectangles), "XSetClipRectangles\x00") orelse return error.MissingX11Symbol;
         result.XSetClipMask = result.library.lookup(@TypeOf(result.XSetClipMask), "XSetClipMask\x00") orelse return error.MissingX11Symbol;
         result.XCreateImage = result.library.lookup(@TypeOf(result.XCreateImage), "XCreateImage\x00") orelse return error.MissingX11Symbol;
@@ -111,14 +125,18 @@ const Canvas = struct {
 
     pub fn text(self: Canvas, left: i32, baseline: i32, value: []const u8, color: u32) void {
         _ = self.api.XSetForeground(self.display, self.gc, color);
-        _ = self.api.XDrawString(self.display, self.window, self.gc, left, baseline, value.ptr, @intCast(value.len));
+        if (self.label_font) |font| {
+            self.api.Xutf8DrawString(self.display, self.window, font, self.gc, left, baseline, value.ptr, @intCast(value.len));
+        } else _ = self.api.XDrawString(self.display, self.window, self.gc, left, baseline, value.ptr, @intCast(value.len));
     }
 
-    pub fn label(self: Canvas, left: i32, baseline: i32, value: []const u8, fallback: []const u8, color: u32) void {
-        if (self.label_font) |font| {
-            _ = self.api.XSetForeground(self.display, self.gc, color);
-            self.api.Xutf8DrawString(self.display, self.window, font, self.gc, left, baseline, value.ptr, @intCast(value.len));
-        } else self.text(left, baseline, fallback, color);
+    pub fn textWidth(self: Canvas, value: []const u8) i32 {
+        if (self.label_font) |font| return self.api.Xutf8TextEscapement(font, value.ptr, @intCast(value.len));
+        return @intCast(8 * value.len);
+    }
+
+    pub fn labelText(self: Canvas, value: []const u8, fallback: []const u8) []const u8 {
+        return if (self.label_font == null or value.len == 0) fallback else value;
     }
 
     pub fn line(self: Canvas, start_x: i32, start_y: i32, end_x: i32, end_y: i32, color: u32) void {
@@ -142,9 +160,9 @@ const Canvas = struct {
 
     pub fn image(self: Canvas, left: i32, top: i32, width: u32, height: u32, zoom: f64, pixels: []const u32) void {
         const start_x = @max(0, left);
-        const start_y = @max(48, top);
+        const start_y = @max(0, top);
         const end_x = @min(self.width, left + @as(i32, @intFromFloat(@as(f64, @floatFromInt(width)) * zoom)));
-        const end_y = @min(self.height - 32, top + @as(i32, @intFromFloat(@as(f64, @floatFromInt(height)) * zoom)));
+        const end_y = @min(self.height, top + @as(i32, @intFromFloat(@as(f64, @floatFromInt(height)) * zoom)));
         if (end_x <= start_x or end_y <= start_y) return;
         const columns: usize = @intCast(end_x - start_x);
         const rows: usize = @intCast(end_y - start_y);
@@ -162,7 +180,20 @@ const Canvas = struct {
         defer _ = self.api.XDestroyImage(native);
         _ = self.api.XPutImage(self.display, self.window, self.gc, native, 0, 0, start_x, start_y, @intCast(columns), @intCast(rows));
     }
+
+    fn render(self: Canvas, app: anytype, window: Window) void {
+        app.draw(self);
+        _ = self.api.XCopyArea(self.display, self.window, window, self.gc, 0, 0, @intCast(self.width), @intCast(self.height), 0, 0);
+        _ = self.api.XSync(self.display, 0);
+    }
 };
+
+pub fn preferredLocale(environment: *const std.process.Environ.Map, _: []u8) []const u8 {
+    for ([_][]const u8{ "LC_ALL", "LC_MESSAGES", "LANG" }) |key| {
+        if (environment.get(key)) |value| if (value.len != 0) return value;
+    }
+    return "en";
+}
 
 pub fn run(app: anytype, smoke: bool) !void {
     var api = try X11.open();
@@ -171,32 +202,37 @@ pub fn run(app: anytype, smoke: bool) !void {
     defer _ = api.XCloseDisplay(display);
     const screen = api.XDefaultScreen(display);
     if (api.XDefaultDepth(display, screen) != 24) return error.UnsupportedDisplayDepth;
-    const window = api.XCreateSimpleWindow(display, api.XRootWindow(display, screen), 0, 0, 1100, 820, 0, 0, 0x252b35);
+    const window = api.XCreateSimpleWindow(display, api.XRootWindow(display, screen), 0, 0, 1100, 820, 0, 0, ui.color.backdrop);
     if (window == 0) return error.CreateWindowFailed;
     defer _ = api.XDestroyWindow(display, window);
     const gc = api.XCreateGC(display, window, 0, null);
     defer _ = api.XFreeGC(display, gc);
+    _ = api.XSetGraphicsExposures(display, gc, 0);
     var delete_atom = api.XInternAtom(display, "WM_DELETE_WINDOW", 0);
     _ = api.XSetWMProtocols(display, window, @ptrCast(&delete_atom), 1);
-    _ = api.XStoreName(display, window, "paint-z | Native Zig workspace");
+    const legacy_title = comptime Catalog.english(.window_title) ++ "";
+    _ = api.XStoreName(display, window, legacy_title);
+    const title = app.text(.window_title);
+    const title_property = api.XInternAtom(display, "_NET_WM_NAME", 0);
+    const utf8_string = api.XInternAtom(display, "UTF8_STRING", 0);
+    _ = api.XChangeProperty(display, window, title_property, utf8_string, 8, 0, title.ptr, @intCast(title.len));
     _ = api.XSelectInput(display, window, 1 | 4 | 8 | 32 | 64 | 32768 | 131072 | 2097152);
     _ = api.XMapWindow(display, window);
     var missing: ?[*][*:0]u8 = null;
     var missing_count: c_int = 0;
     var replacement: ?[*:0]u8 = null;
-    const font = if (std.c.setlocale(.CTYPE, "zh_CN.UTF-8") != null)
+    const font = if (std.c.setlocale(.CTYPE, "C.UTF-8") != null or
+        std.c.setlocale(.CTYPE, "en_US.UTF-8") != null or std.c.setlocale(.CTYPE, "") != null)
         api.XCreateFontSet(display, "-*-*-medium-r-normal--14-*-*-*-*-*-*-*", &missing, &missing_count, &replacement)
     else
         null;
     _ = std.c.setlocale(.CTYPE, "");
     if (missing) |list| api.XFreeStringList(list);
     defer if (font) |loaded| api.XFreeFontSet(display, loaded);
-    var canvas: Canvas = .{ .api = &api, .display = display, .window = window, .screen = screen, .gc = gc, .label_font = if (missing_count == 0) font else null };
+    var canvas: Canvas = .{ .api = &api, .display = display, .window = api.XCreatePixmap(display, window, 1100, 820, 24), .screen = screen, .gc = gc, .label_font = if (missing_count == 0) font else null };
+    defer _ = api.XFreePixmap(display, canvas.window);
     while (!app.quit) {
-        if (app.expirePanel()) {
-            app.draw(canvas);
-            _ = api.XSync(display, 0);
-        }
+        if (app.expirePanel()) canvas.render(app, window);
         if (app.panelDelay()) |delay| {
             if (api.XPending(display) == 0) {
                 var connection = [_]std.c.pollfd{.{ .fd = api.XConnectionNumber(display), .events = std.c.POLL.IN, .revents = 0 }};
@@ -253,8 +289,13 @@ pub fn run(app: anytype, smoke: bool) !void {
             8 => app.pointerLeft(),
             10 => app.cancelStroke(),
             22 => {
-                canvas.width = @min(16000, event.configure.width);
-                canvas.height = @min(16000, event.configure.height);
+                const width = @min(16000, event.configure.width);
+                const height = @min(16000, event.configure.height);
+                if (width == canvas.width and height == canvas.height) continue;
+                _ = api.XFreePixmap(display, canvas.window);
+                canvas.window = api.XCreatePixmap(display, window, @intCast(width), @intCast(height), 24);
+                canvas.width = width;
+                canvas.height = height;
                 app.resize(canvas.width, canvas.height);
             },
             33 => if (@as(c_ulong, @bitCast(event.client.data[0])) == delete_atom) {
@@ -262,8 +303,7 @@ pub fn run(app: anytype, smoke: bool) !void {
             },
             else => {},
         }
-        app.draw(canvas);
-        _ = api.XSync(display, 0);
+        canvas.render(app, window);
         if (smoke) return;
     }
 }

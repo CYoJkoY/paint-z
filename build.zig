@@ -47,7 +47,8 @@ pub fn build(builder: *std.Build) void {
             .imports = &.{ .{ .name = "paintz", .module = core }, .{ .name = "frontend", .module = frontend_module }, .{ .name = "build_options", .module = build_options.createModule() } },
         }),
     });
-    builder.installArtifact(library);
+    const install_library = builder.addInstallArtifact(library, .{});
+    builder.getInstallStep().dependOn(&install_library.step);
     builder.installFile("include/paint-z.h", "include/paint-z.h");
     const abi_test = builder.addExecutable(.{ .name = "c-abi-test", .root_module = builder.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }) });
     abi_test.root_module.addCSourceFile(.{ .file = builder.path("tests/c_api.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
@@ -67,6 +68,28 @@ pub fn build(builder: *std.Build) void {
         .link_libc = true,
         .imports = &.{.{ .name = "paint_z_api", .module = api_translate.createModule() }},
     });
+    const generator_module = builder.createModule(.{
+        .root_source_file = builder.path("src/native/localization_generator.zig"),
+        .target = builder.graph.host,
+        .optimize = .safe,
+    });
+    const generator = builder.addRunArtifact(builder.addExecutable(.{
+        .name = "paint-z-localization",
+        .root_module = generator_module,
+    }));
+    generator.addFileArg(builder.path("src/native/messages.csv"));
+    const english = generator.addOutputFileArg("messages.zig");
+    const translations = generator.addOutputDirectoryArg("translations");
+    gui_module.addImport("messages", builder.createModule(.{ .root_source_file = english }));
+    const install_translations = builder.addInstallDirectory(.{
+        .source_dir = translations,
+        .install_dir = .bin,
+        .install_subdir = "translations",
+    });
+    builder.getInstallStep().dependOn(&install_translations.step);
+    builder.step("translations", "Generate and install the native language packs").dependOn(&install_translations.step);
+    const generator_tests = builder.addRunArtifact(builder.addTest(.{ .root_module = generator_module }));
+    test_step.dependOn(&generator_tests.step);
     if (target.result.os.tag == .windows) {
         const win32_translate = builder.addTranslateC(.{
             .root_source_file = builder.path("src/native/win32.h"),
@@ -86,17 +109,28 @@ pub fn build(builder: *std.Build) void {
         .windows => {
             gui.root_module.linkSystemLibrary("user32", .{});
             gui.root_module.linkSystemLibrary("gdi32", .{});
+            gui.root_module.linkSystemLibrary("dwmapi", .{});
+            gui.root_module.addWin32ResourceFile(.{ .file = builder.path("src/native/windows.rc") });
         },
         .linux => gui.root_module.addRPathSpecial("$ORIGIN/../lib"),
         else => @panic("The native UI supports Windows and Linux only"),
     }
-    builder.installArtifact(gui);
+    const install_gui = builder.addInstallArtifact(gui, .{});
+    install_gui.step.dependOn(&install_library.step);
+    builder.getInstallStep().dependOn(&install_gui.step);
     const gui_tests = builder.addRunArtifact(builder.addTest(.{ .root_module = gui_module }));
     test_step.dependOn(&gui_tests.step);
-    const gui_run = builder.addRunArtifact(gui);
+    const installed_gui: std.Build.LazyPath = .{ .relative = .{ .base = .install_bin, .sub_path = gui.out_filename } };
+    const gui_run = std.Build.Step.Run.create(builder, "run installed paint-z-gui");
+    gui_run.addFileArg(installed_gui);
+    gui_run.step.dependOn(&install_gui.step);
+    gui_run.step.dependOn(&install_translations.step);
     gui_run.addPassthruArgs();
     builder.step("gui", "Run the native painting workspace").dependOn(&gui_run.step);
-    const smoke = builder.addRunArtifact(gui);
+    const smoke = std.Build.Step.Run.create(builder, "smoke test installed paint-z-gui");
+    smoke.addFileArg(installed_gui);
     smoke.addArg("--smoke-test");
+    smoke.step.dependOn(&install_gui.step);
+    smoke.step.dependOn(&install_translations.step);
     builder.step("smoke", "Exercise the native UI and shared library without a display").dependOn(&smoke.step);
 }
