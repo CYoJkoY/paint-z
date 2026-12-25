@@ -5,6 +5,7 @@ const icons = @import("icons.zig");
 const ui = @import("ui.zig");
 const picker = @import("color_picker.zig");
 const stroke_input = @import("stroke_input.zig");
+const motion = @import("motion.zig");
 const Rect = ui.Rect;
 const theme = ui.color;
 const Catalog = @import("localization.zig");
@@ -71,7 +72,35 @@ const tool_row_step = 24;
 const tool_columns = 4;
 const tool_grid_height: i32 = ((tool_entries.len + tool_columns - 1) / tool_columns) * tool_row_step;
 const tool_header_height = 44;
-const Dialog = enum { none, open, save, confirm_new, confirm_open, confirm_quit };
+const Dialog = enum { none, open, save, export_gif, export_mp4, frame_duration, confirm_new, confirm_open, confirm_quit };
+const Blend = enum {
+    normal,
+    multiply,
+    additive,
+    color_burn,
+    color_dodge,
+    reflect,
+    glow,
+    overlay,
+    difference,
+    negation,
+    lighten,
+    darken,
+    screen,
+    xor,
+    hard_light,
+    soft_light,
+    exclusion,
+    subtract,
+    divide,
+    linear_burn,
+
+    fn label(self: Blend) Key {
+        return switch (self) {
+            inline else => |mode| @field(Key, "blend_" ++ @tagName(mode)),
+        };
+    }
+};
 const dialog_line_height = 20;
 const dialog_button_height = 2 * status_line_height;
 const palette = [_]u32{ 0x202020ff, 0xffffffff, 0xe34a4aff, 0xf39430ff, 0xf2d04fff, 0x44b86aff, 0x38b9cfff, 0x447ae0ff, 0x9854cfff, 0xe55d9bff };
@@ -175,6 +204,23 @@ const Action = union(enum) {
     add_layer,
     previous_layer,
     next_layer,
+    duplicate_layer,
+    layer_visibility,
+    merge_up,
+    merge_down,
+    split_layer,
+    blend_previous,
+    blend_next,
+    timeline,
+    frame: usize,
+    new_frame,
+    duplicate_frame,
+    delete_frame,
+    playback,
+    onion,
+    frame_duration,
+    export_gif,
+    export_mp4,
     smaller,
     larger,
     mode,
@@ -266,6 +312,26 @@ pub const App = struct {
     status_key: ?Key = .hud_shortcuts,
     active_layer: usize = 0,
     layer_count: usize = 1,
+    layer_position: usize = 0,
+    previous_layer: ?usize = null,
+    next_layer: ?usize = null,
+    layer_name: [192]u8 = undefined,
+    layer_name_len: usize = 0,
+    layer_visible: bool = true,
+    layer_joined: bool = false,
+    layer_blend: Blend = .normal,
+    can_join_up: bool = false,
+    can_join_down: bool = false,
+    layer_preview: [32 * 32]u32 = undefined,
+    preview_width: u32 = 0,
+    preview_height: u32 = 0,
+    timeline_open: bool = false,
+    onion_enabled: bool = false,
+    onion_background: []u32 = &.{},
+    active_frame: usize = 0,
+    frame_count: usize = 1,
+    frame_delays: [256]u16 = @splat(10),
+    playback_at: ?i64 = null,
     mode: WorkspaceMode = .immersive,
     panel: RecallPanel = .none,
     panel_pinned: bool = false,
@@ -294,6 +360,7 @@ pub const App = struct {
     fn deinit(self: *App) void {
         api.pz_destroy(self.context);
         allocator.free(self.image);
+        allocator.free(self.onion_background);
         self.path.deinit(allocator);
         self.save_path.deinit(allocator);
     }
@@ -319,6 +386,7 @@ pub const App = struct {
     }
 
     fn command(self: *App, json: []const u8) void {
+        self.stopPlayback();
         self.cancelStroke();
         if (self.check(api.pz_apply(self.context, json.ptr, json.len, null, 0))) {
             self.dirty = true;
@@ -327,6 +395,8 @@ pub const App = struct {
     }
 
     fn refresh(self: *App) void {
+        self.refreshWorkspace();
+        self.refreshOnion();
         if (!self.check(api.pz_render(self.context))) return;
         var length: usize = 0;
         const rgba = api.pz_result(self.context, &length);
@@ -342,40 +412,117 @@ pub const App = struct {
         self.image_width = api.pz_width(self.context);
         self.image_height = api.pz_height(self.context);
         for (self.image, 0..) |*pixel, index| {
-            pixel.* = displayPixel(rgba[index * 4 ..][0..4].*, index % self.image_width, index / self.image_width);
+            pixel.* = self.canvasPixel(rgba[index * 4 ..][0..4].*, index % self.image_width, index / self.image_width);
         }
-        if (!self.dragging and api.pz_state(self.context) != 0) {
-            const state = api.pz_result(self.context, &length);
-            const parsed = std.json.parseFromSlice(std.json.Value, allocator, state[0..length], .{ .allocate = .alloc_always }) catch {
-                self.status_key = .status_invalid_state;
-                return;
-            };
-            defer parsed.deinit();
-            const active = parsed.value.object.get("active") orelse {
-                self.status_key = .status_invalid_state;
-                return;
-            };
-            const layers = parsed.value.object.get("layers") orelse {
-                self.status_key = .status_invalid_state;
-                return;
-            };
-            if (active != .integer or active.integer < 0 or layers != .array) {
-                self.status_key = .status_invalid_state;
-                return;
+    }
+
+    fn refreshWorkspace(self: *App) void {
+        if (self.dragging or !self.check(api.pz_workspace_state(self.context))) return;
+        const Layer = struct { id: u32, parent: ?u32, name: []const u8, frame: usize, visible: bool, joined: bool, mode: Blend };
+        const State = struct {
+            active: usize,
+            frame: usize,
+            frame_delays: []const u16,
+            can_join_up: bool,
+            can_join_down: bool,
+            layers: []const Layer,
+        };
+        var length: usize = 0;
+        const bytes = api.pz_result(self.context, &length);
+        const parsed = std.json.parseFromSlice(State, allocator, bytes[0..length], .{ .ignore_unknown_fields = true }) catch {
+            self.status_key = .status_invalid_state;
+            return;
+        };
+        defer parsed.deinit();
+        const state = parsed.value;
+        self.active_layer = state.active;
+        self.active_frame = state.frame;
+        self.frame_count = state.frame_delays.len;
+        @memcpy(self.frame_delays[0..self.frame_count], state.frame_delays);
+        self.can_join_up = state.can_join_up;
+        self.can_join_down = state.can_join_down;
+        self.previous_layer = null;
+        self.next_layer = null;
+        self.layer_count = 0;
+        layers: for (state.layers, 0..) |layer, index| {
+            if (layer.frame != self.active_frame) continue;
+            var parent = layer.parent;
+            while (parent) |id| {
+                for (state.layers) |ancestor| {
+                    if (ancestor.id != id) continue;
+                    if (ancestor.joined and index != self.active_layer) continue :layers;
+                    parent = ancestor.parent;
+                    break;
+                } else break;
             }
-            self.active_layer = @intCast(active.integer);
-            self.layer_count = @max(1, layers.array.items.len);
+            if (index < self.active_layer) self.previous_layer = index;
+            if (index == self.active_layer) self.layer_position = self.layer_count;
+            if (index > self.active_layer and self.next_layer == null) self.next_layer = index;
+            self.layer_count += 1;
+        }
+        const layer = state.layers[self.active_layer];
+        self.layer_name_len = @min(self.layer_name.len, layer.name.len);
+        while (self.layer_name_len < layer.name.len and layer.name[self.layer_name_len] & 0xc0 == 0x80) self.layer_name_len -= 1;
+        @memcpy(self.layer_name[0..self.layer_name_len], layer.name[0..self.layer_name_len]);
+        self.layer_visible = layer.visible;
+        self.layer_joined = layer.joined;
+        self.layer_blend = layer.mode;
+        self.refreshLayerPreview();
+    }
+
+    fn refreshLayerPreview(self: *App) void {
+        self.preview_width = 0;
+        self.preview_height = 0;
+        if (api.pz_layer_thumbnail(self.context, self.active_layer, &self.preview_width, &self.preview_height) != 0) {
+            var length: usize = 0;
+            const rgba = api.pz_result(self.context, &length);
+            for (self.layer_preview[0 .. length / 4], 0..) |*pixel, index| {
+                pixel.* = displayPixel(rgba[index * 4 ..][0..4].*, index % self.preview_width, index / self.preview_width);
+            }
         }
     }
 
     fn displayPixel(rgba: [4]u8, horizontal: usize, vertical: usize) u32 {
-        const alpha: u32 = rgba[3];
         const checker: u32 = if ((horizontal / 12 + vertical / 12) % 2 == 0) 230 else 192;
-        const background = checker * (255 - alpha) + 127;
-        const red = (@as(u32, rgba[0]) * alpha + background) / 255;
-        const green = (@as(u32, rgba[1]) * alpha + background) / 255;
-        const blue = (@as(u32, rgba[2]) * alpha + background) / 255;
+        return overPixel(rgba, checker * 0x010101);
+    }
+
+    fn overPixel(rgba: [4]u8, background: u32) u32 {
+        const alpha: u32 = rgba[3];
+        const red = (@as(u32, rgba[0]) * alpha + ((background >> 16) & 255) * (255 - alpha) + 127) / 255;
+        const green = (@as(u32, rgba[1]) * alpha + ((background >> 8) & 255) * (255 - alpha) + 127) / 255;
+        const blue = (@as(u32, rgba[2]) * alpha + (background & 255) * (255 - alpha) + 127) / 255;
         return red << 16 | green << 8 | blue;
+    }
+
+    fn canvasPixel(self: *const App, rgba: [4]u8, horizontal: usize, vertical: usize) u32 {
+        if (self.onion_background.len == 0) return displayPixel(rgba, horizontal, vertical);
+        return overPixel(rgba, self.onion_background[vertical * self.image_width + horizontal]);
+    }
+
+    fn refreshOnion(self: *App) void {
+        const width = api.pz_width(self.context);
+        const height = api.pz_height(self.context);
+        const count = if (self.onion_enabled and self.frame_count > 1 and self.playback_at == null) @as(usize, width) * height else 0;
+        if (self.onion_background.len != count) {
+            allocator.free(self.onion_background);
+            self.onion_background = if (count == 0) &.{} else allocator.alloc(u32, count) catch &.{};
+        }
+        if (self.onion_background.len == 0) return;
+        for (self.onion_background, 0..) |*pixel, index| pixel.* = displayPixel(.{ 0, 0, 0, 0 }, index % width, index / width);
+        const neighbors = [_]struct { frame: ?usize, tint: [3]u8 }{
+            .{ .frame = if (self.active_frame + 1 < self.frame_count) self.active_frame + 1 else null, .tint = .{ 75, 134, 234 } },
+            .{ .frame = if (self.active_frame > 0) self.active_frame - 1 else null, .tint = .{ 232, 91, 118 } },
+        };
+        for (neighbors) |neighbor| {
+            const frame = neighbor.frame orelse continue;
+            if (api.pz_render_frame(self.context, frame) == 0) continue;
+            const rgba = api.pz_result(self.context, null);
+            for (self.onion_background, 0..) |*pixel, index| {
+                const alpha = rgba[index * 4 + 3] / 4;
+                if (alpha != 0) pixel.* = overPixel(neighbor.tint ++ [1]u8{alpha}, pixel.*);
+            }
+        }
     }
 
     fn updateStrokePreview(self: *App) bool {
@@ -392,7 +539,7 @@ pub const App = struct {
                 const horizontal = left + column;
                 const vertical = top + row;
                 const index = (row * width + column) * 4;
-                self.image[vertical * self.image_width + horizontal] = displayPixel(rgba[index..][0..4].*, horizontal, vertical);
+                self.image[vertical * self.image_width + horizontal] = self.canvasPixel(rgba[index..][0..4].*, horizontal, vertical);
             }
         }
         return true;
@@ -403,6 +550,7 @@ pub const App = struct {
         self.drawDocument(canvas);
         self.drawToolbar(canvas);
         self.drawStatus(canvas);
+        self.drawAnimationDock(canvas);
         if (self.panel != .none and !self.radial_open and self.dialog == .none) self.drawRecallPanel(canvas);
         self.drawControlHint(canvas);
         if (self.radial_open) self.drawRadial(canvas);
@@ -418,12 +566,85 @@ pub const App = struct {
         return @max(0, self.viewport_height - status_info_height - detail);
     }
 
+    fn canvasBottom(self: *const App) i32 {
+        return @max(self.canvasTop(), self.statusTop() - self.dockHeight());
+    }
+
+    fn dockHeight(self: *const App) i32 {
+        const available_height = self.statusTop() - self.canvasTop();
+        const needed = if (self.panel == .none) 44 else self.panelHeight() + 12;
+        if (self.timeline_open and available_height >= needed + 116) return 116;
+        if (available_height >= needed + 48) return 48;
+        return 0;
+    }
+
+    fn dockControls(self: *const App) Controls {
+        var controls: Controls = .{};
+        const width = self.viewport_width - 16;
+        const top = self.canvasBottom();
+        if (self.dockHeight() == 0) return controls;
+        const toggle_width = @min(144, @divTrunc(width, 2));
+        controls.add(.{ .left = 8, .top = top + 6, .width = toggle_width, .height = 36 }, .timeline, .timeline, .timeline);
+        controls.add(.{ .left = 14 + toggle_width, .top = top + 6, .width = width - toggle_width - 6, .height = 36 }, .{ .panel = .layers }, .panel_layers, .layers);
+        if (self.dockHeight() != 116) return controls;
+        const entries = [_]struct { action: Action, label: Key, icon: icons.Icon }{
+            .{ .action = .playback, .label = if (self.playback_at == null) .animation_play else .animation_stop, .icon = if (self.playback_at == null) .play else .pause },
+            .{ .action = .onion, .label = .animation_onion, .icon = .onion },
+            .{ .action = .new_frame, .label = .frame_new, .icon = .plus },
+            .{ .action = .duplicate_frame, .label = .frame_duplicate, .icon = .duplicate },
+            .{ .action = .delete_frame, .label = .frame_delete, .icon = .trash },
+            .{ .action = .frame_duration, .label = .frame_duration, .icon = .duration },
+            .{ .action = .export_gif, .label = .export_gif, .icon = .export_gif },
+            .{ .action = .export_mp4, .label = .export_mp4, .icon = .export_mp4 },
+        };
+        const step = @divTrunc(width + 4, @as(i32, entries.len));
+        for (entries, 0..) |entry, index| controls.add(.{ .left = 8 + @as(i32, @intCast(index)) * step, .top = top + 47, .width = step - 4, .height = 28 }, entry.action, entry.label, entry.icon);
+        const visible: usize = @intCast(@max(1, @min(16, @divTrunc(width - 68, 30))));
+        const first = @min(self.active_frame -| (visible / 2), self.frame_count -| visible);
+        const strip_top = top + 80;
+        controls.add(.{ .left = 8, .top = strip_top, .width = 28, .height = 29 }, .{ .frame = self.active_frame -| 1 }, .frame_previous, .previous);
+        for (first..@min(first + visible, self.frame_count), 0..) |frame, slot| {
+            controls.add(.{ .left = 42 + 30 * @as(i32, @intCast(slot)), .top = strip_top, .width = 26, .height = 29 }, .{ .frame = frame }, null, .timeline);
+        }
+        controls.add(.{ .left = self.viewport_width - 36, .top = strip_top, .width = 28, .height = 29 }, .{ .frame = @min(self.frame_count - 1, self.active_frame + 1) }, .frame_next, .next);
+        return controls;
+    }
+
+    fn drawAnimationDock(self: *const App, canvas: anytype) void {
+        if (self.dockHeight() == 0) return;
+        const top = self.canvasBottom();
+        canvas.fill(0, top, canvas.width, self.statusTop() - top, theme.rail);
+        canvas.fill(0, top, canvas.width, 1, theme.divider);
+        const controls = self.dockControls();
+        for (controls.items()) |control| {
+            if (control.action != .panel) {
+                self.drawControl(canvas, control);
+                continue;
+            }
+            const bounds = control.bounds;
+            const active = self.panel == .layers;
+            const hovered = bounds.contains(self.pointer_x, self.pointer_y);
+            ui.card(canvas, bounds, 8, if (active) theme.active else if (hovered) theme.hover else theme.surface, if (active) theme.active_outline else theme.outline);
+            const thumb: Rect = .{ .left = bounds.left + 5, .top = bounds.top + 3, .width = 30, .height = 30 };
+            ui.card(canvas, thumb, 5, theme.backdrop, theme.outline);
+            if (self.preview_width != 0 and self.preview_height != 0) {
+                const zoom: f64 = 26.0 / @as(f64, @floatFromInt(@max(self.preview_width, self.preview_height)));
+                const preview_width: i32 = @intFromFloat(@as(f64, @floatFromInt(self.preview_width)) * zoom);
+                const preview_height: i32 = @intFromFloat(@as(f64, @floatFromInt(self.preview_height)) * zoom);
+                canvas.image(thumb.left + @divTrunc(30 - preview_width, 2), thumb.top + @divTrunc(30 - preview_height, 2), self.preview_width, self.preview_height, zoom, self.layer_preview[0 .. self.preview_width * self.preview_height]);
+            }
+            icons.draw(canvas, .settings, bounds.right() - 21, bounds.top + 11, 14, theme.accent);
+            const label: Rect = .{ .left = thumb.right() + 4, .top = bounds.top, .width = bounds.right() - thumb.right() - 29, .height = bounds.height };
+            ui.centerText(canvas, label, canvas.labelText(self.layer_name[0..self.layer_name_len], self.text(.layer)), theme.text);
+        }
+    }
+
     fn imageLeft(self: *const App) i32 {
         return @max(16, @divTrunc(self.viewport_width - @as(i32, @intCast(self.image_width)), 2));
     }
 
     fn imageTop(self: *const App) i32 {
-        return self.canvasTop() + @max(0, @divTrunc(self.statusTop() - self.canvasTop() - @as(i32, @intCast(self.image_height)), 2));
+        return self.canvasTop() + @max(0, @divTrunc(self.canvasBottom() - self.canvasTop() - @as(i32, @intCast(self.image_height)), 2));
     }
 
     fn drawDocument(self: *const App, canvas: anytype) void {
@@ -512,9 +733,9 @@ pub const App = struct {
         if (show_unsaved) icons.draw(canvas, .unsaved, 12, info_top + 7, 14, theme.accent);
         const summary_left: i32 = if (show_unsaved) 32 else 12;
         const summary_width = zoom_left - summary_left - 12;
-        const full_summary = std.fmt.bufPrint(&buffer, "{d} x {d}   /   {s} {d}/{d}", .{ self.image_width, self.image_height, canvas.labelText(self.text(.layer), Catalog.english(.layer)), self.active_layer + 1, self.layer_count }) catch "";
+        const full_summary = std.fmt.bufPrint(&buffer, "{d} x {d}   /   {s} {d}/{d}", .{ self.image_width, self.image_height, canvas.labelText(self.text(.layer), Catalog.english(.layer)), self.layer_position + 1, self.layer_count }) catch "";
         var compact_buffer: [96]u8 = undefined;
-        const summary = if (canvas.textWidth(full_summary) <= summary_width) full_summary else std.fmt.bufPrint(&compact_buffer, "{d} x {d}  /  {d}/{d}", .{ self.image_width, self.image_height, self.active_layer + 1, self.layer_count }) catch "";
+        const summary = if (canvas.textWidth(full_summary) <= summary_width) full_summary else std.fmt.bufPrint(&compact_buffer, "{d} x {d}  /  {d}/{d}", .{ self.image_width, self.image_height, self.layer_position + 1, self.layer_count }) catch "";
         ui.fitted(canvas, summary_left, baseline, summary_width, summary, theme.muted);
         const detail = if (self.status_key) |message| canvas.labelText(self.text(message), Catalog.english(message)) else self.status[0..self.status_len];
         if (info_top > top) {
@@ -531,7 +752,7 @@ pub const App = struct {
         const has_panel = self.panel != .none and panel.height >= 40 and panel.width >= 74;
         const preferred = std.math.clamp(anchor.left + @divTrunc(anchor.width - width, 2), 6, self.viewport_width - width - 6);
         const canvas_top = self.canvasTop();
-        const status_top = self.statusTop();
+        const status_top = self.canvasBottom();
         const card_height = 22;
         const candidates = [_]Rect{
             .{ .left = preferred, .top = if (from_panel) panel.bottom() + 5 else canvas_top, .width = width, .height = card_height },
@@ -544,13 +765,14 @@ pub const App = struct {
             if (bounds.left < 6 or bounds.right() > self.viewport_width - 6 or bounds.top < canvas_top or bounds.bottom() >= status_top) continue;
             if (!has_panel or !bounds.overlaps(panel)) return bounds;
         }
+        if (self.viewport_width < compact_status_width) return .{ .left = preferred, .top = self.statusTop() + 5, .width = width, .height = card_height };
         return null;
     }
 
     fn drawControlHint(self: *const App, canvas: anytype) void {
         if (self.dragging or self.radial_open or self.dialog != .none or canvas.width < 40) return;
         const from_panel = self.panelContains(self.pointer_x, self.pointer_y);
-        const controls = if (from_panel) self.panelControls(self.panelBounds()) else self.toolbar();
+        const controls = if (from_panel) self.panelControls(self.panelBounds()) else if (self.pointer_y >= self.canvasBottom()) self.dockControls() else self.toolbar();
         for (controls.items()) |control| {
             if (!control.bounds.contains(self.pointer_x, self.pointer_y)) continue;
             const message: Key = switch (control.action) {
@@ -565,6 +787,7 @@ pub const App = struct {
             if (control.action != .cycle_path and control.label != null and controlContent(control.bounds, canvas.textWidth(label)).label) return;
             const width = @min(canvas.width - 30, canvas.textWidth(label)) + 18;
             const bounds = self.hintBounds(control.bounds, width, from_panel) orelse return;
+            if (bounds.top >= self.statusTop()) canvas.fill(0, self.statusTop() + 1, canvas.width, status_detail_height - 1, theme.rail);
             ui.card(canvas, bounds, 6, theme.rail, theme.outline);
             ui.centerText(canvas, .{ .left = bounds.left + 9, .top = bounds.top, .width = width - 18, .height = bounds.height }, label, theme.text);
             return;
@@ -632,7 +855,7 @@ pub const App = struct {
         const left = @max(0, image_left);
         const top = @max(self.canvasTop(), image_top);
         const right = @min(self.viewport_width, image_right);
-        const bottom = @min(self.statusTop(), image_bottom);
+        const bottom = @min(self.canvasBottom(), image_bottom);
         return .{ .left = left, .top = top, .width = @max(0, right - left), .height = @max(0, bottom - top) };
     }
 
@@ -658,13 +881,19 @@ pub const App = struct {
     }
 
     fn dialogHasPath(self: *const App) bool {
-        return self.dialog == .open or self.dialog == .save;
+        return switch (self.dialog) {
+            .open, .save, .export_gif, .export_mp4, .frame_duration => true,
+            else => false,
+        };
     }
 
     fn dialogMessage(self: *const App) Key {
         return switch (self.dialog) {
             .open => .dialog_open,
             .save => .dialog_save,
+            .export_gif => .dialog_export_gif,
+            .export_mp4 => .dialog_export_mp4,
+            .frame_duration => .dialog_frame_duration,
             else => .dialog_discard,
         };
     }
@@ -727,7 +956,14 @@ pub const App = struct {
         if (self.dialog_error) |failure| ui.centerWrapped(canvas, layout.failure, status_line_height, canvas.labelText(self.text(failure), Catalog.english(failure)), theme.warning);
         const buttons = [_]struct { bounds: Rect, label: Key, primary: bool }{
             .{ .bounds = layout.cancel, .label = .dialog_cancel, .primary = false },
-            .{ .bounds = layout.accept, .label = if (self.dialog == .open) .action_open else if (self.dialog == .save) .action_save else .dialog_abandon, .primary = true },
+            .{ .bounds = layout.accept, .label = switch (self.dialog) {
+                .open => .action_open,
+                .save => .action_save,
+                .export_gif => .export_gif,
+                .export_mp4 => .export_mp4,
+                .frame_duration => .color_hex_apply,
+                else => .dialog_abandon,
+            }, .primary = true },
         };
         for (buttons) |button| {
             const hovered = button.bounds.contains(self.pointer_x, self.pointer_y);
@@ -756,18 +992,33 @@ pub const App = struct {
         const body_top: i32 = switch (self.panel) {
             .tools => tool_header_height,
             .document => 46,
+            .layers => 44,
             else => 49,
         };
-        const body_padding: i32 = if (self.panel == .tools or self.panel == .document) 6 else 12;
+        const body_padding: i32 = if (self.panel == .tools or self.panel == .document or self.panel == .layers) 6 else 12;
         const body: Rect = .{ .left = bounds.left + 12, .top = bounds.top + body_top, .width = bounds.width - 24, .height = @max(0, bounds.height - body_top - body_padding) };
         switch (self.panel) {
             .layers => {
-                const half = @divTrunc(body.width - 6, 2);
-                if (body.height >= 54) {
-                    controls.add(.{ .left = body.left, .top = body.top + 30, .width = half, .height = 24 }, .previous_layer, .action_previous_layer, .previous);
-                    controls.add(.{ .left = body.right() - half, .top = body.top + 30, .width = half, .height = 24 }, .next_layer, .action_next_layer, .next);
+                const entries = [_]struct { action: Action, label: Key, icon: icons.Icon }{
+                    .{ .action = .previous_layer, .label = .action_previous_layer, .icon = .previous },
+                    .{ .action = .next_layer, .label = .action_next_layer, .icon = .next },
+                    .{ .action = .add_layer, .label = .action_add_layer, .icon = .add_layer },
+                    .{ .action = .duplicate_layer, .label = .layer_duplicate, .icon = .duplicate },
+                    .{ .action = .layer_visibility, .label = if (self.layer_visible) .layer_hide else .layer_show, .icon = if (self.layer_visible) .eye else .eye_off },
+                    .{ .action = .merge_down, .label = .layer_merge_down, .icon = .merge_down },
+                    .{ .action = .merge_up, .label = .layer_merge_up, .icon = .merge_up },
+                    .{ .action = .split_layer, .label = .layer_split, .icon = .split },
+                };
+                const step = @divTrunc(body.width + 4, 4);
+                for (entries, 0..) |entry, index| {
+                    const row: i32 = @intCast(index / 4);
+                    const column: i32 = @intCast(index % 4);
+                    if (body.height >= row * 27 + 24) controls.add(.{ .left = body.left + column * step, .top = body.top + row * 27, .width = step - 4, .height = 24 }, entry.action, entry.label, entry.icon);
                 }
-                if (body.height >= 86) controls.add(.{ .left = body.left, .top = body.top + 60, .width = body.width, .height = 26 }, .add_layer, .action_add_layer, .add_layer);
+                if (body.height >= 78) {
+                    controls.add(.{ .left = body.left, .top = body.top + 54, .width = 27, .height = 24 }, .blend_previous, .blend_previous, .previous);
+                    controls.add(.{ .left = body.right() - 27, .top = body.top + 54, .width = 27, .height = 24 }, .blend_next, .blend_next, .next);
+                }
             },
             .history, .document => {
                 const actions = if (self.panel == .history) studio_actions[3..5] else studio_actions[0..3];
@@ -812,15 +1063,17 @@ pub const App = struct {
         ui.rounded(canvas, bounds.shift(0, 5), 12, theme.shadow);
         ui.card(canvas, bounds, 12, theme.surface, if (self.panel_pinned) theme.active_outline else theme.outline);
         ui.rounded(canvas, .{ .left = bounds.left + 12, .top = bounds.top + 15, .width = 3, .height = 14 }, 1, theme.accent);
-        self.fitLabel(canvas, bounds.left + 23, ui.textBaseline(canvas, .{ .top = bounds.top + 8, .height = 28 }), bounds.width - 99, panelTitle(self.panel), theme.text);
+        self.fitLabel(canvas, bounds.left + 23, ui.textBaseline(canvas, .{ .top = bounds.top + 8, .height = 28 }), bounds.width - if (self.panel == .layers) @as(i32, 151) else 99, panelTitle(self.panel), theme.text);
         canvas.fill(bounds.left + 12, bounds.top + 41, bounds.width - 24, 1, theme.divider);
-        if (self.panel == .layers and bounds.height >= 88) {
+        if (self.panel == .layers) {
             var buffer: [32]u8 = undefined;
-            const count = std.fmt.bufPrint(&buffer, "{d} / {d}", .{ self.active_layer + 1, self.layer_count }) catch "";
-            const left = bounds.right() - 15 - canvas.textWidth(count);
-            const baseline = ui.textBaseline(canvas, .{ .top = bounds.top + 49, .height = 24 });
-            self.fitLabel(canvas, bounds.left + 16, baseline, left - bounds.left - 26, .panel_active_layer, theme.muted);
-            if (left >= bounds.left + 16) canvas.text(left, baseline, count, theme.accent);
+            const count = std.fmt.bufPrint(&buffer, "{d} / {d}", .{ self.layer_position + 1, self.layer_count }) catch "";
+            const count_width = canvas.textWidth(count);
+            if (bounds.width >= 155 and count_width <= bounds.width - 144) canvas.text(bounds.right() - 77 - count_width, ui.textBaseline(canvas, .{ .top = bounds.top + 8, .height = 28 }), count, theme.accent);
+            if (bounds.height >= 128) {
+                const message = self.layer_blend.label();
+                ui.centerText(canvas, .{ .left = bounds.left + 44, .top = bounds.top + 98, .width = bounds.width - 88, .height = 24 }, canvas.labelText(self.text(message), Catalog.english(message)), theme.accent);
+            }
         }
         if (self.panel == .colors) {
             if (PaletteLayout.init(bounds)) |layout| self.drawPalette(canvas, layout);
@@ -927,13 +1180,23 @@ pub const App = struct {
             .cycle_path => self.path_mode != .direct,
             .swatch => |index| self.color == palette[index],
             .pin => self.panel_pinned,
+            .timeline => self.timeline_open,
+            .onion => self.onion_enabled,
+            .playback => self.playback_at != null,
+            .frame => |frame| control.label == null and frame == self.active_frame,
             else => false,
         };
         const hovered = !self.dragging and !self.radial_open and self.dialog == .none and bounds.contains(self.pointer_x, self.pointer_y);
         const surface = if (selected) theme.active else if (hovered) theme.hover else theme.rail;
         const outline = if (selected) theme.active_outline else if (hovered) theme.muted else theme.outline;
-        const foreground = if (selected) theme.accent else theme.text;
+        const foreground = if (!self.available(control.action)) theme.muted else if (selected) theme.accent else theme.text;
         ui.card(canvas, bounds, 8, surface, outline);
+        if (control.action == .frame and control.label == null) {
+            var buffer: [8]u8 = undefined;
+            const number = std.fmt.bufPrint(&buffer, "{d}", .{control.action.frame + 1}) catch unreachable;
+            ui.centerText(canvas, bounds.inset(2), number, foreground);
+            return;
+        }
         if (control.action == .swatch) {
             const inset: i32 = if (selected or hovered) 4 else 2;
             const swatch = palette[control.action.swatch] >> 8;
@@ -1025,7 +1288,7 @@ pub const App = struct {
     }
 
     pub fn panelDelay(self: *const App) ?u32 {
-        const deadline = self.panel_close_at orelse return null;
+        const deadline = if (self.panel_close_at) |close_at| @min(close_at, self.playback_at orelse close_at) else self.playback_at orelse return null;
         return @intCast(@max(0, deadline - self.nowMs()));
     }
 
@@ -1036,7 +1299,14 @@ pub const App = struct {
     }
 
     pub fn expirePanel(self: *App) bool {
-        return self.expirePanelAt(self.nowMs());
+        const now = self.nowMs();
+        const expired = self.expirePanelAt(now);
+        const deadline = self.playback_at orelse return expired;
+        if (now < deadline) return expired;
+        const frame = (self.active_frame + 1) % self.frame_count;
+        self.playback_at = now + @as(i64, self.frame_delays[frame]) * 10;
+        self.selectFrame(frame);
+        return true;
     }
 
     pub fn pointerLeft(self: *App) void {
@@ -1089,23 +1359,26 @@ pub const App = struct {
         return if (horizontal < 8) .layers else if (horizontal >= self.viewport_width - 8) .history else if (vertical < 8) .tools else if (vertical >= self.viewport_height - 8) .document else .none;
     }
 
-    fn panelBounds(self: *const App) Rect {
-        const width = @max(1, @min(264, self.viewport_width - 16));
-        const top = self.canvasTop() + 4;
-        const bottom = self.statusTop() - 7;
-        const preferred_height: i32 = switch (self.panel) {
-            .layers => 147,
+    fn panelHeight(self: *const App) i32 {
+        return switch (self.panel) {
+            .layers => 134,
             .history => 129,
             .tools => tool_header_height + tool_grid_height + 6 + if (self.tool == .brush) @as(i32, 56) else 30,
             .document => 151,
             .colors => palette_height,
             .none => 0,
         };
-        const height = @max(0, @min(preferred_height, bottom - top));
+    }
+
+    fn panelBounds(self: *const App) Rect {
+        const width = @max(1, @min(264, self.viewport_width - 16));
+        const top = self.canvasTop() + 4;
+        const bottom = self.canvasBottom() - if (self.panel == .layers) @as(i32, 5) else 7;
+        const height = @max(0, @min(self.panelHeight(), bottom - top));
         const left_margin = @min(8, self.viewport_width - width);
         return .{
-            .left = if (self.panel == .history or self.panel == .colors) self.viewport_width - width - left_margin else left_margin,
-            .top = if (self.panel == .document and !self.panel_hold) @max(top, bottom - height) else top,
+            .left = if (self.panel == .history or self.panel == .colors or (self.panel == .layers and self.panel_hold)) self.viewport_width - width - left_margin else left_margin,
+            .top = if (self.panel == .document and !self.panel_hold) @max(top, bottom - height) else if (self.panel == .layers and self.panel_hold) @max(top, self.canvasBottom() - height - 5) else top,
             .width = width,
             .height = height,
         };
@@ -1203,6 +1476,7 @@ pub const App = struct {
     }
 
     fn activate(self: *App, action: Action) void {
+        if (!self.available(action)) return;
         switch (action) {
             .panel => |panel| if (self.panel == panel and (self.panel_hold or self.panel_pinned)) self.closePanel() else self.showPersistentPanel(panel),
             .tool => |tool| self.tool = tool,
@@ -1223,6 +1497,48 @@ pub const App = struct {
             .add_layer => self.command("{\"op\":\"add_layer\"}"),
             .previous_layer => self.selectLayer(false),
             .next_layer => self.selectLayer(true),
+            .duplicate_layer => self.command("{\"op\":\"duplicate_layer\"}"),
+            .layer_visibility => self.command(if (self.layer_visible) "{\"op\":\"layer\",\"visible\":false}" else "{\"op\":\"layer\",\"visible\":true}"),
+            .merge_up => self.command("{\"op\":\"join_up\"}"),
+            .merge_down => self.command("{\"op\":\"join_down\"}"),
+            .split_layer => self.command("{\"op\":\"split_layer\"}"),
+            .blend_previous, .blend_next => {
+                const modes = std.enums.values(Blend);
+                const index = (@backingInt(self.layer_blend) + (if (action == .blend_next) @as(usize, 1) else modes.len - 1)) % modes.len;
+                var buffer: [96]u8 = undefined;
+                const json = std.fmt.bufPrint(&buffer, "{{\"op\":\"layer\",\"mode\":\"{s}\"}}", .{@tagName(modes[index])}) catch unreachable;
+                self.command(json);
+            },
+            .timeline => {
+                self.closePanel();
+                self.timeline_open = !self.timeline_open;
+                if (!self.timeline_open) self.stopPlayback();
+            },
+            .frame => |frame| {
+                self.stopPlayback();
+                self.selectFrame(frame);
+            },
+            .new_frame => self.command("{\"op\":\"add_frame\"}"),
+            .duplicate_frame => self.command("{\"op\":\"duplicate_frame\"}"),
+            .delete_frame => self.command("{\"op\":\"delete_frame\"}"),
+            .playback => if (self.playback_at != null) self.stopPlayback() else {
+                self.playback_at = self.nowMs() + @as(i64, self.frame_delays[self.active_frame]) * 10;
+                self.refresh();
+            },
+            .onion => {
+                self.onion_enabled = !self.onion_enabled;
+                self.refresh();
+            },
+            .frame_duration => {
+                self.stopPlayback();
+                self.dialog_error = null;
+                self.dialog = .frame_duration;
+                self.path.clearRetainingCapacity();
+                var buffer: [12]u8 = undefined;
+                const duration = std.fmt.bufPrint(&buffer, "{d}", .{@as(u32, self.frame_delays[self.active_frame]) * 10}) catch unreachable;
+                self.path.appendSlice(allocator, duration) catch {};
+            },
+            .export_gif, .export_mp4 => self.exportDialog(action == .export_mp4),
             .smaller => self.changeDiameter(-1),
             .larger => self.changeDiameter(1),
             .mode => {
@@ -1232,6 +1548,38 @@ pub const App = struct {
             .pin => self.togglePin(),
             .dismiss => self.closePanel(),
         }
+    }
+
+    fn available(self: *const App, action: Action) bool {
+        return switch (action) {
+            .previous_layer => self.previous_layer != null,
+            .next_layer => self.next_layer != null,
+            .merge_up => self.can_join_up,
+            .merge_down => self.can_join_down,
+            .split_layer => self.layer_joined,
+            .delete_frame, .playback => self.frame_count > 1,
+            else => true,
+        };
+    }
+
+    fn stopPlayback(self: *App) void {
+        if (self.playback_at == null) return;
+        self.playback_at = null;
+        if (self.onion_enabled) self.refresh();
+    }
+
+    fn selectFrame(self: *App, frame: usize) void {
+        if (frame == self.active_frame) return;
+        var buffer: [80]u8 = undefined;
+        const json = std.fmt.bufPrint(&buffer, "{{\"op\":\"select_frame\",\"index\":{d}}}", .{frame}) catch unreachable;
+        if (self.check(api.pz_apply(self.context, json.ptr, json.len, null, 0))) self.refresh();
+    }
+
+    pub fn rightClick(self: *App, horizontal: i32, vertical: i32) void {
+        if (self.dragging or self.dialog != .none or self.radial_open) return;
+        const controls = self.dockControls();
+        const action = controls.hit(horizontal, vertical) orelse return;
+        if (action == .panel and action.panel == .layers) self.showPersistentPanel(.layers);
     }
 
     fn toolDiameter(self: *const App) f64 {
@@ -1313,8 +1661,14 @@ pub const App = struct {
             self.activate(action);
             return;
         }
+        const dock = self.dockControls();
+        if (dock.hit(horizontal, vertical)) |action| {
+            self.activate(action);
+            return;
+        }
         if (!self.panel_pinned) self.closePanel();
         if (!self.documentClip().contains(horizontal, vertical)) return;
+        self.stopPlayback();
         const point = self.position(horizontal, vertical);
         if (point.x < 0 or point.y < 0 or point.x >= self.image_width or point.y >= self.image_height) return;
         self.start_x = point.x;
@@ -1377,7 +1731,10 @@ pub const App = struct {
             var samples: [16]api.pz_stroke_sample = undefined;
             if (!self.paintSamples(self.stroke_input_state.finish(&samples))) return;
             self.dragging = false;
-            if (self.check(api.pz_stroke_end(self.context, 1))) self.dirty = true else self.refresh();
+            if (self.check(api.pz_stroke_end(self.context, 1))) {
+                self.dirty = true;
+                self.refreshLayerPreview();
+            } else self.refresh();
         } else {
             self.dragging = false;
             var buffer: [512]u8 = undefined;
@@ -1408,14 +1765,16 @@ pub const App = struct {
     }
 
     fn selectLayer(self: *App, next: bool) void {
+        self.stopPlayback();
         self.cancelStroke();
-        const index = if (next) @min(self.active_layer + 1, self.layer_count - 1) else self.active_layer -| 1;
+        const index = (if (next) self.next_layer else self.previous_layer) orelse return;
         var buffer: [80]u8 = undefined;
         const json = std.fmt.bufPrint(&buffer, "{{\"op\":\"layer\",\"index\":{d}}}", .{index}) catch unreachable;
         if (self.check(api.pz_apply(self.context, json.ptr, json.len, null, 0))) self.refresh();
     }
 
     fn newDocument(self: *App) void {
+        self.stopPlayback();
         self.cancelStroke();
         if (self.dirty) {
             self.dialog_error = null;
@@ -1430,6 +1789,7 @@ pub const App = struct {
     }
 
     fn openDialog(self: *App) void {
+        self.stopPlayback();
         self.cancelStroke();
         self.dialog_error = null;
         self.dialog = if (self.dirty) .confirm_open else .open;
@@ -1437,11 +1797,30 @@ pub const App = struct {
     }
 
     fn saveDialog(self: *App) void {
+        self.stopPlayback();
         self.cancelStroke();
         self.dialog_error = null;
         self.dialog = .save;
         self.path.clearRetainingCapacity();
-        self.path.appendSlice(allocator, if (self.save_path.items.len == 0) "untitled.pzdoc" else self.save_path.items) catch {};
+        const saved = self.save_path.items;
+        const extension = std.fs.path.extension(saved);
+        if (saved.len == 0) {
+            self.path.appendSlice(allocator, "untitled.pzdoc") catch {};
+        } else if (self.frame_count > 1 and !std.ascii.eqlIgnoreCase(extension, ".pzdoc")) {
+            self.path.appendSlice(allocator, saved[0 .. saved.len - extension.len]) catch return;
+            self.path.appendSlice(allocator, ".pzdoc") catch {};
+        } else self.path.appendSlice(allocator, saved) catch {};
+    }
+
+    fn exportDialog(self: *App, mp4: bool) void {
+        self.stopPlayback();
+        self.cancelStroke();
+        self.dialog_error = null;
+        self.dialog = if (mp4) .export_mp4 else .export_gif;
+        self.path.clearRetainingCapacity();
+        const stem = if (self.save_path.items.len != 0) std.fs.path.stem(self.save_path.items) else "untitled";
+        self.path.appendSlice(allocator, stem) catch return;
+        self.path.appendSlice(allocator, if (mp4) ".mp4" else ".gif") catch {};
     }
 
     fn load(self: *App, path: []const u8) !void {
@@ -1454,26 +1833,36 @@ pub const App = struct {
         self.pan_x = 0;
         self.pan_y = 0;
         self.refresh();
+        if (self.frame_count > 1) self.timeline_open = true;
         self.status_key = .status_opened;
     }
 
     fn save(self: *App) !void {
         const extension = std.fs.path.extension(self.path.items);
         if (extension.len < 2) return error.MissingExtension;
-        if (api.pz_encode(self.context, extension.ptr + 1, extension.len - 1) == 0) return error.EncodeFailed;
-        var length: usize = 0;
-        const data = api.pz_result(self.context, &length);
-        var atomic = try std.Io.Dir.cwd().createFileAtomic(self.io, self.path.items, .{});
-        defer atomic.deinit(self.io);
-        try atomic.file.writeStreamingAll(self.io, data[0..length]);
-        try atomic.replace(self.io);
-        self.save_path.clearRetainingCapacity();
-        try self.save_path.appendSlice(allocator, self.path.items);
-        if (std.ascii.eqlIgnoreCase(extension, ".pzdoc")) self.dirty = false;
-        self.status_key = if (self.dirty) .status_exported else .status_saved;
+        if (self.dialog == .export_gif and !std.ascii.eqlIgnoreCase(extension, ".gif")) return error.MissingExtension;
+        if (self.dialog == .export_mp4 and !std.ascii.eqlIgnoreCase(extension, ".mp4")) return error.MissingExtension;
+        if (std.ascii.eqlIgnoreCase(extension, ".mp4")) {
+            try motion.exportMp4(self.io, allocator, self.context, self.path.items, self.frame_delays[0..self.frame_count]);
+        } else {
+            if (api.pz_encode(self.context, extension.ptr + 1, extension.len - 1) == 0) return error.EncodeFailed;
+            var length: usize = 0;
+            const data = api.pz_result(self.context, &length);
+            var atomic = try std.Io.Dir.cwd().createFileAtomic(self.io, self.path.items, .{ .replace = true });
+            defer atomic.deinit(self.io);
+            try atomic.file.writeStreamingAll(self.io, data[0..length]);
+            try atomic.replace(self.io);
+        }
+        if (std.ascii.eqlIgnoreCase(extension, ".pzdoc")) {
+            self.save_path.clearRetainingCapacity();
+            try self.save_path.appendSlice(allocator, self.path.items);
+            self.dirty = false;
+            self.status_key = .status_saved;
+        } else self.status_key = .status_exported;
     }
 
     pub fn close(self: *App) void {
+        self.stopPlayback();
         self.cancelStroke();
         self.dialog_error = null;
         if (self.dirty) self.dialog = .confirm_quit else self.quit = true;
@@ -1505,11 +1894,27 @@ pub const App = struct {
                 };
                 self.cancelDialog();
             },
-            .save => {
-                self.save() catch {
-                    self.dialog_error = .dialog_save_failed;
+            .save, .export_gif, .export_mp4 => {
+                self.save() catch |err| {
+                    self.dialog_error = switch (err) {
+                        error.MissingFfmpeg => .dialog_missing_ffmpeg,
+                        error.Mp4EncodeFailed => .dialog_mp4_failed,
+                        error.MissingExtension => .dialog_extension_required,
+                        else => .dialog_save_failed,
+                    };
                     return;
                 };
+                self.cancelDialog();
+            },
+            .frame_duration => {
+                const ms = std.fmt.parseInt(u32, self.path.items, 10) catch 0;
+                if (ms < 10 or ms > 60000 or ms % 10 != 0) {
+                    self.dialog_error = .dialog_invalid_duration;
+                    return;
+                }
+                var buffer: [80]u8 = undefined;
+                const json = std.fmt.bufPrint(&buffer, "{{\"op\":\"frame_delay\",\"delay\":{d}}}", .{ms / 10}) catch unreachable;
+                self.command(json);
                 self.cancelDialog();
             },
             .none => {},
@@ -1527,10 +1932,12 @@ pub const App = struct {
                 return;
             }
             if (!self.radial_open and !self.dragging) self.closePanel();
+            self.stopPlayback();
             self.cancelStroke();
             return;
         }
         if (self.dialog != .none) {
+            if (control and key_code == 'A' and self.dialogHasPath()) self.path.clearRetainingCapacity();
             if (key_code == 8 and self.dialogHasPath() and self.path.items.len != 0) {
                 var start = self.path.items.len - 1;
                 while (start > 0 and self.path.items[start] & 0xc0 == 0x80) start -= 1;
@@ -1601,6 +2008,8 @@ pub const App = struct {
             'R' => self.tool = .rectangle,
             'O' => self.tool = .ellipse,
             'F' => self.tool = .fill,
+            'T' => self.activate(.timeline),
+            ' ' => if (self.timeline_open) self.activate(.playback),
             '[' => self.changeDiameter(-1),
             ']' => self.changeDiameter(1),
             '+', '=' => self.zoom = @min(8, self.zoom * 1.25),
@@ -1708,6 +2117,54 @@ fn testClick(app: *App, controls: Controls, action: Action) !void {
         return;
     }
     return error.ExpectedVisibleControl;
+}
+
+test "minimum workspace can draw across frames and manage a joined layer" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.resize(ui.min_window_width, ui.min_window_height);
+    for ([_]WorkspaceMode{ .immersive, .studio }) |mode| {
+        app.command("{\"op\":\"new\",\"width\":32,\"height\":32}");
+        app.closePanel();
+        app.mode = mode;
+        app.timeline_open = false;
+        app.onion_enabled = false;
+        app.tool = .pencil;
+        const horizontal = app.imageLeft() + 8;
+        const vertical = app.imageTop() + 8;
+        app.down(horizontal, vertical);
+        app.up(horizontal, vertical);
+        try std.testing.expect(app.layer_preview[8 * app.preview_width + 8] != App.displayPixel(.{ 0, 0, 0, 0 }, 8, 8));
+        try testClick(&app, app.dockControls(), .timeline);
+        const dock = app.dockControls();
+        for (dock.items(), 0..) |control, index| {
+            try std.testing.expect(control.bounds.top >= app.canvasBottom() and control.bounds.bottom() <= app.statusTop());
+            for (dock.items()[index + 1 ..]) |other| try std.testing.expect(!control.bounds.overlaps(other.bounds));
+        }
+        try testClick(&app, dock, .new_frame);
+        try std.testing.expectEqual(2, app.frame_count);
+        try std.testing.expectEqual(1, app.active_frame);
+        const blank = testPixel(&app, 8, 8);
+        try testClick(&app, app.dockControls(), .onion);
+        try std.testing.expect(testPixel(&app, 8, 8) != blank);
+        try testClick(&app, app.dockControls(), .duplicate_frame);
+        try std.testing.expectEqual(3, app.frame_count);
+        try testClick(&app, app.dockControls(), .delete_frame);
+        try testClick(&app, app.dockControls(), .{ .frame = 0 });
+        try std.testing.expectEqual(0, app.active_frame);
+        const layer_card = app.dockControls().entries[1].bounds;
+        app.rightClick(layer_card.left + 1, layer_card.top + 1);
+        try std.testing.expectEqual(RecallPanel.layers, app.panel);
+        const bounds = app.panelBounds();
+        for (app.dockControls().items()) |control| try std.testing.expect(!bounds.overlaps(control.bounds));
+        try testClick(&app, app.panelControls(bounds), .add_layer);
+        try testClick(&app, app.panelControls(bounds), .merge_down);
+        try std.testing.expect(app.layer_joined);
+        try std.testing.expectEqual(1, app.layer_count);
+        try testClick(&app, app.panelControls(bounds), .split_layer);
+        try std.testing.expect(!app.layer_joined);
+        try std.testing.expectEqual(2, app.layer_count);
+    }
 }
 
 test "native line commits the dragged endpoints in both directions" {
@@ -1842,7 +2299,7 @@ test "brush and eraser previews follow zoomed diameter inside the canvas" {
     try std.testing.expectEqual(@as(i32, 16), clip.left);
     try std.testing.expectEqual(@as(i32, app.canvasTop()), clip.top);
     try std.testing.expectEqual(@as(i32, 624), clip.width);
-    try std.testing.expectEqual(@as(i32, 396), clip.height);
+    try std.testing.expectEqual(@as(i32, 348), clip.height);
 
     _ = app.move(16, app.canvasTop() + 40);
     const edge = app.brushPreview() orelse return error.ExpectedEdgeBrushPreview;
@@ -2080,7 +2537,8 @@ test "window layout keeps all controls and hints apart at supported boundary siz
                     const bounds = app.panelBounds();
                     const controls = app.panelControls(bounds);
                     const count: usize = switch (panel) {
-                        .layers, .document => 5,
+                        .layers => 12,
+                        .document => 5,
                         .history => 4,
                         .tools => 15,
                         .colors => 14,
@@ -2101,7 +2559,7 @@ test "window layout keeps all controls and hints apart at supported boundary siz
                     for (toolbar_controls.items()) |control| {
                         try std.testing.expect(!control.bounds.overlaps(bounds));
                         const hint = app.hintBounds(control.bounds, 132, false) orelse return error.ExpectedToolbarHint;
-                        try std.testing.expect(!hint.overlaps(bounds) and hint.top >= app.canvasTop() and hint.bottom() < app.statusTop());
+                        try std.testing.expect(!hint.overlaps(bounds) and hint.top >= app.canvasTop() and hint.bottom() < app.viewport_height - status_info_height);
                     }
                 }
             }

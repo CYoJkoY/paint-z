@@ -19,6 +19,8 @@ pub const Layer = struct {
     id: u32 = 0,
     parent: ?u32 = null,
     group: bool = false,
+    joined: bool = false,
+    frame: u8 = 0,
     clipping: bool = false,
     offset_x: i32 = 0,
     offset_y: i32 = 0,
@@ -34,11 +36,17 @@ pub const Layer = struct {
         errdefer allocator.free(name);
         var pixels = try self.pixels.clone();
         errdefer pixels.deinit();
-        return .{ .name = name, .pixels = pixels, .visible = self.visible, .opacity = self.opacity, .mode = self.mode, .locked = self.locked, .id = self.id, .parent = self.parent, .group = self.group, .clipping = self.clipping, .offset_x = self.offset_x, .offset_y = self.offset_y, .text = if (self.text) |text| try text.clone(allocator) else null };
+        var result = self;
+        result.name = name;
+        result.pixels = pixels;
+        result.text = if (self.text) |text| try text.clone(allocator) else null;
+        return result;
     }
 };
 
 pub const Offset = struct { horizontal: i32, vertical: i32 };
+pub const max_frames = 256;
+pub const default_delay = 10;
 
 pub const Document = struct {
     allocator: Allocator,
@@ -50,6 +58,8 @@ pub const Document = struct {
     next_layer_id: u32 = 1,
     profile: @import("profile.zig").Profile = .srgb,
     icc: ?[]u8 = null,
+    frame_count: u16 = 1,
+    frame_delays: [max_frames]u16 = @splat(default_delay),
 
     pub fn init(allocator: Allocator, width: u32, height: u32) !Document {
         try @import("surface.zig").validateDimensions(width, height);
@@ -68,7 +78,7 @@ pub const Document = struct {
     }
 
     pub fn clone(self: Document) !Document {
-        var result: Document = .{ .allocator = self.allocator, .width = self.width, .height = self.height, .active = self.active, .next_layer_id = self.next_layer_id, .profile = self.profile };
+        var result: Document = .{ .allocator = self.allocator, .width = self.width, .height = self.height, .active = self.active, .next_layer_id = self.next_layer_id, .profile = self.profile, .frame_count = self.frame_count, .frame_delays = self.frame_delays };
         errdefer result.deinit();
         if (self.icc) |bytes| result.icc = try self.allocator.dupe(u8, bytes);
         if (self.selection) |selection| result.selection = try selection.clone();
@@ -79,6 +89,180 @@ pub const Document = struct {
 
     pub fn activePixels(self: *Document) *Surface {
         return &self.layers.items[self.active].pixels;
+    }
+
+    pub fn activeFrame(self: Document) u8 {
+        return self.layers.items[self.active].frame;
+    }
+
+    pub fn selectFrame(self: *Document, frame: usize) !void {
+        if (frame >= self.frame_count) return error.InvalidFrame;
+        if (frame == self.activeFrame()) return;
+        var index = self.layers.items.len;
+        while (index > 0) {
+            index -= 1;
+            const layer = self.layers.items[index];
+            if (layer.frame == frame and layer.parent == null) {
+                self.active = index;
+                return;
+            }
+        }
+        return error.InvalidFrame;
+    }
+
+    pub fn insertFrame(self: *Document, duplicate: bool) !void {
+        const source = self.activeFrame();
+        const frame = @as(usize, source) + 1;
+        const layers = self.layers.items.len;
+        var count: usize = 0;
+        for (self.layers.items) |layer| if (layer.frame == source) {
+            count += 1;
+        };
+        if (!duplicate) count = 1;
+        if (self.frame_count >= max_frames) return error.TooManyFrames;
+        if (layers + count > 256 or self.next_layer_id > std.math.maxInt(u32) - count) return error.TooManyLayers;
+        try self.layers.ensureUnusedCapacity(self.allocator, count);
+        var selected = layers;
+        if (duplicate) {
+            var ids: [256]u32 = @splat(0);
+            errdefer {
+                for (self.layers.items[layers..]) |*layer| layer.deinit(self.allocator);
+                self.layers.shrinkRetainingCapacity(layers);
+            }
+            for (self.layers.items[0..layers], 0..) |layer, index| {
+                if (layer.frame != source) continue;
+                var copy = try layer.clone(self.allocator);
+                copy.id = self.next_layer_id + @as(u32, @intCast(self.layers.items.len - layers));
+                ids[index] = copy.id;
+                if (index == self.active) selected = self.layers.items.len;
+                self.layers.appendAssumeCapacity(copy);
+            }
+            for (self.layers.items[layers..]) |*copy| if (copy.parent) |parent| {
+                copy.parent = ids[self.layerIndex(parent).?];
+            };
+            self.next_layer_id += @intCast(count);
+        } else try self.addLayer("Layer");
+        for (self.layers.items[0..layers]) |*layer| if (layer.frame >= frame) {
+            layer.frame += 1;
+        };
+        for (self.layers.items[layers..]) |*layer| layer.frame = @intCast(frame);
+        std.mem.copyBackwards(u16, self.frame_delays[frame + 1 .. self.frame_count + 1], self.frame_delays[frame..self.frame_count]);
+        self.frame_delays[frame] = if (duplicate) self.frame_delays[source] else default_delay;
+        self.frame_count += 1;
+        self.active = selected;
+    }
+
+    pub fn deleteFrame(self: *Document) !void {
+        if (self.frame_count == 1) return error.LastFrame;
+        const frame = self.activeFrame();
+        var index = self.layers.items.len;
+        while (index > 0) {
+            index -= 1;
+            const layer = &self.layers.items[index];
+            if (layer.frame == frame) {
+                var removed = self.layers.orderedRemove(index);
+                removed.deinit(self.allocator);
+            } else if (layer.frame > frame) layer.frame -= 1;
+        }
+        const previous = frame -| 1;
+        for (self.layers.items, 0..) |layer, slot| if (layer.frame == previous and layer.parent == null) {
+            self.active = slot;
+        };
+        const start: usize = frame;
+        std.mem.copyForwards(u16, self.frame_delays[start .. self.frame_count - 1], self.frame_delays[start + 1 .. self.frame_count]);
+        self.frame_count -= 1;
+    }
+
+    pub fn keepActiveFrame(self: *Document) void {
+        const frame = self.activeFrame();
+        var index = self.layers.items.len;
+        while (index > 0) {
+            index -= 1;
+            if (self.layers.items[index].frame != frame) {
+                var removed = self.layers.orderedRemove(index);
+                removed.deinit(self.allocator);
+                if (index < self.active) self.active -= 1;
+            } else self.layers.items[index].frame = 0;
+        }
+        self.frame_count = 1;
+        self.frame_delays[0] = default_delay;
+    }
+
+    pub fn adjacentLayer(self: Document, index: usize, higher: bool) ?usize {
+        const layer = self.layers.items[index];
+        var cursor = index;
+        while (true) {
+            if (higher) {
+                cursor += 1;
+                if (cursor >= self.layers.items.len) return null;
+            } else {
+                if (cursor == 0) return null;
+                cursor -= 1;
+            }
+            const other = self.layers.items[cursor];
+            if (other.parent == layer.parent and other.frame == layer.frame) return cursor;
+        }
+    }
+
+    pub fn joinLayers(self: *Document, higher: bool) !void {
+        const neighbor = self.adjacentLayer(self.active, higher) orelse return error.IncompatibleMerge;
+        const lower = @min(neighbor, self.active);
+        const upper = @max(neighbor, self.active);
+        const first = self.layers.items[lower];
+        const second = self.layers.items[upper];
+        if (first.locked or second.locked) return error.LayerLocked;
+        for (self.layers.items, 0..) |layer, index| {
+            if (layer.frame != first.frame) continue;
+            var parent = layer.parent;
+            var depth: usize = 0;
+            var nested = false;
+            while (parent) |id| {
+                if (id == first.id or id == second.id) nested = true;
+                depth += 1;
+                parent = self.layers.items[self.layerIndex(id).?].parent;
+            }
+            if ((nested or index == lower or index == upper) and depth >= 32) return error.InvalidParent;
+        }
+        try self.addLayer(second.name);
+        var group = self.layers.pop().?;
+        group.group = true;
+        group.joined = true;
+        group.parent = first.parent;
+        self.layers.items[lower].parent = group.id;
+        self.layers.items[upper].parent = group.id;
+        self.layers.insertAssumeCapacity(lower, group);
+        self.active = lower;
+    }
+
+    pub fn splitLayer(self: *Document) !void {
+        const group = self.layers.items[self.active];
+        if (!group.joined) return error.NotJoinedLayer;
+        if (group.locked) return error.LayerLocked;
+        var children: [256]Layer = undefined;
+        var count: usize = 0;
+        for (self.layers.items) |layer| {
+            if (layer.parent != group.id) continue;
+            children[count] = layer;
+            children[count].parent = group.parent;
+            count += 1;
+        }
+        if (count == 0) return self.removeLayer(self.active);
+        var output: [256]Layer = undefined;
+        var length: usize = 0;
+        for (self.layers.items) |layer| {
+            if (layer.id == group.id) {
+                @memcpy(output[length..][0..count], children[0..count]);
+                length += count;
+                self.active = length - 1;
+            } else if (layer.parent != group.id) {
+                output[length] = layer;
+                length += 1;
+            }
+        }
+        var removed = group;
+        removed.deinit(self.allocator);
+        self.layers.shrinkRetainingCapacity(length);
+        @memcpy(self.layers.items, output[0..length]);
     }
 
     pub fn editablePixels(self: *Document) !*Surface {
@@ -115,8 +299,8 @@ pub const Document = struct {
     }
 
     pub fn mergeDown(self: *Document) !void {
-        if (self.active == 0) return error.NoLayerBelow;
-        const lower = &self.layers.items[self.active - 1];
+        const lower_index = self.adjacentLayer(self.active, false) orelse return error.NoLayerBelow;
+        const lower = &self.layers.items[lower_index];
         const upper = &self.layers.items[self.active];
         if (lower.group or upper.group or lower.parent != upper.parent or lower.clipping != upper.clipping or lower.offset_x != upper.offset_x or lower.offset_y != upper.offset_y) return error.IncompatibleMerge;
         if (lower.locked or upper.locked) return error.LayerLocked;
@@ -133,6 +317,7 @@ pub const Document = struct {
         lower.pixels.deinit();
         lower.pixels = merged;
         try self.removeLayer(self.active);
+        self.active = lower_index;
     }
 
     pub fn clearSelection(self: *Document) void {
@@ -155,33 +340,63 @@ pub const Document = struct {
         const owned_name = try self.allocator.dupe(u8, name);
         errdefer self.allocator.free(owned_name);
         if (self.next_layer_id == std.math.maxInt(u32)) return error.TooManyLayers;
-        try self.layers.append(self.allocator, .{ .name = owned_name, .pixels = pixels, .id = self.next_layer_id });
+        const frame = if (self.layers.items.len == 0) 0 else self.activeFrame();
+        try self.layers.append(self.allocator, .{ .name = owned_name, .pixels = pixels, .id = self.next_layer_id, .frame = frame });
         self.next_layer_id += 1;
         self.active = self.layers.items.len - 1;
     }
 
     pub fn duplicateLayer(self: *Document, index: usize) !void {
         if (index >= self.layers.items.len) return error.InvalidLayer;
-        if (self.layers.items.len >= 256) return error.TooManyLayers;
-        if (self.layers.items[index].group) return error.CannotDuplicateGroup;
-        var duplicate = try self.layers.items[index].clone(self.allocator);
-        errdefer duplicate.deinit(self.allocator);
-        duplicate.id = self.next_layer_id;
-        try self.layers.insert(self.allocator, index + 1, duplicate);
-        self.next_layer_id += 1;
+        var indices: [256]usize = undefined;
+        indices[0] = index;
+        var count: usize = 1;
+        for (self.layers.items, 0..) |layer, slot| {
+            var parent = layer.parent;
+            while (parent) |id| {
+                if (id == self.layers.items[index].id) {
+                    indices[count] = slot;
+                    count += 1;
+                    break;
+                }
+                parent = self.layers.items[self.layerIndex(id).?].parent;
+            }
+        }
+        if (self.layers.items.len + count > 256 or self.next_layer_id > std.math.maxInt(u32) - count) return error.TooManyLayers;
+        var copies: [256]Layer = undefined;
+        var initialized: usize = 0;
+        errdefer for (copies[0..initialized]) |*copy| copy.deinit(self.allocator);
+        for (indices[0..count], 0..) |slot, position| {
+            copies[position] = try self.layers.items[slot].clone(self.allocator);
+            initialized += 1;
+            copies[position].id = self.next_layer_id + @as(u32, @intCast(position));
+            if (position != 0) {
+                const parent = self.layerIndex(copies[position].parent.?).?;
+                const parent_slot = std.mem.findScalar(usize, indices[0..count], parent).?;
+                copies[position].parent = self.next_layer_id + @as(u32, @intCast(parent_slot));
+            }
+        }
+        try self.layers.insertSlice(self.allocator, index + 1, copies[0..count]);
+        self.next_layer_id += @intCast(count);
         self.active = index + 1;
     }
 
     pub fn removeLayer(self: *Document, index: usize) !void {
         if (index >= self.layers.items.len) return error.InvalidLayer;
-        if (self.layers.items.len == 1) return error.LastLayer;
+        const frame = self.layers.items[index].frame;
+        var replacement: ?u32 = null;
+        for (self.layers.items, 0..) |layer, slot| if (slot != index and layer.frame == frame) {
+            replacement = layer.id;
+            if (slot > index) break;
+        };
+        if (replacement == null) return error.LastLayer;
         const removed_id = self.layers.items[index].id;
         for (self.layers.items) |*layer| if (layer.parent == removed_id) {
             layer.parent = self.layers.items[index].parent;
         };
         var removed = self.layers.orderedRemove(index);
         removed.deinit(self.allocator);
-        if (self.active > index) self.active -= 1;
+        if (self.active == index) self.active = self.layerIndex(replacement.?).? else if (self.active > index) self.active -= 1;
         self.active = @min(self.active, self.layers.items.len - 1);
     }
 
@@ -217,7 +432,7 @@ pub const Document = struct {
         while (ancestor) |id| {
             if (id == self.layers.items[index].id or depth >= 32) return error.InvalidParent;
             const item = self.layers.items[self.layerIndex(id) orelse return error.InvalidParent];
-            if (!item.group) return error.InvalidParent;
+            if (!item.group or item.frame != self.layers.items[index].frame) return error.InvalidParent;
             ancestor = item.parent;
             depth += 1;
         }
@@ -259,16 +474,25 @@ pub const Document = struct {
         return self.compositeRegion(.{ .left = 0, .top = 0, .right = @intCast(self.width), .bottom = @intCast(self.height) });
     }
 
+    pub fn compositeFrame(self: Document, frame: usize) !Surface {
+        if (frame >= self.frame_count) return error.InvalidFrame;
+        return self.compositeChildren(@intCast(frame), null, 0, 0, 0, self.fullRegion());
+    }
+
+    fn fullRegion(self: Document) Rect {
+        return .{ .left = 0, .top = 0, .right = @intCast(self.width), .bottom = @intCast(self.height) };
+    }
+
     pub fn compositeRegion(self: Document, region: Rect) !Surface {
         if (region.left < 0 or region.top < 0 or region.right < region.left or region.bottom < region.top or region.right > self.width or region.bottom > self.height) return error.InvalidRegion;
-        return self.compositeChildren(null, 0, 0, 0, region);
+        return self.compositeChildren(self.activeFrame(), null, 0, 0, 0, region);
     }
 
     pub fn compositeGroupContents(self: Document, index: usize) !Surface {
         if (index >= self.layers.items.len) return error.InvalidLayer;
         const group = self.layers.items[index];
-        if (!group.group or group.parent != null) return error.InvalidLayer;
-        return self.compositeChildren(group.id, group.offset_x, group.offset_y, 1, .{ .left = 0, .top = 0, .right = @intCast(self.width), .bottom = @intCast(self.height) });
+        if (!group.group) return error.InvalidLayer;
+        return self.compositeChildren(group.frame, group.id, group.offset_x, group.offset_y, 1, self.fullRegion());
     }
 
     /// Alpha coverage taken from the layer a clipping layer is attached to.
@@ -378,53 +602,76 @@ pub const Document = struct {
         return sampled;
     }
 
-    fn compositeChildren(self: Document, parent: ?u32, offset_x: i32, offset_y: i32, depth: usize, region: Rect) anyerror!Surface {
-        if (depth > 32) return error.InvalidParent;
+    fn compositeChildren(self: Document, frame: u8, parent: ?u32, offset_x: i32, offset_y: i32, depth: usize, region: Rect) anyerror!Surface {
         var result = try Surface.init(self.allocator, self.width, self.height);
         errdefer result.deinit();
-        var clip_base: ?Clip = null;
-        var owned_clip: ?Surface = null;
-        defer if (owned_clip) |*pixels| pixels.deinit();
-        for (self.layers.items) |layer| {
-            if (layer.parent != parent) continue;
-            const horizontal_offset = offset_x +| layer.offset_x;
-            const vertical_offset = offset_y +| layer.offset_y;
-            var children: ?Surface = if (layer.group) try self.compositeChildren(layer.id, horizontal_offset, vertical_offset, depth + 1, region) else null;
-            var kept = false;
-            defer if (children) |*pixels| if (!kept) pixels.deinit();
-            if (layer.visible and layer.opacity != 0) {
-                const clip: ?Clip = if (layer.clipping) clip_base else null;
-                if (children) |pixels| {
-                    try compositeSurface(&result, pixels, 0, 0, layer.mode, layer.opacity, clip, region);
-                } else {
-                    try compositeSurface(&result, layer.pixels, horizontal_offset, vertical_offset, layer.mode, layer.opacity, clip, region);
-                }
-            }
-            if (layer.clipping) continue;
-            if (owned_clip) |*pixels| {
-                pixels.deinit();
-                owned_clip = null;
-            }
-            if (children) |pixels| {
-                owned_clip = pixels;
-                clip_base = .{ .pixels = pixels, .offset_x = 0, .offset_y = 0, .opacity = if (layer.visible) layer.opacity else 0 };
-                kept = true;
-            } else {
-                clip_base = .{ .pixels = layer.pixels, .offset_x = horizontal_offset, .offset_y = vertical_offset, .opacity = if (layer.visible) layer.opacity else 0 };
-            }
-        }
+        var clipping: ClipState = .{};
+        defer clipping.deinit();
+        try self.compositeInto(&result, &clipping, frame, parent, offset_x, offset_y, depth, region);
         return result;
     }
 
+    const ClipState = struct {
+        base: ?Clip = null,
+        owned: ?Surface = null,
+
+        fn deinit(self: *ClipState) void {
+            if (self.owned) |*pixels| pixels.deinit();
+            self.owned = null;
+        }
+    };
+
+    fn compositeInto(self: Document, result: *Surface, clipping: *ClipState, frame: u8, parent: ?u32, offset_x: i32, offset_y: i32, depth: usize, region: Rect) anyerror!void {
+        if (depth > 32) return error.InvalidParent;
+        for (self.layers.items) |layer| {
+            if (layer.parent != parent or layer.frame != frame) continue;
+            const horizontal_offset = offset_x +| layer.offset_x;
+            const vertical_offset = offset_y +| layer.offset_y;
+            if (layer.joined and layer.visible and layer.opacity == 255 and layer.mode == .normal and !layer.clipping) {
+                try self.compositeInto(result, clipping, frame, layer.id, horizontal_offset, vertical_offset, depth + 1, region);
+                continue;
+            }
+            var children: ?Surface = if (layer.group) try self.compositeChildren(frame, layer.id, horizontal_offset, vertical_offset, depth + 1, region) else null;
+            var kept = false;
+            defer if (children) |*pixels| if (!kept) pixels.deinit();
+            if (layer.visible and layer.opacity != 0) {
+                const clip: ?Clip = if (layer.clipping) clipping.base else null;
+                if (children) |pixels| {
+                    try compositeSurface(result, pixels, 0, 0, layer.mode, layer.opacity, clip, region);
+                } else {
+                    try compositeSurface(result, layer.pixels, horizontal_offset, vertical_offset, layer.mode, layer.opacity, clip, region);
+                }
+            }
+            if (layer.clipping) continue;
+            clipping.deinit();
+            if (children) |pixels| {
+                clipping.owned = pixels;
+                clipping.base = .{ .pixels = pixels, .offset_x = 0, .offset_y = 0, .opacity = if (layer.visible) layer.opacity else 0 };
+                kept = true;
+            } else {
+                clipping.base = .{ .pixels = layer.pixels, .offset_x = horizontal_offset, .offset_y = vertical_offset, .opacity = if (layer.visible) layer.opacity else 0 };
+            }
+        }
+    }
+
     pub fn flatten(self: *Document) !void {
+        if (self.next_layer_id == std.math.maxInt(u32)) return error.TooManyLayers;
+        const frame = self.activeFrame();
         var flattened = try self.composite();
         errdefer flattened.deinit();
         const name = try self.allocator.dupe(u8, "Flattened");
         self.clearSelection();
-        for (self.layers.items) |*layer| layer.deinit(self.allocator);
-        self.layers.clearRetainingCapacity();
-        self.layers.appendAssumeCapacity(.{ .name = name, .pixels = flattened });
-        self.active = 0;
+        var index = self.layers.items.len;
+        while (index > 0) {
+            index -= 1;
+            if (self.layers.items[index].frame == frame) {
+                var removed = self.layers.orderedRemove(index);
+                removed.deinit(self.allocator);
+            }
+        }
+        self.active = self.layers.items.len;
+        self.layers.appendAssumeCapacity(.{ .name = name, .pixels = flattened, .id = self.next_layer_id, .frame = frame });
+        self.next_layer_id += 1;
     }
 };
 

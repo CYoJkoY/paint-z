@@ -58,6 +58,14 @@ pub const Operation = enum {
     perspective_selection,
     grid_warp,
     history_jump,
+    select_frame,
+    add_frame,
+    duplicate_frame,
+    delete_frame,
+    frame_delay,
+    join_up,
+    join_down,
+    split_layer,
 };
 
 pub const Command = struct {
@@ -81,6 +89,7 @@ pub const Command = struct {
     combine: core.SelectionCombine = .replace,
     index: ?usize = null,
     destination: usize = 0,
+    delay: u16 = 10,
     name: ?[]const u8 = null,
     visible: ?bool = null,
     locked: ?bool = null,
@@ -184,6 +193,7 @@ pub const Session = struct {
         var source = try core.formats.decode(self.editor.document.allocator, bytes);
         defer source.deinit();
         const target = &self.editor.document;
+        if (source.frame_count != 1) return error.AnimatedLayerImport;
         if (source.layers.items.len > 256 - target.layers.items.len) return error.TooManyLayers;
 
         var edit = try self.editor.begin("Import layers");
@@ -211,6 +221,7 @@ pub const Session = struct {
             destination.mode = source_layer.mode;
             destination.locked = source_layer.locked;
             destination.group = source_layer.group;
+            destination.joined = source_layer.joined;
             destination.clipping = source_layer.clipping;
             destination.offset_x = try std.math.add(i32, source_layer.offset_x, left);
             destination.offset_y = try std.math.add(i32, source_layer.offset_y, top);
@@ -265,6 +276,13 @@ pub const Session = struct {
             return;
         }
         if (command.op == .copy) return self.copy();
+        if (command.op == .select_frame) return self.editor.document.selectFrame(command.index orelse return error.InvalidFrame);
+        if (command.op == .layer and command.select and command.name == null and command.opacity == null and command.visible == null and command.locked == null and command.mode == null and command.clipping == null and command.offset_x == null and command.offset_y == null and command.parent == null and !command.ungroup) {
+            const index = command.index orelse self.editor.document.active;
+            if (index >= self.editor.document.layers.items.len) return error.InvalidLayer;
+            self.editor.document.active = index;
+            return;
+        }
         if (command.op == .image and !command.as_layer) {
             var pixels = try surfaceFromRgba(allocator, command.width, command.height, rgba);
             errdefer pixels.deinit();
@@ -311,7 +329,7 @@ pub const Session = struct {
         const brush = try command.brush(mask);
         const bounds: core.tools.Rect = .{ .left = command.horizontal, .top = command.vertical, .right = command.right, .bottom = command.bottom };
         switch (command.op) {
-            .new, .undo, .redo, .copy => unreachable,
+            .new, .undo, .redo, .copy, .select_frame => unreachable,
             .stroke, .pencil, .erase, .line => try core.tools.stroke(try document.editablePixels(), command.points, brush),
             .rectangle, .ellipse => try core.tools.shape(try document.editablePixels(), bounds, if (command.op == .rectangle) .rectangle else .ellipse, command.filled, brush),
             .flood => _ = try core.tools.floodFill(try document.editablePixels(), command.horizontal, command.vertical, brush, command.tolerance),
@@ -412,6 +430,14 @@ pub const Session = struct {
                 if (command.clipping) |clipping| layer.clipping = clipping;
             },
             .merge_down => try document.mergeDown(),
+            .join_up, .join_down => try document.joinLayers(command.op == .join_up),
+            .split_layer => try document.splitLayer(),
+            .add_frame, .duplicate_frame => try document.insertFrame(command.op == .duplicate_frame),
+            .delete_frame => try document.deleteFrame(),
+            .frame_delay => {
+                if (command.delay == 0) return error.InvalidFrameDelay;
+                document.frame_delays[document.activeFrame()] = command.delay;
+            },
             .flatten => try document.flatten(),
             .rasterize => try document.rasterizeText(),
             .text => {
@@ -512,7 +538,11 @@ pub const Session = struct {
     }
 
     pub fn state(self: Session, allocator: Allocator) ![]u8 {
-        const LayerState = struct { name: []const u8, visible: bool, locked: bool, opacity: u8, mode: core.blend.Mode, text: ?core.Text, id: u32, parent: ?u32, group: bool, clipping: bool, offset_x: i32, offset_y: i32, thumbnail: ?[]const u8 };
+        return self.stateWithPreviews(allocator, true);
+    }
+
+    pub fn stateWithPreviews(self: Session, allocator: Allocator, previews: bool) ![]u8 {
+        const LayerState = struct { name: []const u8, visible: bool, locked: bool, opacity: u8, mode: core.blend.Mode, text: ?core.Text, id: u32, parent: ?u32, group: bool, joined: bool, frame: u8, clipping: bool, offset_x: i32, offset_y: i32, thumbnail: ?[]const u8 };
         const document = self.editor.document;
         const layers = try allocator.alloc(LayerState, document.layers.items.len);
         defer allocator.free(layers);
@@ -523,16 +553,17 @@ pub const Session = struct {
         }
         for (layers, document.layers.items) |*output, layer| {
             var thumbnail: ?[]const u8 = null;
-            if (!layer.group) {
+            if (previews and !layer.group) {
                 var small = try core.transform.thumbnail(layer.pixels, 32);
                 defer small.deinit();
                 const rgba = try surfaceToRgba(allocator, small);
                 defer allocator.free(rgba);
                 const encoded = try allocator.alloc(u8, std.base64.standard.Encoder.calcSize(rgba.len));
+                errdefer allocator.free(encoded);
                 thumbnail = std.base64.standard.Encoder.encode(encoded, rgba);
                 try thumbnails.append(allocator, encoded);
             }
-            output.* = .{ .name = layer.name, .visible = layer.visible, .locked = layer.locked, .opacity = layer.opacity, .mode = layer.mode, .text = layer.text, .id = layer.id, .parent = layer.parent, .group = layer.group, .clipping = layer.clipping, .offset_x = layer.offset_x, .offset_y = layer.offset_y, .thumbnail = thumbnail };
+            output.* = .{ .name = layer.name, .visible = layer.visible, .locked = layer.locked, .opacity = layer.opacity, .mode = layer.mode, .text = layer.text, .id = layer.id, .parent = layer.parent, .group = layer.group, .joined = layer.joined, .frame = layer.frame, .clipping = layer.clipping, .offset_x = layer.offset_x, .offset_y = layer.offset_y, .thumbnail = thumbnail };
         }
         var labels = try self.editor.labels();
         defer labels.deinit(document.allocator);
@@ -544,6 +575,10 @@ pub const Session = struct {
             .profile = document.profile,
             .icc_bytes = if (document.icc) |bytes| bytes.len else @as(usize, 0),
             .active = document.active,
+            .frame = document.activeFrame(),
+            .frame_delays = document.frame_delays[0..document.frame_count],
+            .can_join_up = document.adjacentLayer(document.active, true) != null,
+            .can_join_down = document.adjacentLayer(document.active, false) != null,
             .layers = layers,
             .history = labels.items,
             .history_nodes = branches,

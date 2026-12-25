@@ -97,10 +97,7 @@ The native preview updates only the affected canvas area during a stroke.
 Independent hardness/opacity, selection-combination and gradient-stop controls
 are not implemented. The wheel retains its eight shortcuts; Pencil is in the
 Tools drawer and Studio toolbar or available with `P`. There is no
-separate command palette or color-swatch group. The panels are basic native
-management views: layers (previous/next/add), history (undo/redo), tools,
-document (new/open/save) and colors. They are not the complete
-former browser management UI.
+separate command palette or color-swatch group.
 
 Open and Save wrap their localized instructions to the available width. Type
 into the path field, then click the primary button or press Enter; Cancel and
@@ -136,6 +133,25 @@ C ABI, including incremental stroke previews.
 The command line flags `--smoke-test`, `--window-smoke-test` and `--help` are
 available for automated checks; `zig build smoke` runs the headless smoke
 test.
+
+### Animation and layers
+
+- Click **Timeline** or press `T`. Add a blank frame or duplicate the current
+  one; select a numbered frame to draw on its own layer stack. Set each frame's
+  duration in milliseconds (multiples of 10). Press Space to play or pause.
+- Turn on **Onion skin** to see the previous frame in pink and the next in
+  blue behind transparent areas of the current frame. These guides are not
+  included in exports.
+- The bottom-right card shows the active layer's name and contents. Click or
+  right-click it to browse, add, duplicate, or hide layers and change their
+  blend modes. Merge Up/Down keeps the source layers intact under one entry;
+  choose **Split merged layer** to recover them without undoing other edits.
+  Split first if you want to paint on one of those source layers again.
+- Save as `.pzdoc` to keep frames, delays, and split-ready layers. **Export
+  GIF** writes a looping animation with native GIF encoding. **Export MP4**
+  requires an `ffmpeg` executable with `libx264` on `PATH`. MP4 has no alpha:
+  transparent areas are composited on white and odd dimensions are padded by
+  one pixel. Non-GIF image exports use only the selected frame.
 
 ### Interface language
 
@@ -399,7 +415,7 @@ See `docs/ARCHITECTURE.md`. In short:
   chained, plus an alpha-weighted RGB/luminance histogram.
 - `src/transform.zig` - resize (nearest/bilinear/bicubic), crop, flip, rotate, affine selection transforms and aspect-preserving thumbnails.
 - `src/codec.zig` - hand-written PNG encoder/decoder and BMP/TGA/PPM codecs.
-- `src/project.zig` - `PZDOC001`-`PZDOC006` project format with CRC32 integrity check.
+- `src/project.zig` - `PZDOC001`-`PZDOC007` project format with CRC32 integrity check.
 - `src/profile.zig` - ICC profile validation and sRGB/Display P3 conversion.
 - `src/pdn_format.zig` - Paint.NET `.pdn` import and export (NRBF metadata,
   gzip/raw chunked BGRA surfaces, layers and blend modes).
@@ -421,10 +437,12 @@ selection mask; `PZDOC003` adds layer lock flags and editable text records.
 `PZDOC004` adds stable layer ids, group parents, layer offsets, the document
 colour profile and an optional ICC profile blob. `PZDOC005` adds text font
 family, bold/italic flags and alignment. `PZDOC006` adds the per-layer clipping
-flag (a layer clipped to the alpha of the layer below it). Older versions still
-decode; text without stored styles receives sans-serif, regular, left-aligned
-defaults.
-Files are capped at 256 MiB and documents at 256 layers / 64 million pixels.
+flag (a layer clipped to the alpha of the layer below it). `PZDOC007` stores
+frame durations, each layer's frame number and the reversible-merge flag. Older
+versions still decode as single-frame documents; text without stored styles
+receives sans-serif, regular, left-aligned defaults.
+Files are capped at 256 MiB and each frame at 64 million pixels. A document
+can hold up to 256 frames, sharing a total budget of 256 layer entries.
 
 ## OpenRaster
 
@@ -515,8 +533,8 @@ python tests/openraster.py --cli zig-out/bin/paint-z.exe --workdir <tmp-dir>
 - JPEG import and export are native in the Zig core: export is baseline 4:4:4,
   quality 92, transparency composited over white; import decodes baseline
   and progressive 8-bit Huffman streams, including restart intervals, CMYK and YCCK.
-  GIF import/export is native in the Zig core
-  (single-frame export with a 256-colour palette; animated GIFs import one layer per frame, named with its delay).
+  GIF import/export is native in the Zig core. Export uses a palette of up to
+  256 colors per frame and 1-bit transparency; complex frames are quantized.
 - The CLI and native editor read and write still lossless WebP (`.webp`),
   including transparency. Lossy and animated WebP, AVIF and SVG are unsupported.
   Layered import (PZDOC, PDN, PSD and ORA) and raster-only import-as-layer are

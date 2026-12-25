@@ -37,6 +37,21 @@ pub const Icon = enum {
     tip_flat,
     path_curve,
     path_stable,
+    timeline,
+    play,
+    pause,
+    onion,
+    duplicate,
+    trash,
+    duration,
+    export_gif,
+    export_mp4,
+    settings,
+    merge_up,
+    merge_down,
+    split,
+    eye,
+    eye_off,
 };
 const sprite = @embedFile("icons.svg");
 const Point = struct { horizontal: i32, vertical: i32 };
@@ -73,7 +88,7 @@ fn fixedPoint(point: Point) Point {
 }
 
 fn segments(comptime icon: Icon) IconPath {
-    @setEvalBranchQuota(50000);
+    @setEvalBranchQuota(100000);
     const marker = "id=\"" ++ @tagName(icon) ++ "\"";
     const id_start = std.mem.find(u8, sprite, marker) orelse @compileError("Missing icon " ++ @tagName(icon));
     const path_marker = " d=\"";

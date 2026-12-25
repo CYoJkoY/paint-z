@@ -181,7 +181,6 @@ pub fn decodeAnimation(allocator: Allocator, bytes: []const u8) !Animation {
     errdefer animation.deinit(allocator);
     var canvas = try Surface.init(allocator, width, height);
     defer canvas.deinit();
-    var canvas_ready = false;
     var transparent: ?u8 = null;
     var disposal: Disposal = .unspecified;
     var delay: u16 = 0;
@@ -240,12 +239,6 @@ pub fn decodeAnimation(allocator: Allocator, bytes: []const u8) !Animation {
                 defer allocator.free(indices);
                 var lzw = Lzw{};
                 try lzw.decode(compressed, minimum, indices);
-                if (!canvas_ready) {
-                    canvas_ready = true;
-                } else if (disposal == .background or disposal == .previous) {
-                    for (0..frame_height) |row| for (0..frame_width) |column|
-                        try canvas.set(@intCast(left + column), @intCast(top + row), .transparent);
-                }
                 var previous: ?Surface = if (disposal == .previous) try canvas.clone() else null;
                 defer if (previous) |*pixels| pixels.deinit();
                 var row_order: usize = 0;
@@ -260,8 +253,12 @@ pub fn decodeAnimation(allocator: Allocator, bytes: []const u8) !Animation {
                     }
                 }
                 if (animation.frames.items.len >= max_frames) return error.TooManyGifFrames;
-                try animation.frames.append(allocator, .{ .pixels = try canvas.clone(), .delay = delay });
-                if (previous) |*pixels| canvas = try pixels.clone();
+                try animation.frames.ensureUnusedCapacity(allocator, 1);
+                animation.frames.appendAssumeCapacity(.{ .pixels = try canvas.clone(), .delay = delay });
+                if (previous) |*pixels| std.mem.swap(Surface, &canvas, pixels);
+                if (disposal == .background) for (0..frame_height) |row| for (0..frame_width) |column| {
+                    try canvas.set(@intCast(left + column), @intCast(top + row), .transparent);
+                };
                 transparent = null;
                 disposal = .unspecified;
                 delay = 0;
@@ -354,8 +351,8 @@ fn lzwEncode(allocator: Allocator, indices: []const u8, minimum: u8) ![]u8 {
     return writer.bytes.toOwnedSlice(allocator);
 }
 
-fn bitsFor(count: usize) u3 {
-    var bits: u3 = 1;
+fn bitsFor(count: usize) u4 {
+    var bits: u4 = 1;
     while ((@as(usize, 1) << bits) < count and bits < 8) bits += 1;
     return bits;
 }
@@ -428,6 +425,75 @@ pub fn encode(allocator: Allocator, source: Surface) ![]u8 {
     const compressed = try lzwEncode(allocator, indices, minimum);
     defer allocator.free(compressed);
     try writeSubBlocks(writer, compressed);
+    try writer.writeByte(0x3b);
+    return output.toOwnedSlice();
+}
+
+pub fn encodeDocument(allocator: Allocator, document: @import("document.zig").Document) ![]u8 {
+    if (document.width > 65535 or document.height > 65535) return error.ImageTooLarge;
+    var output: std.Io.Writer.Allocating = .init(allocator);
+    defer output.deinit();
+    const writer = &output.writer;
+    try writer.writeAll("GIF89a");
+    try writer.writeInt(u16, @intCast(document.width), .little);
+    try writer.writeInt(u16, @intCast(document.height), .little);
+    try writer.writeAll(&.{ 0x80, 0, 0, 0, 0, 0, 0, 0, 0 });
+    if (document.frame_count > 1) try writer.writeAll("\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00");
+    const indices = try allocator.alloc(u8, @as(usize, document.width) * document.height);
+    defer allocator.free(indices);
+    for (0..document.frame_count) |frame| {
+        var pixels = try document.compositeFrame(frame);
+        defer pixels.deinit();
+        var palette: [256]Color = @splat(.transparent);
+        var exact: std.AutoHashMap(u32, u8) = .init(allocator);
+        defer exact.deinit();
+        var quantized = false;
+        for (indices, 0..) |*index, position| {
+            const value = pixels.get(@intCast(position % document.width), @intCast(position / document.width));
+            if (value.alpha < 128) {
+                index.* = 0;
+                continue;
+            }
+            const key = @as(u32, value.red) << 16 | @as(u32, value.green) << 8 | value.blue;
+            if (exact.get(key)) |existing| {
+                index.* = existing;
+            } else {
+                if (exact.count() == 255) {
+                    quantized = true;
+                    break;
+                }
+                index.* = @intCast(exact.count() + 1);
+                palette[index.*] = value;
+                try exact.put(key, index.*);
+            }
+        }
+        if (quantized) {
+            for (0..6) |red| for (0..7) |green| for (0..6) |blue| {
+                palette[1 + red * 42 + green * 6 + blue] = Color.rgba(@intCast(red * 51), @intCast((green * 255 + 3) / 6), @intCast(blue * 51), 255);
+            };
+            for (indices, 0..) |*index, position| {
+                const value = pixels.get(@intCast(position % document.width), @intCast(position / document.width));
+                const red = (@as(u16, value.red) * 5 + 127) / 255;
+                const green = (@as(u16, value.green) * 6 + 127) / 255;
+                const blue = (@as(u16, value.blue) * 5 + 127) / 255;
+                index.* = if (value.alpha < 128) 0 else @intCast(1 + red * 42 + green * 6 + blue);
+            }
+        }
+        const bits = bitsFor(if (quantized) 253 else exact.count() + 1);
+        const table_size = @as(usize, 1) << bits;
+        try writer.writeAll(&.{ 0x21, 0xf9, 4, 9 });
+        try writer.writeInt(u16, document.frame_delays[frame], .little);
+        try writer.writeAll(&.{ 0, 0, 0x2c, 0, 0, 0, 0 });
+        try writer.writeInt(u16, @intCast(document.width), .little);
+        try writer.writeInt(u16, @intCast(document.height), .little);
+        try writer.writeByte(0x80 | (@as(u8, bits) - 1));
+        for (palette[0..table_size]) |value| try writer.writeAll(&.{ value.red, value.green, value.blue });
+        const minimum: u8 = @max(2, bits);
+        try writer.writeByte(minimum);
+        const compressed = try lzwEncode(allocator, indices, minimum);
+        defer allocator.free(compressed);
+        try writeSubBlocks(writer, compressed);
+    }
     try writer.writeByte(0x3b);
     return output.toOwnedSlice();
 }

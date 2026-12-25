@@ -51,8 +51,14 @@ must be incremented when an incompatible public contract change is required.
 ## Core ownership and ABI
 
 `Surface` (`src/surface.zig`) stores sparse 32x32 tiles with reference-counted
-copy-on-write snapshots. `Document` (`src/document.zig`) owns layers, profiles,
-selection and editable text data. `History` (`src/history.zig`) stores
+copy-on-write snapshots. `Document` (`src/document.zig`) owns frames, layers,
+profiles, selection and editable text data. Each layer belongs to one frame;
+group relationships stay within that frame. Frame duplication shares pixel
+tiles until edited. A reversible merge wraps adjacent sibling layers without
+replacing their pixels, names or settings. A default merge composites its
+children in place so their blend modes still see the layers below them. Splitting
+restores the children to the layer stack and removes the wrapper. The project
+codec stores frame and reversible-merge metadata in `PZDOC007`. `History` (`src/history.zig`) stores
 transactional tile patches and preserves alternate redo branches. Tools,
 effects, transforms and codecs operate on the same core types regardless of
 whether the caller is the CLI, native UI or C ABI.
@@ -87,6 +93,14 @@ The Windows adapter paints the first mark during the mouse-down event and
 reuses its DIB backbuffer between paints, reallocating it when the client size
 changes. Shared interaction state and document mutations belong in Zig modules
 that can be tested without a window system.
+
+The animation dock and active-layer card use frame metadata and an on-demand
+layer thumbnail from the C ABI. Playback selects existing frames without
+creating undo entries. Onion skinning composites tinted neighboring frames only
+for the canvas preview. GIF uses the shared Zig format dispatcher; the GUI's
+optional MP4 adapter (`src/native/motion.zig`) streams rendered frames to FFmpeg
+with their document timings and replaces the output file only after a successful
+encode. The shared library and core do not require FFmpeg.
 
 The native UI looks up stable message keys through `src/native/localization.zig`.
 A Zig tool runs on the build host, reads one CSV record at a time, and writes

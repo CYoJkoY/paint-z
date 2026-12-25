@@ -269,6 +269,7 @@ pub fn run(app: anytype, smoke: bool) !void {
                 win.WM_LBUTTONUP => {
                     instance.up(coordinate(lparam, 0), coordinate(lparam, 16));
                 },
+                win.WM_RBUTTONDOWN => instance.rightClick(coordinate(lparam, 0), coordinate(lparam, 16)),
                 win.WM_MBUTTONDOWN => instance.radialDown(.middle, coordinate(lparam, 0), coordinate(lparam, 16)),
                 win.WM_MBUTTONUP => instance.radialUp(.middle, coordinate(lparam, 0), coordinate(lparam, 16)),
                 win.WM_XBUTTONDOWN, win.WM_XBUTTONUP => {
