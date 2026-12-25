@@ -31,23 +31,31 @@ action_previous_layer,Prev. layer,上一图层,上一圖層,前のレイヤー,�
 action_next_layer,Next layer,下一图层,下一圖層,次のレイヤー,다음 레이어,Calque suiv.,Nächste Ebene,Capa siguiente,Livello succ.,Próxima camada,След. слой,Nast. warstwa,Volgende laag
 size_minus,-,-,-,-,-,-,-,-,-,-,-,-,-
 size_plus,+,+,+,+,+,+,+,+,+,+,+,+,+
-dialog_discard,"Unsaved changes. Enter: discard, Escape: cancel",尚有未保存的更改。Enter：放弃，Esc：取消,尚有未儲存的變更。Enter：捨棄，Esc：取消,未保存の変更。Enter：破棄、Esc：取消,저장하지 않은 변경 사항. Enter: 버리기 / Esc: 취소,Modifications non enregistrées. Entrée : ignorer / Échap : annuler,Ungespeicherte Änderungen. Enter: verwerfen / Esc: abbrechen,Cambios sin guardar. Intro: descartar / Esc: cancelar,Modifiche non salvate. Invio: scarta / Esc: annulla,Alterações não salvas. Enter: descartar / Esc: cancelar,Есть несохранённые изменения. Enter: отбросить / Esc: отменить,Niezapisane zmiany. Enter: odrzuć / Esc: anuluj,Niet-opgeslagen wijzigingen. Enter: verwerpen / Esc: annuleren
-dialog_open,"Path to open (UTF-8)
-Enter: open, Esc: cancel","打开路径（UTF-8）
-Enter：打开，Esc：取消","開啟路徑（UTF-8）
-Enter：開啟，Esc：取消","開くファイルのパス（UTF-8）
-Enter：開く、Esc：キャンセル","열 파일 경로 (UTF-8)
-Enter: 열기 / Esc: 취소","Chemin à ouvrir (UTF-8)
-Entrée : ouvrir / Échap : annuler","Pfad zum Öffnen (UTF-8)
-Enter: öffnen / Esc: abbrechen","Ruta para abrir (UTF-8)
-Intro: abrir / Esc: cancelar","Percorso da aprire (UTF-8)
-Invio: apri / Esc: annulla","Caminho para abrir (UTF-8)
-Enter: abrir / Esc: cancelar","Путь к файлу (UTF-8)
-Enter: открыть / Esc: отменить","Ścieżka do pliku (UTF-8)
-Enter: otwórz / Esc: anuluj","Te openen pad (UTF-8)
-Enter: openen / Esc: annuleren"
-dialog_save,"Save path (.pzdoc/.png/.ora/...). Enter: save, Escape: cancel",保存路径（.pzdoc/.png/.ora 等）。Enter：保存，Esc：取消,儲存路徑（.pzdoc/.png/.ora 等）。Enter：儲存，Esc：取消,保存パス（.pzdoc/.png/.ora など）。Enter：保存、Esc：取消,저장 경로 (.pzdoc/.png/.ora 등). Enter: 저장 / Esc: 취소,Chemin (.pzdoc/.png/.ora/…). Entrée : enregistrer / Échap : annuler,Speicherpfad (.pzdoc/.png/.ora/…). Enter: speichern / Esc: abbrechen,Ruta de guardado (.pzdoc/.png/.ora/…). Intro: guardar / Esc: cancelar,Percorso (.pzdoc/.png/.ora/…). Invio: salva / Esc: annulla,Caminho (.pzdoc/.png/.ora/…). Enter: salvar / Esc: cancelar,Путь сохранения (.pzdoc/.png/.ora/…). Enter: сохранить / Esc: отменить,Ścieżka zapisu (.pzdoc/.png/.ora/…). Enter: zapisz / Esc: anuluj,Opslagpad (.pzdoc/.png/.ora/…). Enter: opslaan / Esc: annuleren
+dialog_discard,Discard unsaved changes?,放弃未保存的更改？,捨棄未儲存的變更？,未保存の変更を破棄しますか？,저장하지 않은 변경 사항을 버릴까요?,Ignorer les modifications non enregistrées ?,Ungespeicherte Änderungen verwerfen?,¿Descartar los cambios sin guardar?,Scartare le modifiche non salvate?,Descartar as alterações não salvas?,Отбросить несохранённые изменения?,Odrzucić niezapisane zmiany?,Niet-opgeslagen wijzigingen verwerpen?
+dialog_open,Enter the file path,输入要打开的文件路径,輸入要開啟的檔案路徑,開くファイルのパスを入力,열 파일의 경로를 입력하세요,Saisissez le chemin du fichier,Dateipfad eingeben,Introduce la ruta del archivo,Inserisci il percorso del file,Digite o caminho do arquivo,Введите путь к файлу,Wprowadź ścieżkę do pliku,Voer het bestandspad in
+dialog_save,"Save path
+.pzdoc, .png, .ora…","输入保存路径
+.pzdoc, .png, .ora…","輸入儲存路徑
+.pzdoc, .png, .ora…","保存先のパスを入力
+.pzdoc, .png, .ora…","저장 경로 입력
+.pzdoc, .png, .ora…","Chemin de sortie
+.pzdoc, .png, .ora…","Speicherpfad
+.pzdoc, .png, .ora…","Ruta de guardado
+.pzdoc, .png, .ora…","Percorso di salvataggio
+.pzdoc, .png, .ora…","Caminho de salvamento
+.pzdoc, .png, .ora…","Путь сохранения
+.pzdoc, .png, .ora…","Ścieżka zapisu
+.pzdoc, .png, .ora…","Opslagpad
+.pzdoc, .png, .ora…"
 panel_layers,Layers,图层,圖層,レイヤー,레이어,Calques,Ebenen,Capas,Livelli,Camadas,Слои,Warstwy,Lagen
+dialog_cancel,Cancel,取消,取消,キャンセル,취소,Annuler,Abbrechen,Cancelar,Annulla,Cancelar,Отмена,Anuluj,Annuleren
+color_hex_apply,Apply HEX,应用 HEX,套用 HEX,HEX を適用,HEX 적용,Appliquer HEX,HEX anwenden,Aplicar HEX,Applica HEX,Aplicar HEX,Применить HEX,Zastosuj HEX,HEX toepassen
+color_hex_hint,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA
+color_hex_invalid,Invalid HEX,HEX 无效,HEX 無效,無効な HEX,잘못된 HEX,HEX invalide,HEX ungültig,HEX no válido,HEX non valido,HEX inválido,Неверный HEX,Błędny HEX,Ongeldige HEX
+dialog_abandon,Discard,放弃更改,捨棄變更,変更を破棄,변경 버리기,Ignorer,Verwerfen,Descartar,Scarta,Descartar,Отбросить,Odrzuć,Verwerpen
+dialog_file_missing,File not found,找不到文件,找不到檔案,ファイルが見つかりません,파일을 찾을 수 없습니다,Fichier introuvable,Datei nicht gefunden,Archivo no encontrado,File non trovato,Arquivo não encontrado,Файл не найден,Nie znaleziono pliku,Bestand niet gevonden
+dialog_open_failed,Could not open file,无法打开文件,無法開啟檔案,ファイルを開けません,파일을 열 수 없습니다,Ouverture impossible,Datei lässt sich nicht öffnen,No se pudo abrir el archivo,Impossibile aprire il file,Não foi possível abrir,Не удалось открыть файл,Nie można otworzyć pliku,Bestand openen mislukt
+dialog_save_failed,Could not save file,无法保存文件,無法儲存檔案,ファイルを保存できません,파일을 저장할 수 없습니다,Enregistrement impossible,Speichern fehlgeschlagen,No se pudo guardar el archivo,Impossibile salvare il file,Não foi possível salvar,Не удалось сохранить файл,Nie można zapisać pliku,Bestand opslaan mislukt
 panel_history,History,历史记录,歷程記錄,履歴,기록,Historique,Verlauf,Historial,Cronologia,Histórico,История,Historia,Geschiedenis
 panel_tools,Tools,工具,工具,ツール,도구,Outils,Werkzeuge,Herramientas,Strumenti,Ferramentas,Инструменты,Narzędzia,Gereedschap
 panel_document,Document,文档,文件,ドキュメント,문서,Document,Dokument,Documento,Documento,Documento,Документ,Dokument,Document
@@ -63,7 +71,7 @@ status_out_of_memory,Out of memory,内存不足,記憶體不足,メモリ不足,
 status_invalid_state,Invalid document state,文档状态无效,文件狀態無效,無効なドキュメント状態,잘못된 문서 상태,État du document non valide,Ungültiger Dokumentzustand,Estado del documento no válido,Stato del documento non valido,Estado inválido do documento,Недопустимое состояние документа,Nieprawidłowy stan dokumentu,Ongeldige documentstatus
 status_opened,Opened,已打开,已開啟,開きました,열었습니다,Ouvert,Geöffnet,Abierto,Aperto,Aberto,Открыто,Otwarto,Geopend
 status_saved,Saved,已保存,已儲存,保存しました,저장했습니다,Enregistré,Gespeichert,Guardado,Salvato,Salvo,Сохранено,Zapisano,Opgeslagen
-status_exported,Exported; save .pzdoc to preserve editable layers,已导出；保存为 .pzdoc 可保留可编辑图层,已匯出；儲存為 .pzdoc 可保留可編輯圖層,書き出しました。編集可能なレイヤーを保つには .pzdoc で保存してください,내보냈습니다. 편집 가능한 레이어를 유지하려면 .pzdoc로 저장하세요,Exporté ; enregistrez en .pzdoc pour conserver les calques modifiables,Exportiert; als .pzdoc speichern,Exportado; guarda en .pzdoc para conservar las capas editables,Esportato; salva in .pzdoc per mantenere i livelli modificabili,Exportado; salve em .pzdoc para manter as camadas editáveis,Экспортировано; сохраните в .pzdoc для редактирования слоёв,Wyeksportowano; zapisz jako .pzdoc,Geëxporteerd; sla op als .pzdoc om bewerkbare lagen te behouden
+status_exported,Exported. Save layers as .pzdoc.,已导出。用 .pzdoc 保存图层。,已匯出。用 .pzdoc 儲存圖層。,書き出しました。レイヤーは .pzdoc で保存。,내보냈습니다. 레이어는 .pzdoc로 저장하세요.,Exporté. Calques : enregistrez en .pzdoc.,Exportiert. Ebenen als .pzdoc speichern.,Exportado. Guarda las capas en .pzdoc.,Esportato. Salva i livelli in .pzdoc.,Exportado. Salve camadas em .pzdoc.,Экспортировано. Сохраните слои в .pzdoc.,Wyeksportowano. Zapisz warstwy w .pzdoc.,Geëxporteerd. Sla lagen op als .pzdoc.
 status_wheel_middle,Wheel trigger: middle mouse,轮盘触发键：鼠标中键,轉盤觸發鍵：滑鼠中鍵,ホイール起動：マウスの中ボタン,휠 열기: 마우스 가운데 버튼,Bouton de la roue : clic milieu,Rad öffnen: mittlere Maustaste,Abrir rueda: botón central,Apri ruota: tasto centrale,Abrir roda: botão do meio,Вызов колеса: средняя кнопка мыши,Wywołanie koła: środkowy przycisk myszy,Wiel openen: middelste muisknop
 status_wheel_back,Wheel trigger: mouse button 4 (back),轮盘触发键：鼠标键 4（后退）,轉盤觸發鍵：滑鼠鍵 4（返回）,ホイール起動：マウスボタン 4（戻る）,휠 열기: 마우스 버튼 4 (뒤로),Bouton de la roue : bouton 4 (précédent),Rad öffnen: Maustaste 4 (zurück),Abrir rueda: botón 4 (atrás),Apri ruota: tasto 4 (indietro),Abrir roda: botão 4 (voltar),Вызов колеса: кнопка 4 (назад),Wywołanie koła: przycisk 4 (wstecz),Wiel openen: muisknop 4 (terug)
 status_wheel_forward,Wheel trigger: mouse button 5 (forward),轮盘触发键：鼠标键 5（前进）,轉盤觸發鍵：滑鼠鍵 5（前進）,ホイール起動：マウスボタン 5（進む）,휠 열기: 마우스 버튼 5 (앞으로),Bouton de la roue : bouton 5 (suivant),Rad öffnen: Maustaste 5 (vorwärts),Abrir rueda: botón 5 (adelante),Apri ruota: tasto 5 (avanti),Abrir roda: botão 5 (avançar),Вызов колеса: кнопка 5 (вперёд),Wywołanie koła: przycisk 5 (dalej),Wiel openen: muisknop 5 (vooruit)

@@ -1,4 +1,5 @@
 const std = @import("std");
+const ui = @import("ui.zig");
 
 pub const Icon = enum {
     brush,
@@ -34,7 +35,8 @@ pub const Icon = enum {
 const sprite = @embedFile("icons.svg");
 const Point = struct { horizontal: i32, vertical: i32 };
 const Segment = struct { start: Point, end: Point };
-const IconPath = struct { segments: [64]Segment, count: usize };
+const path_capacity = 64;
+const IconPath = struct { segments: [path_capacity]Segment, count: usize };
 
 fn parseCoordinate(text: []const u8) i32 {
     var value: i32 = 0;
@@ -72,7 +74,7 @@ fn segments(comptime icon: Icon) IconPath {
     const path_start = id_start + (std.mem.find(u8, sprite[id_start..], path_marker) orelse unreachable) + path_marker.len;
     const path_end = path_start + (std.mem.findScalar(u8, sprite[path_start..], '"') orelse unreachable);
     var tokens = std.mem.tokenizeScalar(u8, sprite[path_start..path_end], ' ');
-    var result: [64]Segment = undefined;
+    var result: [path_capacity]Segment = undefined;
     var count: usize = 0;
     var origin: Point = undefined;
     var previous: Point = undefined;
@@ -111,18 +113,53 @@ fn segments(comptime icon: Icon) IconPath {
     return .{ .segments = result, .count = count };
 }
 
+const Stroke = struct {
+    start_x: f32,
+    start_y: f32,
+    dx: f32,
+    dy: f32,
+    inverse_length_squared: f32,
+
+    fn distanceSquared(self: Stroke, x_coord: f32, y_coord: f32) f32 {
+        const relative_x = x_coord - self.start_x;
+        const relative_y = y_coord - self.start_y;
+        const fraction = std.math.clamp((relative_x * self.dx + relative_y * self.dy) * self.inverse_length_squared, 0, 1);
+        const offset_x = relative_x - fraction * self.dx;
+        const offset_y = relative_y - fraction * self.dy;
+        return offset_x * offset_x + offset_y * offset_y;
+    }
+};
+
+const IconPaint = struct {
+    strokes: []const Stroke,
+    rgb: u32,
+    radius: f32,
+
+    pub fn sample(self: IconPaint, horizontal: f32, vertical: f32) ui.Paint {
+        const limit = self.radius + 0.5;
+        var distance = limit * limit;
+        for (self.strokes) |stroke| {
+            if (horizontal < stroke.start_x + @min(0, stroke.dx) - limit or horizontal > stroke.start_x + @max(0, stroke.dx) + limit or
+                vertical < stroke.start_y + @min(0, stroke.dy) - limit or vertical > stroke.start_y + @max(0, stroke.dy) + limit) continue;
+            distance = @min(distance, stroke.distanceSquared(horizontal, vertical));
+        }
+        return .{ .rgb = self.rgb, .alpha = ui.coverage(@sqrt(distance) - self.radius) };
+    }
+};
+
 pub fn draw(canvas: anytype, icon: Icon, left: i32, top: i32, size: i32, color: u32) void {
     const path = switch (icon) {
         inline else => |value| comptime segments(value),
     };
-    const units = 24 * 64;
-    for (path.segments[0..path.count]) |segment| {
-        const start_x = @divTrunc(segment.start.horizontal * size + units / 2, units);
-        const start_y = @divTrunc(segment.start.vertical * size + units / 2, units);
-        const end_x = @divTrunc(segment.end.horizontal * size + units / 2, units);
-        const end_y = @divTrunc(segment.end.vertical * size + units / 2, units);
-        if (start_x != end_x or start_y != end_y) canvas.line(left + start_x, top + start_y, left + end_x, top + end_y, color);
+    const scale = ui.number(size) / (24 * 64);
+    var strokes: [path_capacity]Stroke = undefined;
+    for (path.segments[0..path.count], strokes[0..path.count]) |segment, *stroke| {
+        const dx = ui.number(segment.end.horizontal - segment.start.horizontal) * scale;
+        const dy = ui.number(segment.end.vertical - segment.start.vertical) * scale;
+        const length = dx * dx + dy * dy;
+        stroke.* = .{ .start_x = ui.number(left) + ui.number(segment.start.horizontal) * scale, .start_y = ui.number(top) + ui.number(segment.start.vertical) * scale, .dx = dx, .dy = dy, .inverse_length_squared = if (length > 0) 1 / length else 0 };
     }
+    canvas.raster(ui.Rect{ .left = left, .top = top, .width = size, .height = size }, IconPaint{ .strokes = strokes[0..path.count], .rgb = color, .radius = @max(0.55, ui.number(size) * (0.75 / 24.0)) });
 }
 
 test "SVG cubic paths arrive at their endpoint within the icon grid" {

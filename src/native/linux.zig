@@ -15,6 +15,24 @@ const Event = extern union {
     client: extern struct { kind: c_int, serial: c_ulong, send: c_int, display: *Display, window: Window, message_type: c_ulong, format: c_int, data: [5]c_long },
 };
 const Rectangle = extern struct { x: c_short, y: c_short, width: c_ushort, height: c_ushort };
+const FontSetExtents = extern struct { ink: Rectangle, logical: Rectangle };
+const SizeHints = extern struct {
+    flags: c_long,
+    x: c_int = 0,
+    y: c_int = 0,
+    width: c_int = 0,
+    height: c_int = 0,
+    min_width: c_int,
+    min_height: c_int,
+    max_width: c_int = 0,
+    max_height: c_int = 0,
+    width_inc: c_int = 0,
+    height_inc: c_int = 0,
+    aspects: [4]c_int = @splat(0),
+    base_width: c_int = 0,
+    base_height: c_int = 0,
+    win_gravity: c_int = 0,
+};
 
 const X11 = struct {
     library: std.DynLib,
@@ -42,6 +60,7 @@ const X11 = struct {
     XFreePixmap: *const fn (*Display, Window) callconv(.c) c_int,
     XCopyArea: *const fn (*Display, Window, Window, GC, c_int, c_int, c_uint, c_uint, c_int, c_int) callconv(.c) c_int,
     XCreateFontSet: *const fn (*Display, [*:0]const u8, *?[*][*:0]u8, *c_int, *?[*:0]u8) callconv(.c) ?FontSet,
+    XExtentsOfFontSet: *const fn (FontSet) callconv(.c) *const FontSetExtents,
     XFreeStringList: *const fn ([*][*:0]u8) callconv(.c) void,
     XFreeFontSet: *const fn (*Display, FontSet) callconv(.c) void,
     Xutf8DrawString: *const fn (*Display, Window, FontSet, GC, c_int, c_int, [*]const u8, c_int) callconv(.c) void,
@@ -49,6 +68,9 @@ const X11 = struct {
     XSetClipRectangles: *const fn (*Display, GC, c_int, c_int, [*]const Rectangle, c_int, c_int) callconv(.c) c_int,
     XSetClipMask: *const fn (*Display, GC, c_ulong) callconv(.c) c_int,
     XCreateImage: *const fn (*Display, *Visual, c_uint, c_int, c_int, ?[*]u8, c_uint, c_uint, c_int, c_int) callconv(.c) ?*Image,
+    XGetImage: *const fn (*Display, Window, c_int, c_int, c_uint, c_uint, c_ulong, c_int) callconv(.c) ?*Image,
+    XGetPixel: *const fn (*Image, c_int, c_int) callconv(.c) c_ulong,
+    XPutPixel: *const fn (*Image, c_int, c_int, c_ulong) callconv(.c) c_int,
     XPutImage: *const fn (*Display, Window, GC, *Image, c_int, c_int, c_int, c_int, c_uint, c_uint) callconv(.c) c_int,
     XDestroyImage: *const fn (*Image) callconv(.c) c_int,
     XNextEvent: *const fn (*Display, *Event) callconv(.c) c_int,
@@ -57,6 +79,7 @@ const X11 = struct {
     XLookupString: *const fn (*anyopaque, [*]u8, c_int, *c_ulong, ?*anyopaque) callconv(.c) c_int,
     XInternAtom: *const fn (*Display, [*:0]const u8, c_int) callconv(.c) c_ulong,
     XSetWMProtocols: *const fn (*Display, Window, [*]c_ulong, c_int) callconv(.c) c_int,
+    XSetWMNormalHints: *const fn (*Display, Window, *const SizeHints) callconv(.c) void,
     XSync: *const fn (*Display, c_int) callconv(.c) c_int,
 
     fn open() !X11 {
@@ -87,6 +110,7 @@ const X11 = struct {
         result.XFreePixmap = result.library.lookup(@TypeOf(result.XFreePixmap), "XFreePixmap\x00") orelse return error.MissingX11Symbol;
         result.XCopyArea = result.library.lookup(@TypeOf(result.XCopyArea), "XCopyArea\x00") orelse return error.MissingX11Symbol;
         result.XCreateFontSet = result.library.lookup(@TypeOf(result.XCreateFontSet), "XCreateFontSet\x00") orelse return error.MissingX11Symbol;
+        result.XExtentsOfFontSet = result.library.lookup(@TypeOf(result.XExtentsOfFontSet), "XExtentsOfFontSet\x00") orelse return error.MissingX11Symbol;
         result.XFreeStringList = result.library.lookup(@TypeOf(result.XFreeStringList), "XFreeStringList\x00") orelse return error.MissingX11Symbol;
         result.XFreeFontSet = result.library.lookup(@TypeOf(result.XFreeFontSet), "XFreeFontSet\x00") orelse return error.MissingX11Symbol;
         result.Xutf8DrawString = result.library.lookup(@TypeOf(result.Xutf8DrawString), "Xutf8DrawString\x00") orelse return error.MissingX11Symbol;
@@ -94,6 +118,9 @@ const X11 = struct {
         result.XSetClipRectangles = result.library.lookup(@TypeOf(result.XSetClipRectangles), "XSetClipRectangles\x00") orelse return error.MissingX11Symbol;
         result.XSetClipMask = result.library.lookup(@TypeOf(result.XSetClipMask), "XSetClipMask\x00") orelse return error.MissingX11Symbol;
         result.XCreateImage = result.library.lookup(@TypeOf(result.XCreateImage), "XCreateImage\x00") orelse return error.MissingX11Symbol;
+        result.XGetImage = result.library.lookup(@TypeOf(result.XGetImage), "XGetImage\x00") orelse return error.MissingX11Symbol;
+        result.XGetPixel = result.library.lookup(@TypeOf(result.XGetPixel), "XGetPixel\x00") orelse return error.MissingX11Symbol;
+        result.XPutPixel = result.library.lookup(@TypeOf(result.XPutPixel), "XPutPixel\x00") orelse return error.MissingX11Symbol;
         result.XPutImage = result.library.lookup(@TypeOf(result.XPutImage), "XPutImage\x00") orelse return error.MissingX11Symbol;
         result.XDestroyImage = result.library.lookup(@TypeOf(result.XDestroyImage), "XDestroyImage\x00") orelse return error.MissingX11Symbol;
         result.XNextEvent = result.library.lookup(@TypeOf(result.XNextEvent), "XNextEvent\x00") orelse return error.MissingX11Symbol;
@@ -102,6 +129,7 @@ const X11 = struct {
         result.XLookupString = result.library.lookup(@TypeOf(result.XLookupString), "XLookupString\x00") orelse return error.MissingX11Symbol;
         result.XInternAtom = result.library.lookup(@TypeOf(result.XInternAtom), "XInternAtom\x00") orelse return error.MissingX11Symbol;
         result.XSetWMProtocols = result.library.lookup(@TypeOf(result.XSetWMProtocols), "XSetWMProtocols\x00") orelse return error.MissingX11Symbol;
+        result.XSetWMNormalHints = result.library.lookup(@TypeOf(result.XSetWMNormalHints), "XSetWMNormalHints\x00") orelse return error.MissingX11Symbol;
         result.XSync = result.library.lookup(@TypeOf(result.XSync), "XSync\x00") orelse return error.MissingX11Symbol;
         return result;
     }
@@ -116,6 +144,31 @@ const Canvas = struct {
     screen: c_int,
     width: i32 = 1100,
     height: i32 = 820,
+
+    const Raster = struct {
+        api: *X11,
+        pixels: *Image,
+        region: ui.Rect,
+
+        pub fn get(self: Raster, horizontal: i32, vertical: i32) u32 {
+            return @truncate(self.api.XGetPixel(self.pixels, horizontal - self.region.left, vertical - self.region.top));
+        }
+
+        pub fn put(self: Raster, horizontal: i32, vertical: i32, rgb: u32) void {
+            _ = self.api.XPutPixel(self.pixels, horizontal - self.region.left, vertical - self.region.top, rgb);
+        }
+    };
+
+    pub fn raster(self: Canvas, bounds: ui.Rect, painter: anytype) void {
+        const region = bounds.intersection(.{ .width = self.width, .height = self.height });
+        if (region.width <= 0 or region.height <= 0) return;
+        const width: c_uint = @intCast(region.width);
+        const height: c_uint = @intCast(region.height);
+        const pixels = self.api.XGetImage(self.display, self.window, region.left, region.top, width, height, std.math.maxInt(c_ulong), 2) orelse return;
+        defer _ = self.api.XDestroyImage(pixels);
+        ui.raster(Raster{ .api = self.api, .pixels = pixels, .region = region }, region, painter);
+        _ = self.api.XPutImage(self.display, self.window, self.gc, pixels, 0, 0, region.left, region.top, width, height);
+    }
 
     pub fn fill(self: Canvas, left: i32, top: i32, width: i32, height: i32, color: u32) void {
         if (width <= 0 or height <= 0) return;
@@ -133,6 +186,12 @@ const Canvas = struct {
     pub fn textWidth(self: Canvas, value: []const u8) i32 {
         if (self.label_font) |font| return self.api.Xutf8TextEscapement(font, value.ptr, @intCast(value.len));
         return @intCast(8 * value.len);
+    }
+
+    pub fn baselineOffset(self: Canvas) i32 {
+        const font = self.label_font orelse return 5;
+        const bounds = self.api.XExtentsOfFontSet(font).logical;
+        return -@as(i32, bounds.y) - @divTrunc(@as(i32, bounds.height), 2);
     }
 
     pub fn labelText(self: Canvas, value: []const u8, fallback: []const u8) []const u8 {
@@ -210,6 +269,7 @@ pub fn run(app: anytype, smoke: bool) !void {
     _ = api.XSetGraphicsExposures(display, gc, 0);
     var delete_atom = api.XInternAtom(display, "WM_DELETE_WINDOW", 0);
     _ = api.XSetWMProtocols(display, window, @ptrCast(&delete_atom), 1);
+    api.XSetWMNormalHints(display, window, &.{ .flags = 1 << 4, .min_width = ui.min_window_width, .min_height = ui.min_window_height });
     const legacy_title = comptime Catalog.english(.window_title) ++ "";
     _ = api.XStoreName(display, window, legacy_title);
     const title = app.text(.window_title);
@@ -255,6 +315,9 @@ pub fn run(app: anytype, smoke: bool) !void {
                     0xff08 => 8,
                     0xff0d => 13,
                     0xff1b => 27,
+                    0xffff => 46,
+                    0xff50 => 36,
+                    0xff57 => 35,
                     0xff51 => 0x100,
                     0xff53 => 0x101,
                     0xff52 => 0x102,
@@ -270,7 +333,7 @@ pub fn run(app: anytype, smoke: bool) !void {
                 }
             },
             4 => switch (event.input.button) {
-                1 => app.down(event.input.x, event.input.y),
+                1 => if (app.dialog == .none) app.down(event.input.x, event.input.y) else app.dialogClick(canvas, event.input.x, event.input.y),
                 2 => app.radialDown(.middle, event.input.x, event.input.y),
                 8 => app.radialDown(.back, event.input.x, event.input.y),
                 9 => app.radialDown(.forward, event.input.x, event.input.y),

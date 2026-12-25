@@ -6,6 +6,30 @@ const Canvas = struct {
     dc: win.HDC,
     width: i32,
     height: i32,
+    pixels: ?[*]u32 = null,
+
+    const Raster = struct {
+        pixels: [*]u32,
+        stride: usize,
+
+        pub fn get(self: Raster, horizontal: i32, vertical: i32) u32 {
+            return self.pixels[@as(usize, @intCast(vertical)) * self.stride + @as(usize, @intCast(horizontal))];
+        }
+
+        pub fn put(self: Raster, horizontal: i32, vertical: i32, rgb: u32) void {
+            self.pixels[@as(usize, @intCast(vertical)) * self.stride + @as(usize, @intCast(horizontal))] = rgb;
+        }
+    };
+
+    pub fn raster(self: Canvas, bounds: ui.Rect, painter: anytype) void {
+        const pixels = self.pixels orelse return;
+        var clip: win.RECT = undefined;
+        if (win.GetClipBox(self.dc, &clip) <= win.NULLREGION) return;
+        const region = bounds.intersection(.{ .left = clip.left, .top = clip.top, .width = clip.right - clip.left, .height = clip.bottom - clip.top });
+        if (region.width <= 0 or region.height <= 0) return;
+        _ = win.GdiFlush();
+        ui.raster(Raster{ .pixels = pixels, .stride = @intCast(self.width) }, region, painter);
+    }
 
     fn nativeColor(color: u32) u32 {
         return (color & 0xff) << 16 | (color & 0xff00) | ((color >> 16) & 0xff);
@@ -34,6 +58,11 @@ const Canvas = struct {
         var size: win.SIZE = undefined;
         if (win.GetTextExtentPoint32W(self.dc, &buffer, @intCast(length), &size) == 0) return std.math.maxInt(i32);
         return size.cx;
+    }
+
+    pub fn baselineOffset(self: Canvas) i32 {
+        var metrics: win.TEXTMETRICW = undefined;
+        return if (win.GetTextMetricsW(self.dc, &metrics) != 0) @divTrunc(metrics.tmAscent - metrics.tmDescent, 2) else 5;
     }
 
     pub fn labelText(_: Canvas, value: []const u8, fallback: []const u8) []const u8 {
@@ -121,27 +150,53 @@ pub fn run(app: anytype, smoke: bool) !void {
                     return 0;
                 },
                 win.WM_ERASEBKGND => return 1,
+                win.WM_GETMINMAXINFO => {
+                    const info: *win.MINMAXINFO = @ptrFromInt(@as(usize, @bitCast(lparam)));
+                    var rect: win.RECT = .{ .left = 0, .top = 0, .right = ui.min_window_width, .bottom = ui.min_window_height };
+                    _ = win.AdjustWindowRectEx(&rect, win.WS_OVERLAPPEDWINDOW, 0, 0);
+                    info.ptMinTrackSize.x = rect.right - rect.left;
+                    info.ptMinTrackSize.y = rect.bottom - rect.top;
+                    return 0;
+                },
                 win.WM_PAINT => {
                     var paint: win.PAINTSTRUCT = undefined;
                     const dc = win.BeginPaint(window, &paint);
                     defer _ = win.EndPaint(window, &paint);
                     var rect: win.RECT = undefined;
                     _ = win.GetClientRect(window, &rect);
+                    if (rect.right <= 0 or rect.bottom <= 0) return 0;
                     const memory = win.CreateCompatibleDC(dc);
-                    const bitmap = win.CreateCompatibleBitmap(dc, @max(1, rect.right), @max(1, rect.bottom));
+                    defer _ = win.DeleteDC(memory);
+                    var bitmap_info: win.BITMAPINFO = std.mem.zeroes(win.BITMAPINFO);
+                    bitmap_info.bmiHeader = .{ .biSize = @sizeOf(win.BITMAPINFOHEADER), .biWidth = rect.right, .biHeight = -rect.bottom, .biPlanes = 1, .biBitCount = 32, .biCompression = win.BI_RGB, .biSizeImage = 0, .biXPelsPerMeter = 0, .biYPelsPerMeter = 0, .biClrUsed = 0, .biClrImportant = 0 };
+                    var bits: ?*anyopaque = null;
+                    const bitmap = win.CreateDIBSection(memory, &bitmap_info, win.DIB_RGB_COLORS, &bits, null, 0);
+                    if (bitmap == null) {
+                        if (smoke_test) _ = win.PostMessageW(window, win.WM_CLOSE, 0, 0);
+                        return 0;
+                    }
+                    defer _ = win.DeleteObject(bitmap);
                     const previous = win.SelectObject(memory, bitmap);
+                    defer _ = win.SelectObject(memory, previous);
                     if (font != null) _ = win.SelectObject(memory, font);
-                    instance.draw(Canvas{ .dc = memory, .width = rect.right, .height = rect.bottom });
+                    instance.draw(Canvas{ .dc = memory, .width = rect.right, .height = rect.bottom, .pixels = @ptrCast(@alignCast(bits)) });
                     _ = win.BitBlt(dc, 0, 0, rect.right, rect.bottom, memory, 0, 0, win.SRCCOPY);
-                    _ = win.SelectObject(memory, previous);
-                    _ = win.DeleteObject(bitmap);
-                    _ = win.DeleteDC(memory);
                     painted = true;
                     if (smoke_test) _ = win.PostMessageW(window, win.WM_CLOSE, 0, 0);
                     return 0;
                 },
                 win.WM_LBUTTONDOWN => {
-                    instance.down(coordinate(lparam, 0), coordinate(lparam, 16));
+                    if (instance.dialog == .none) {
+                        instance.down(coordinate(lparam, 0), coordinate(lparam, 16));
+                    } else {
+                        const dc = win.GetDC(window);
+                        defer _ = win.ReleaseDC(window, dc);
+                        const previous = if (font != null) win.SelectObject(dc, font) else null;
+                        defer if (previous != null) {
+                            _ = win.SelectObject(dc, previous);
+                        };
+                        instance.dialogClick(Canvas{ .dc = dc, .width = instance.viewport_width, .height = instance.viewport_height }, coordinate(lparam, 0), coordinate(lparam, 16));
+                    }
                 },
                 win.WM_MOUSEMOVE => {
                     if (!tracking_leave) {
@@ -208,7 +263,7 @@ pub fn run(app: anytype, smoke: bool) !void {
                 },
                 else => return win.DefWindowProcW(window, message, wparam, lparam),
             }
-            if (instance.dragging or (instance.radial_open and instance.radial_keyboard == null)) {
+            if (instance.dragging or instance.color_drag != null or (instance.radial_open and instance.radial_keyboard == null)) {
                 if (win.GetCapture() != window) _ = win.SetCapture(window);
             } else if (win.GetCapture() == window) _ = win.ReleaseCapture();
             updatePanelTimer(window);
