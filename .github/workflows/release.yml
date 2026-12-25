@@ -75,7 +75,7 @@ jobs:
           cp -R zig-out/bin/translations "stage/$package/bin/"
           cp zig-out/include/paint-z.h "stage/$package/include/"
           cp LICENSE README.md "stage/$package/"
-          cp docs/ARCHITECTURE.md docs/LOCALIZATION.md "stage/$package/docs/"
+          cp docs/ARCHITECTURE.md docs/LOCALIZATION.md docs/REPOSITORY-INVENTORY.md "stage/$package/docs/"
           tar -czf "$package.tar.gz" -C "stage/$package" LICENSE README.md bin lib include docs
           tar -tzf "$package.tar.gz" > "contents-$package.txt"
           grep -Fx "include/paint-z.h" "contents-$package.txt" >/dev/null

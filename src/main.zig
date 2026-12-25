@@ -2,6 +2,7 @@ const std = @import("std");
 const paintz = @import("paintz");
 const frontend = @import("frontend");
 const build_options = @import("build_options");
+const plugin_host = @import("plugin_host");
 const Color = paintz.Color;
 const Io = std.Io;
 
@@ -15,6 +16,7 @@ const usage =
     \\  paint-z script <commands.txt> [output.png]
     \\  paint-z demo [output.png]
     \\  paint-z convert <input> <output> [--rasterize-groups]
+    \\  paint-z plugin-effect <input> <output> <plugin.dll|plugin.so>
     \\  paint-z pdn-effect <input> <output> <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name> [name=value|name:=json ...]
     \\  paint-z pdn-list <dotnet> <host.dll> <paint.net-dir> <plugin.dll>
     \\  paint-z pdn-describe <dotnet> <host.dll> <paint.net-dir> <plugin.dll> <type-name>
@@ -711,6 +713,13 @@ pub fn main(init: std.process.Init) !void {
             editor = session.editor;
             exportDocument(init, arguments[4], editor.document) catch |err| break :result err;
             break :result {};
+        } else if (std.mem.eql(u8, command, "plugin-effect")) {
+            if (arguments.len != 5) break :result error.InvalidArguments;
+            var editor = editorFromProject(init, arguments[2]) catch |err| break :result err;
+            defer editor.deinit();
+            plugin_host.apply(init.io, &editor, arguments[4]) catch |err| break :result err;
+            exportDocument(init, arguments[3], editor.document) catch |err| break :result err;
+            break :result {};
         } else if (std.mem.eql(u8, command, "pdn-effect")) {
             if (arguments.len < 9) break :result error.InvalidArguments;
             var editor = editorFromProject(init, arguments[2]) catch |err| break :result err;
@@ -822,7 +831,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 test "usage text lists every implemented subcommand" {
-    inline for (.{ "info", "export", "script", "demo", "import-layers", "pdn-effect", "pdn-list", "pdn-describe", "pdn-filetype-list", "pdn-filetype-load", "pdn-filetype-save" }) |command| {
+    inline for (.{ "info", "export", "script", "demo", "import-layers", "plugin-effect", "pdn-effect", "pdn-list", "pdn-describe", "pdn-filetype-list", "pdn-filetype-load", "pdn-filetype-save" }) |command| {
         try std.testing.expect(std.mem.indexOf(u8, usage, command) != null);
     }
 }
