@@ -31,6 +31,8 @@ int pz_open(pz_context *, const uint8_t *bytes, size_t length, int as_layers);
 uint32_t pz_width(pz_context *);
 uint32_t pz_height(pz_context *);
 int pz_render(pz_context *); /* top-down packed RGBA8, including live draft */
+int pz_sample_rgba(pz_context *, int32_t x, int32_t y, uint32_t *rgba); /* committed composite, 0xRRGGBBAA */
+int pz_selection_mask(pz_context *, uint8_t *coverage, size_t length); /* active selection, width*height bytes */
 int pz_state(pz_context *); /* UTF-8 JSON, not NUL terminated */
 int pz_workspace_state(pz_context *); /* state JSON without thumbnails */
 int pz_render_frame(pz_context *, size_t frame); /* committed frame as RGBA8 */

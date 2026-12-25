@@ -23,6 +23,8 @@ const Tool = enum {
     rectangle,
     ellipse,
     fill,
+    wand,
+    eyedropper,
 
     pub fn freehand(self: Tool) bool {
         return self == .brush or self == .pencil or self == .eraser;
@@ -64,6 +66,8 @@ const tool_entries = [_]struct { tool: Tool, icon: icons.Icon, label: Key }{
     .{ .tool = .rectangle, .icon = .rectangle, .label = .tool_rectangle },
     .{ .tool = .ellipse, .icon = .ellipse, .label = .tool_ellipse },
     .{ .tool = .fill, .icon = .fill, .label = .tool_fill },
+    .{ .tool = .wand, .icon = .wand, .label = .tool_wand },
+    .{ .tool = .eyedropper, .icon = .eyedropper, .label = .tool_eyedropper },
 };
 const compact_toolbar_width = 590;
 const compact_status_width = 640;
@@ -77,8 +81,8 @@ const edge_gutter = 8;
 const edge_handle_length = 44;
 const brush_size_width = 110;
 const tool_row_step = 24;
-const tool_columns = 4;
-const tool_grid_height: i32 = ((tool_entries.len + tool_columns - 1) / tool_columns) * tool_row_step;
+const tool_columns = 5;
+const tool_grid_height: i32 = ((tool_entries.len + tool_columns) / tool_columns) * tool_row_step;
 const tool_header_height = 44;
 const Dialog = enum { none, market, open, save, export_gif, export_mp4, frame_duration, confirm_new, confirm_open, confirm_quit };
 const Blend = enum {
@@ -206,6 +210,7 @@ const RadialFace = struct {
 const Action = union(enum) {
     panel: RecallPanel,
     tool: Tool,
+    deselect,
     preset: Preset,
     cycle_path,
     swatch: usize,
@@ -313,6 +318,10 @@ pub const App = struct {
     zoom: f64 = 1,
     pan_x: f64 = 0,
     pan_y: f64 = 0,
+    panning: bool = false,
+    wheel_remainder: i32 = 0,
+    has_selection: bool = false,
+    selection_mask: []u8 = &.{},
     dragging: bool = false,
     start_x: i32 = 0,
     start_y: i32 = 0,
@@ -382,6 +391,7 @@ pub const App = struct {
         self.market.deinit(self.io);
         api.pz_destroy(self.context);
         allocator.free(self.image);
+        allocator.free(self.selection_mask);
         allocator.free(self.onion_background);
         self.path.deinit(allocator);
         self.save_path.deinit(allocator);
@@ -433,8 +443,26 @@ pub const App = struct {
         }
         self.image_width = api.pz_width(self.context);
         self.image_height = api.pz_height(self.context);
+        self.refreshSelection(count);
         for (self.image, 0..) |*pixel, index| {
             pixel.* = self.canvasPixel(rgba[index * 4 ..][0..4].*, index % self.image_width, index / self.image_width);
+        }
+    }
+
+    fn refreshSelection(self: *App, count: usize) void {
+        const required = if (self.has_selection) count else 0;
+        if (self.selection_mask.len != required) {
+            allocator.free(self.selection_mask);
+            self.selection_mask = &.{};
+            if (required == 0) return;
+            self.selection_mask = allocator.alloc(u8, required) catch {
+                self.status_key = .status_out_of_memory;
+                return;
+            };
+        }
+        if (required > 0 and !self.check(api.pz_selection_mask(self.context, self.selection_mask.ptr, required))) {
+            allocator.free(self.selection_mask);
+            self.selection_mask = &.{};
         }
     }
 
@@ -443,6 +471,7 @@ pub const App = struct {
         const Layer = struct { id: u32, parent: ?u32, name: []const u8, frame: usize, visible: bool, joined: bool, mode: Blend };
         const State = struct {
             active: usize,
+            selection: bool,
             frame: usize,
             frame_delays: []const u16,
             can_join_up: bool,
@@ -458,6 +487,7 @@ pub const App = struct {
         defer parsed.deinit();
         const state = parsed.value;
         self.active_layer = state.active;
+        self.has_selection = state.selection;
         self.active_frame = state.frame;
         self.frame_count = state.frame_delays.len;
         @memcpy(self.frame_delays[0..self.frame_count], state.frame_delays);
@@ -518,8 +548,15 @@ pub const App = struct {
     }
 
     fn canvasPixel(self: *const App, rgba: [4]u8, horizontal: usize, vertical: usize) u32 {
-        if (self.onion_background.len == 0) return displayPixel(rgba, horizontal, vertical);
-        return overPixel(rgba, self.onion_background[vertical * self.image_width + horizontal]);
+        const index = vertical * self.image_width + horizontal;
+        const rgb = if (self.onion_background.len == 0) displayPixel(rgba, horizontal, vertical) else overPixel(rgba, self.onion_background[index]);
+        const mask = self.selection_mask;
+        if (mask.len == 0) return rgb;
+        if (mask[index] == 0) return overPixel(.{ 24, 32, 48, 72 }, rgb);
+        if (horizontal == 0 or vertical == 0 or horizontal + 1 == self.image_width or vertical + 1 == self.image_height or
+            mask[index - 1] == 0 or mask[index + 1] == 0 or mask[index - self.image_width] == 0 or mask[index + self.image_width] == 0)
+            return overPixel(if ((horizontal + vertical) % 8 < 4) .{ 255, 255, 255, 160 } else .{ 23, 34, 53, 160 }, rgb);
+        return rgb;
     }
 
     fn refreshOnion(self: *App) void {
@@ -861,7 +898,7 @@ pub const App = struct {
 
     fn drawControlHint(self: *const App, canvas: anytype) void {
         const theme = self.extensions.theme;
-        if (self.dragging or self.radial_open or self.dialog != .none or canvas.width < 40) return;
+        if (self.dragging or self.panning or self.radial_open or self.dialog != .none or canvas.width < 40) return;
         const from_panel = self.panelContains(self.pointer_x, self.pointer_y);
         const controls = if (from_panel) self.panelControls(self.panelBounds()) else if (self.pointer_y >= self.canvasBottom()) self.dockControls() else self.toolbar();
         for (controls.items()) |control| {
@@ -953,7 +990,7 @@ pub const App = struct {
     }
 
     fn brushPreview(self: *const App) ?BrushPreview {
-        if (!self.tool.freehand()) return null;
+        if (self.panning or !self.tool.freehand()) return null;
         if (!self.documentClip().contains(self.pointer_x, self.pointer_y) or self.radial_open or self.dialog != .none) return null;
         if (!self.dragging and self.panelContains(self.pointer_x, self.pointer_y)) return null;
         const diameter = @max(1, @as(i32, @intFromFloat(@round(self.toolDiameter() * self.zoom))));
@@ -968,7 +1005,10 @@ pub const App = struct {
 
     fn drawBrushPreview(self: *const App, canvas: anytype) void {
         const preview = self.brushPreview() orelse return;
-        if (preview.width <= 2 or preview.height <= 2) return;
+        if (preview.width <= 2 or preview.height <= 2) {
+            canvas.fill(preview.left, preview.top, preview.width, preview.height, 0x40d0ff);
+            return;
+        }
         canvas.ellipse(preview.left, preview.top, preview.width, preview.height, 0xffffff);
         canvas.ellipse(preview.left + 1, preview.top + 1, preview.width - 2, preview.height - 2, 0x40d0ff);
     }
@@ -1130,6 +1170,7 @@ pub const App = struct {
                     const column = @as(i32, @intCast(index % tool_columns)) * cell_width;
                     if (row + 22 <= body.height) controls.add(.{ .left = body.left + column, .top = body.top + row, .width = cell_width - 4, .height = 22 }, .{ .tool = entry.tool }, entry.label, entry.icon);
                 }
+                if (body.height >= tool_grid_height - 2) controls.add(.{ .left = body.left + (tool_columns - 1) * cell_width, .top = body.top + tool_grid_height - tool_row_step, .width = cell_width - 4, .height = 22 }, .deselect, .action_deselect, .deselect);
                 if (body.width >= brush_size_width and body.height >= tool_grid_height + 30) {
                     controls.addBrushSize(body.left, body.top + tool_grid_height);
                     if (self.tool == .brush) {
@@ -1375,7 +1416,45 @@ pub const App = struct {
         if (self.radial_open) self.placeRadial(self.radial_origin_x, self.radial_origin_y);
     }
 
+    fn overWorkspace(self: *const App, horizontal: i32, vertical: i32) bool {
+        return self.dialog == .none and !self.radial_open and !self.dragging and self.color_drag == null and
+            horizontal >= 0 and horizontal < self.viewport_width and vertical >= self.canvasTop() and vertical < self.canvasBottom() and
+            !self.panelContains(horizontal, vertical) and self.edgePanel(horizontal, vertical) == .none;
+    }
+
+    pub fn scroll(self: *App, delta: i32, horizontal: i32, vertical: i32) void {
+        if (!self.tool.freehand() or self.panning or !self.overWorkspace(horizontal, vertical)) return;
+        self.pointer_x = horizontal;
+        self.pointer_y = vertical;
+        self.wheel_remainder += delta;
+        const steps = @divTrunc(self.wheel_remainder, 120);
+        self.wheel_remainder = @rem(self.wheel_remainder, 120);
+        self.changeDiameter(@floatFromInt(steps));
+    }
+
+    pub fn middleDown(self: *App, control: bool, horizontal: i32, vertical: i32) void {
+        if (!control) return self.radialDown(.middle, horizontal, vertical);
+        if (!self.overWorkspace(horizontal, vertical)) return;
+        self.panning = true;
+        self.pointer_x = horizontal;
+        self.pointer_y = vertical;
+        self.panel_close_at = null;
+    }
+
+    pub fn middleUp(self: *App, control: bool, horizontal: i32, vertical: i32) void {
+        if (!self.panning) return self.radialUp(.middle, horizontal, vertical);
+        self.pointerMotion(control, horizontal, vertical);
+        self.panning = false;
+        self.updatePanelDismissal(horizontal, vertical, self.nowMs());
+    }
+
+    pub fn pointerMotion(self: *App, control: bool, horizontal: i32, vertical: i32) void {
+        if (!control) self.panning = false;
+        _ = self.move(horizontal, vertical);
+    }
+
     pub fn radialDown(self: *App, trigger: RadialTrigger, horizontal: i32, vertical: i32) void {
+        if (self.panning) return;
         if (self.radial_trigger != trigger or self.radial_open or self.mode != .immersive or self.dialog != .none or self.dragging) return;
         self.beginRadial(horizontal, vertical);
     }
@@ -1454,6 +1533,7 @@ pub const App = struct {
     }
 
     pub fn pointerLeft(self: *App) void {
+        if (self.panning) return;
         self.pointer_x = -1;
         self.pointer_y = -1;
         if (!self.dragging and !self.radial_open) self.updatePanelDismissal(-1, -1, self.nowMs());
@@ -1627,6 +1707,7 @@ pub const App = struct {
         switch (action) {
             .panel => |panel| if (self.panel == panel and (self.panel_hold or self.panel_pinned)) self.closePanel() else self.showPersistentPanel(panel),
             .tool => |tool| self.tool = tool,
+            .deselect => self.command("{\"op\":\"select_none\"}"),
             .preset => |preset| self.preset = preset,
             .cycle_path => self.path_mode = switch (self.path_mode) {
                 .direct => .spline,
@@ -1695,6 +1776,7 @@ pub const App = struct {
             },
             .mode => {
                 self.mode = if (self.mode == .immersive) .studio else .immersive;
+                self.status_key = if (self.mode == .studio) .studio_shortcuts else .hud_shortcuts;
                 self.closePanel();
             },
             .pin => self.togglePin(),
@@ -1704,6 +1786,7 @@ pub const App = struct {
 
     fn available(self: *const App, action: Action) bool {
         return switch (action) {
+            .deselect => self.has_selection,
             .previous_layer => self.previous_layer != null,
             .next_layer => self.next_layer != null,
             .merge_up => self.can_join_up,
@@ -1728,6 +1811,7 @@ pub const App = struct {
     }
 
     pub fn rightClick(self: *App, horizontal: i32, vertical: i32) void {
+        if (self.panning) return;
         if (self.dragging or self.dialog != .none or self.radial_open) return;
         const controls = self.dockControls();
         const action = controls.hit(horizontal, vertical) orelse return;
@@ -1798,7 +1882,7 @@ pub const App = struct {
     }
 
     pub fn down(self: *App, horizontal: i32, vertical: i32) void {
-        if (self.dialog != .none or self.dragging or self.radial_open) return;
+        if (self.dialog != .none or self.dragging or self.radial_open or self.panning) return;
         self.pointer_x = horizontal;
         self.pointer_y = vertical;
         if (self.panelContains(horizontal, vertical)) {
@@ -1845,6 +1929,20 @@ pub const App = struct {
         self.stopPlayback();
         const point = self.position(horizontal, vertical);
         if (point.x < 0 or point.y < 0 or point.x >= self.image_width or point.y >= self.image_height) return;
+        if (self.tool == .eyedropper) {
+            var rgba: u32 = undefined;
+            if (self.check(api.pz_sample_rgba(self.context, point.x, point.y, &rgba))) {
+                self.setColor(rgba);
+                var label: [9]u8 = undefined;
+                self.tell(self.hexLabel(&label));
+            }
+            return;
+        }
+        if (self.tool == .wand) {
+            var buffer: [160]u8 = undefined;
+            self.command(std.fmt.bufPrint(&buffer, "{{\"op\":\"select_wand\",\"sample_merged\":true,\"horizontal\":{d},\"vertical\":{d}}}", .{ point.x, point.y }) catch unreachable);
+            return;
+        }
         self.start_x = point.x;
         self.start_y = point.y;
         self.last_x = point.x;
@@ -1874,6 +1972,13 @@ pub const App = struct {
     }
 
     pub fn move(self: *App, horizontal: i32, vertical: i32) bool {
+        if (self.panning) {
+            self.pan_x += @floatFromInt(horizontal - self.pointer_x);
+            self.pan_y += @floatFromInt(vertical - self.pointer_y);
+            self.pointer_x = horizontal;
+            self.pointer_y = vertical;
+            return true;
+        }
         self.pointer_x = horizontal;
         self.pointer_y = vertical;
         if (self.color_drag != null) {
@@ -1930,6 +2035,7 @@ pub const App = struct {
     }
 
     pub fn cancelStroke(self: *App) void {
+        self.panning = false;
         self.color_drag = null;
         if (self.radial_open) self.updatePanelDismissal(self.pointer_x, self.pointer_y, self.nowMs());
         self.radial_open = false;
@@ -2102,6 +2208,7 @@ pub const App = struct {
     }
 
     pub fn key(self: *App, key_code: u32, control: bool) void {
+        if (self.panning and key_code != 27) return;
         if (self.dialog == .market) {
             if (key_code == 27) {
                 if (self.market.confirmation != null) self.market.confirmation = null else self.cancelDialog();
@@ -2184,6 +2291,7 @@ pub const App = struct {
                 'S' => self.saveDialog(),
                 'Z' => self.command("{\"op\":\"undo\"}"),
                 'Y' => self.command("{\"op\":\"redo\"}"),
+                'D' => self.activate(.deselect),
                 else => {},
             }
         } else switch (key_code) {
@@ -2194,16 +2302,14 @@ pub const App = struct {
             'R' => self.tool = .rectangle,
             'O' => self.tool = .ellipse,
             'F' => self.tool = .fill,
+            'W' => self.tool = .wand,
+            'I' => self.tool = .eyedropper,
             'T' => self.activate(.timeline),
             ' ' => if (self.timeline_open) self.activate(.playback),
             '[' => self.changeDiameter(-1),
             ']' => self.changeDiameter(1),
             '+', '=' => self.zoom = @min(8, self.zoom * 1.25),
             '-' => self.zoom = @max(0.125, self.zoom / 1.25),
-            0x100 => self.pan_x += 40,
-            0x101 => self.pan_x -= 40,
-            0x102 => self.pan_y += 40,
-            0x103 => self.pan_y -= 40,
             else => {},
         }
     }
@@ -2617,6 +2723,121 @@ test "radial palette stays open until explicitly closed" {
     try std.testing.expect(app.panel_hold);
 }
 
+test "wand and eyedropper sample the committed frame through zoom and pan" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.command("{\"op\":\"new\",\"width\":32,\"height\":24}");
+    app.zoom = 2;
+    app.pan_x = 12;
+    app.pan_y = -6;
+    const left = app.imageLeft() + 12;
+    const top = app.imageTop() - 6;
+    app.key('P', false);
+    app.setColor(0x2478caff);
+    for ([_]i32{ 8, 9, 14 }) |column| {
+        app.down(left + column * 2, top + 16);
+        app.up(left + column * 2, top + 16);
+    }
+    app.command("{\"op\":\"add_layer\"}");
+    try std.testing.expectEqual(2, app.layer_count);
+    app.key('W', false);
+    app.down(left + 16, top + 16);
+    try std.testing.expect(app.has_selection and !app.dragging);
+    try std.testing.expectEqual(32 * 24, app.selection_mask.len);
+    try std.testing.expectEqual(255, app.selection_mask[8 * 32 + 8]);
+    try std.testing.expectEqual(255, app.selection_mask[8 * 32 + 9]);
+    try std.testing.expectEqual(0, app.selection_mask[8 * 32 + 14]);
+    app.setColor(0xee3030ff);
+    app.key('P', false);
+    app.down(left + 16, top + 16);
+    app.up(left + 28, top + 16);
+    app.key('I', false);
+    app.down(left + 28, top + 16);
+    try std.testing.expectEqual(0x2478caff, app.color);
+    app.down(left + 16, top + 16);
+    try std.testing.expectEqual(0xee3030ff, app.color);
+    try std.testing.expect(!app.dragging and app.brushPreview() == null);
+    app.key('D', true);
+    try std.testing.expect(!app.has_selection and app.selection_mask.len == 0);
+    app.key('Z', true);
+    try std.testing.expect(app.has_selection);
+    try std.testing.expectEqual(0, app.selection_mask[8 * 32 + 14]);
+}
+
+test "eyedropper ignores the checkerboard and preserves alpha without creating history" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    const input = [_]u8{ 0x30, 0x60, 0x90, 0x80, 0, 0, 0, 0 };
+    const json = "{\"op\":\"image\",\"width\":2,\"height\":1,\"as_layer\":false}";
+    try std.testing.expect(api.pz_apply(app.context, json.ptr, json.len, &input, input.len) != 0);
+    app.refresh();
+    app.key('I', false);
+    app.down(app.imageLeft(), app.imageTop());
+    try std.testing.expectEqual(0x30609080, app.color);
+    app.down(app.imageLeft() + 1, app.imageTop());
+    try std.testing.expectEqual(0, app.color & 255);
+    try std.testing.expect(!app.dirty);
+    const undo = "{\"op\":\"undo\"}";
+    try std.testing.expectEqual(0, api.pz_apply(app.context, undo.ptr, undo.len, null, 0));
+    try std.testing.expectEqualStrings("NothingToUndo", std.mem.span(api.pz_error(app.context)));
+}
+
+test "wheel sizes freehand tools without moving the view or changing a live stroke" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.zoom = 2;
+    app.scroll(60, 350, 320);
+    try std.testing.expectEqual(16, app.brushPreview().?.width);
+    app.scroll(60, 350, 320);
+    const preview = app.brushPreview().?;
+    try std.testing.expectEqual(18, preview.width);
+    try std.testing.expectEqual(341, preview.left);
+    try std.testing.expectEqual(311, preview.top);
+    app.down(350, 320);
+    app.scroll(120, 350, 320);
+    try std.testing.expectEqual(9, app.toolDiameter());
+    app.cancelStroke();
+    app.key('P', false);
+    app.scroll(240, 350, 320);
+    try std.testing.expectEqual(6, app.brushPreview().?.width);
+    app.scroll(-480, 350, 320);
+    try std.testing.expectEqual(1, app.toolDiameter());
+    app.key('E', false);
+    app.scroll(-120, 350, 320);
+    try std.testing.expectEqual(16, app.brushPreview().?.width);
+    app.scroll(120, 350, 5);
+    app.key('I', false);
+    app.scroll(120, 350, 320);
+    try std.testing.expectEqual(8, app.diameter);
+    try std.testing.expectEqual(2, app.zoom);
+    try std.testing.expect(app.pan_x == 0 and app.pan_y == 0 and !app.dirty);
+}
+
+test "only control middle drag pans and releasing either input stops it" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.middleDown(false, 400, 320);
+    try std.testing.expect(app.radial_open and !app.panning);
+    app.middleUp(false, 400, 320);
+    app.key(0x100, false);
+    app.key(0x103, false);
+    app.pointerMotion(true, 420, 350);
+    try std.testing.expect(app.pan_x == 0 and app.pan_y == 0);
+    app.middleDown(true, 400, 320);
+    try std.testing.expect(app.panning and !app.radial_open and app.brushPreview() == null);
+    app.pointerMotion(true, 421, 305);
+    app.middleUp(true, 425, 300);
+    app.pointerMotion(true, 450, 330);
+    try std.testing.expect(!app.panning and app.pan_x == 25 and app.pan_y == -20);
+    app.middleDown(true, 425, 300);
+    app.pointerMotion(false, 430, 310);
+    app.middleUp(false, 430, 310);
+    try std.testing.expect(!app.panning and !app.radial_open and app.pan_x == 25 and app.pan_y == -20);
+    app.middleDown(true, 425, 300);
+    app.cancelStroke();
+    try std.testing.expect(!app.panning and !app.dirty);
+}
+
 test "brush and eraser previews follow zoomed diameter inside the canvas" {
     var app = try App.init(std.testing.io);
     defer app.deinit();
@@ -2658,7 +2879,7 @@ test "pencil size stays independent while brush tip and path controls switch" {
     app.mode = .studio;
     app.panel = .tools;
     app.tool = .pencil;
-    try std.testing.expectEqual(@as(usize, 11), app.panelControls(app.panelBounds()).count);
+    try std.testing.expectEqual(@as(usize, 14), app.panelControls(app.panelBounds()).count);
     try testClick(&app, app.panelControls(app.panelBounds()), .larger);
     try std.testing.expectEqual(@as(f64, 2), app.pencil_diameter);
     try std.testing.expectEqual(@as(f64, 8), app.diameter);
@@ -2879,7 +3100,7 @@ test "window layout keeps all controls and hints apart at supported boundary siz
                         .layers => 12,
                         .document => 5,
                         .history => 4,
-                        .tools => 15,
+                        .tools => 18,
                         .colors => 14,
                         .none => unreachable,
                     };

@@ -22,8 +22,14 @@ the full studio layout. Native interface icons share one local SVG sprite
 (`src/native/icons.svg`). Each icon uses a 24 × 24 grid and explicit absolute
 `M`, `L`, `C` and `Z` commands with integer coordinates. `src/native/icons.zig`
 compiles the paths to segments for the Windows and X11 drawing backends. The
-HUD does not yet expose tool-specific
-hardness/opacity, selection or gradient controls, and the native panels are
+wheel adjusts freehand diameter over the workspace, using the same clamped
+value as the zoom-scaled preview. Only Ctrl+middle drag pans; arrows remain
+available for keyboard navigation. The wand (`W`) selects connected pixels in
+the active frame composite (tolerance 24); `Ctrl+D` clears the mask. The UI
+uses `pz_selection_mask` for display only. The eyedropper (`I`) reads committed
+RGBA through `pz_sample_rgba`, excluding onion skin, checkerboard and selection
+feedback. The HUD does not yet expose tool-specific hardness/opacity, wand
+tolerance or gradient controls, and the native panels are
 basic views rather than the complete management UI. X11 labels use an optional
 fontset with an English fallback; Windows uses UTF-16 GDI text. High-DPI
 awareness, tablet-button mapping and assistive-technology focus trees remain

@@ -15,6 +15,9 @@ tool_eraser,Eraser,橡皮,橡皮擦,消しゴム,지우개,Gomme,Radierer,Borrad
 tool_line,Line,直线,直線,直線,직선,Ligne,Linie,Línea,Linea,Linha,Линия,Linia,Lijn
 tool_rectangle,Rectangle,矩形,矩形,長方形,사각형,Rectangle,Rechteck,Rectángulo,Rettangolo,Retângulo,Прямоуг.,Prostokąt,Rechthoek
 tool_ellipse,Ellipse,椭圆,橢圓,楕円,타원,Ellipse,Ellipse,Elipse,Ellisse,Elipse,Эллипс,Elipsa,Ellips
+tool_wand,Magic wand (W),魔棒 (W),魔棒 (W),自動選択 (W),마술봉 (W),Baguette magique (W),Zauberstab (W),Varita mágica (W),Bacchetta magica (W),Varinha mágica (W),Волшебная палочка (W),Różdżka (W),Toverstaf (W)
+tool_eyedropper,Eyedropper (I),取色器 (I),滴管 (I),スポイト (I),스포이트 (I),Pipette (I),Pipette (I),Cuentagotas (I),Contagocce (I),Conta-gotas (I),Пипетка (I),Pipeta (I),Pipet (I)
+action_deselect,Deselect (Ctrl+D),取消选区 (Ctrl+D),取消選取 (Ctrl+D),選択解除 (Ctrl+D),선택 해제 (Ctrl+D),Désélectionner (Ctrl+D),Auswahl aufheben (Ctrl+D),Deseleccionar (Ctrl+D),Deseleziona (Ctrl+D),Desmarcar (Ctrl+D),Снять выделение (Ctrl+D),Odznacz (Ctrl+D),Deselecteren (Ctrl+D)
 tool_fill,Fill,填充,填滿,塗りつぶし,채우기,Remplir,Füllen,Rellenar,Riempi,Preencher,Заливка,Wypełnij,Vullen
 wheel_brush,Brush,画笔,畫筆,ブラシ,브러시,Pinc.,Pinsel,Pincel,Penn.,Pincel,Кисть,Pędzel,Pens.
 wheel_eraser,Eraser,橡皮,橡皮擦,消しゴム,지우개,Gomme,Radi.,Goma,Gomma,Borr.,Ласт.,Gumka,Gum
@@ -29,7 +32,7 @@ hud_colors,C Colors,C 颜色,C 色彩,C 色,C 색상,C Coul.,C Farben,C Color,C 
 hud_studio,Studio,工作台,工作台,スタジオ,스튜디오,Studio,Studio,Estudio,Studio,Estúdio,Студия,Studio,Studio
 hud_immersive,Immersive,沉浸模式,沉浸模式,没入モード,몰입 모드,Immersif,Immersiv,Inmersivo,Immersivo,Imersivo,Погружение,Tryb immersyjny,Immersief
 hud_shortcuts,Ctrl+Z undo  Ctrl+S save,Ctrl+Z 撤销  Ctrl+S 保存,Ctrl+Z 復原  Ctrl+S 儲存,Ctrl+Z 元に戻す  Ctrl+S 保存,Ctrl+Z 실행 취소  Ctrl+S 저장,Ctrl+Z annuler  Ctrl+S enregistrer,Ctrl+Z rückgängig  Ctrl+S speichern,Ctrl+Z deshacer  Ctrl+S guardar,Ctrl+Z annulla  Ctrl+S salva,Ctrl+Z desfazer  Ctrl+S salvar,Ctrl+Z отменить  Ctrl+S сохранить,Ctrl+Z cofnij  Ctrl+S zapisz,Ctrl+Z ongedaan  Ctrl+S opslaan
-studio_shortcuts,[ ] size | +/- zoom | arrows pan | Esc cancel,[ ] 尺寸 | +/- 缩放 | 方向键平移 | Esc 取消,[ ] 尺寸 | +/- 縮放 | 方向鍵平移 | Esc 取消,[ ] サイズ | +/- ズーム | 矢印で移動 | Esc 取消,[ ] 크기 | +/- 확대/축소 | 방향키 이동 | Esc 취소,[ ] taille | +/- zoom | flèches déplacer | Échap annuler,[ ] Größe | +/- Zoom | Pfeile verschieben | Esc abbrechen,[ ] tamaño | +/- zoom | flechas desplazar | Esc cancelar,[ ] dimensione | +/- zoom | frecce sposta | Esc annulla,[ ] tamanho | +/- zoom | setas deslocar | Esc cancelar,[ ] размер | +/- масштаб | стрелки сдвиг | Esc отмена,[ ] rozmiar | +/- zoom | strzałki przesuń | Esc anuluj,[ ] grootte | +/- zoom | pijlen verschuiven | Esc annuleren
+studio_shortcuts,Scroll: size | +/- zoom | Ctrl+middle drag: pan,滚轮调笔径 | +/- 缩放 | Ctrl+中键拖动平移,滾輪調筆徑 | +/- 縮放 | Ctrl+中鍵拖曳平移,ホイールでサイズ変更 | +/- ズーム | Ctrl+中ドラッグで移動,휠 크기 | +/- 확대/축소 | Ctrl+가운데 버튼 드래그 이동,Molette : taille | +/- zoom | Ctrl+clic milieu glissé : déplacer,Mausrad: Größe | +/- Zoom | Strg+Mitteltaste ziehen: verschieben,Rueda: tamaño | +/- zoom | Ctrl+arrastre central: desplazar,Rotella: dimensione | +/- zoom | Ctrl+trascina col centrale: sposta,Roda: tamanho | +/- zoom | Ctrl+arrastar com botão do meio: mover,Колесо: размер | +/- масштаб | Ctrl+средняя кнопка: сдвиг,Kółko: rozmiar | +/- zoom | Ctrl+przeciągnij środkowym: przesuń,Wiel: grootte | +/- zoom | Ctrl+middelste knop slepen: verschuiven
 layer,Layer,图层,圖層,レイヤー,레이어,Calque,Ebene,Capa,Livello,Camada,Слой,Warstwa,Laag
 action_new,New,新建,新增,新規,새로 만들기,Nouveau,Neu,Nuevo,Nuovo,Novo,Новый,Nowy,Nieuw
 action_open,Open,打开,開啟,開く,열기,Ouvrir,Öffnen,Abrir,Apri,Abrir,Открыть,Otwórz,Openen

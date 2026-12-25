@@ -189,6 +189,24 @@ pub fn run(app: anytype, smoke: bool) !void {
             }
         }
 
+        fn checkMouse(window: win.HWND) !void {
+            var point: win.POINT = .{ .x = 320, .y = 300 };
+            if (win.ClientToScreen(window, &point) == 0) return error.CoordinateSmokeFailed;
+            const screen: win.LPARAM = (@as(win.LPARAM, point.y) << 16) | (point.x & 0xffff);
+            const diameter = instance.diameter;
+            _ = win.SendMessageW(window, win.WM_MOUSEWHEEL, 120 << 16, screen);
+            if (instance.diameter != diameter + 1 or instance.pointer_x != 320 or instance.pointer_y != 300) return error.ScrollSmokeFailed;
+            _ = win.SendMessageW(window, win.WM_MOUSEWHEEL, 0xff88 << 16, screen);
+            if (instance.diameter != diameter or instance.pan_x != 0 or instance.pan_y != 0) return error.ScrollSmokeFailed;
+            const start = (300 << 16) | 320;
+            const end = (290 << 16) | 350;
+            _ = win.SendMessageW(window, win.WM_MBUTTONDOWN, win.MK_CONTROL | win.MK_MBUTTON, start);
+            _ = win.SendMessageW(window, win.WM_MOUSEMOVE, win.MK_CONTROL | win.MK_MBUTTON, end);
+            if (!instance.panning or instance.radial_open or instance.pan_x != 30 or instance.pan_y != -10) return error.PanSmokeFailed;
+            _ = win.SendMessageW(window, win.WM_MBUTTONUP, win.MK_CONTROL, start);
+            if (instance.panning or instance.pan_x != 0 or instance.pan_y != 0) return error.PanSmokeFailed;
+        }
+
         fn checkStroke(window: win.HWND) !void {
             const horizontal = @divTrunc(backbuffer_width, 2);
             const vertical = @divTrunc(backbuffer_height, 2);
@@ -265,7 +283,13 @@ pub fn run(app: anytype, smoke: bool) !void {
                         var tracking: win.TRACKMOUSEEVENT = .{ .cbSize = @sizeOf(win.TRACKMOUSEEVENT), .dwFlags = win.TME_LEAVE, .hwndTrack = window, .dwHoverTime = 0 };
                         tracking_leave = win.TrackMouseEvent(&tracking) != 0;
                     }
-                    _ = instance.move(coordinate(lparam, 0), coordinate(lparam, 16));
+                    instance.pointerMotion(wparam & win.MK_CONTROL != 0, coordinate(lparam, 0), coordinate(lparam, 16));
+                },
+                win.WM_MOUSEWHEEL => {
+                    var point: win.POINT = .{ .x = coordinate(lparam, 0), .y = coordinate(lparam, 16) };
+                    if (win.ScreenToClient(window, &point) == 0) return 0;
+                    const delta: i16 = @bitCast(@as(u16, @truncate(wparam >> 16)));
+                    instance.scroll(delta, point.x, point.y);
                 },
                 win.WM_MOUSELEAVE => {
                     tracking_leave = false;
@@ -280,8 +304,8 @@ pub fn run(app: anytype, smoke: bool) !void {
                     instance.up(coordinate(lparam, 0), coordinate(lparam, 16));
                 },
                 win.WM_RBUTTONDOWN => instance.rightClick(coordinate(lparam, 0), coordinate(lparam, 16)),
-                win.WM_MBUTTONDOWN => instance.radialDown(.middle, coordinate(lparam, 0), coordinate(lparam, 16)),
-                win.WM_MBUTTONUP => instance.radialUp(.middle, coordinate(lparam, 0), coordinate(lparam, 16)),
+                win.WM_MBUTTONDOWN => instance.middleDown(wparam & win.MK_CONTROL != 0, coordinate(lparam, 0), coordinate(lparam, 16)),
+                win.WM_MBUTTONUP => instance.middleUp(wparam & win.MK_CONTROL != 0, coordinate(lparam, 0), coordinate(lparam, 16)),
                 win.WM_XBUTTONDOWN, win.WM_XBUTTONUP => {
                     const back = (wparam >> 16) & 0xffff == win.XBUTTON1;
                     if (message == win.WM_XBUTTONDOWN) {
@@ -293,8 +317,12 @@ pub fn run(app: anytype, smoke: bool) !void {
                 win.WM_SIZE => instance.resize(dimension(lparam, 0), dimension(lparam, 16)),
                 win.WM_KILLFOCUS, win.WM_CANCELMODE, win.WM_CAPTURECHANGED => instance.cancelStroke(),
                 win.WM_SYSKEYDOWN, win.WM_SYSKEYUP, win.WM_KEYUP => {
-                    if (wparam != win.VK_F10 or (lparam & (1 << 29)) != 0) return win.DefWindowProcW(window, message, wparam, lparam);
-                    if (message == win.WM_SYSKEYDOWN and (lparam & (1 << 30)) == 0) instance.key(0x70, false);
+                    if (message == win.WM_KEYUP and wparam == win.VK_CONTROL and instance.panning) {
+                        instance.panning = false;
+                    } else {
+                        if (wparam != win.VK_F10 or (lparam & (1 << 29)) != 0) return win.DefWindowProcW(window, message, wparam, lparam);
+                        if (message == win.WM_SYSKEYDOWN and (lparam & (1 << 30)) == 0) instance.key(0x70, false);
+                    }
                 },
                 win.WM_KEYDOWN => {
                     if (wparam == win.VK_F10 and (lparam & (1 << 30)) != 0) return 0;
@@ -329,7 +357,7 @@ pub fn run(app: anytype, smoke: bool) !void {
                 },
                 else => return win.DefWindowProcW(window, message, wparam, lparam),
             }
-            if (instance.dragging or instance.color_drag != null or (instance.radial_open and instance.radial_keyboard == null)) {
+            if (instance.dragging or instance.panning or instance.color_drag != null or (instance.radial_open and instance.radial_keyboard == null)) {
                 if (win.GetCapture() != window) _ = win.SetCapture(window);
             } else if (win.GetCapture() == window) _ = win.ReleaseCapture();
             updatePanelTimer(window);
@@ -375,6 +403,7 @@ pub fn run(app: anytype, smoke: bool) !void {
         if (!Handler.painted) return error.PaintSmokeFailed;
         if (app.dialog != .market) return error.MarketSmokeFailed;
         _ = win.SendMessageW(window, win.WM_KEYDOWN, win.VK_ESCAPE, 0);
+        try Handler.checkMouse(window);
         try Handler.checkStroke(window);
         var minimum: win.RECT = .{ .left = 0, .top = 0, .right = ui.min_window_width, .bottom = ui.min_window_height };
         _ = win.AdjustWindowRectEx(&minimum, win.WS_OVERLAPPEDWINDOW, 0, 0);

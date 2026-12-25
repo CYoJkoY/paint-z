@@ -287,7 +287,7 @@ pub fn run(app: anytype, smoke: bool) !void {
     const paste_property = api.XInternAtom(display, "PAINTZ_PASTE", 0);
     var pending_paste = false;
     _ = api.XChangeProperty(display, window, title_property, utf8_string, 8, 0, title.ptr, @intCast(title.len));
-    _ = api.XSelectInput(display, window, 1 | 4 | 8 | 32 | 64 | 32768 | 131072 | 2097152);
+    _ = api.XSelectInput(display, window, 1 | 2 | 4 | 8 | 32 | 64 | 32768 | 131072 | 2097152);
     _ = api.XMapWindow(display, window);
     var missing: ?[*][*:0]u8 = null;
     var missing_count: c_int = 0;
@@ -364,23 +364,32 @@ pub fn run(app: anytype, smoke: bool) !void {
                     }
                 }
             },
+            3 => {
+                if (!app.panning) continue;
+                var characters: [8]u8 = undefined;
+                var symbol: c_ulong = 0;
+                _ = api.XLookupString(&event, &characters, characters.len, &symbol, null);
+                if (symbol == 0xffe3 or symbol == 0xffe4) app.panning = false;
+            },
             4 => switch (event.input.button) {
                 1 => if (app.dialog == .none) app.down(event.input.x, event.input.y) else app.dialogClick(canvas, event.input.x, event.input.y),
-                2 => app.radialDown(.middle, event.input.x, event.input.y),
+                2 => app.middleDown(event.input.state & 4 != 0, event.input.x, event.input.y),
                 3 => app.rightClick(event.input.x, event.input.y),
+                4, 5 => app.scroll(if (event.input.button == 4) 120 else -120, event.input.x, event.input.y),
                 8 => app.radialDown(.back, event.input.x, event.input.y),
                 9 => app.radialDown(.forward, event.input.x, event.input.y),
                 else => {},
             },
             5 => switch (event.input.button) {
                 1 => app.up(event.input.x, event.input.y),
-                2 => app.radialUp(.middle, event.input.x, event.input.y),
+                2 => app.middleUp(event.input.state & 4 != 0, event.input.x, event.input.y),
+                4, 5 => continue,
                 8 => app.radialUp(.back, event.input.x, event.input.y),
                 9 => app.radialUp(.forward, event.input.x, event.input.y),
                 else => {},
             },
             6 => {
-                _ = app.move(event.input.x, event.input.y);
+                app.pointerMotion(event.input.state & 4 != 0, event.input.x, event.input.y);
             },
             8 => app.pointerLeft(),
             10 => app.cancelStroke(),

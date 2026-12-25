@@ -123,6 +123,12 @@ pub const Surface = struct {
 
     pub fn alphaBytes(self: Surface, allocator: Allocator) ![]u8 {
         const bytes = try allocator.alloc(u8, @as(usize, self.width) * self.height);
+        self.copyAlpha(bytes);
+        return bytes;
+    }
+
+    pub fn copyAlpha(self: Surface, bytes: []u8) void {
+        std.debug.assert(bytes.len == @as(usize, self.width) * self.height);
         @memset(bytes, 0);
         for (self.tiles, 0..) |tile, index| {
             const source = tile orelse continue;
@@ -136,7 +142,6 @@ pub const Surface = struct {
                 bytes[(top + row) * self.width + left + column] = source.pixels[row * tile_side + column].alpha;
             };
         }
-        return bytes;
     }
 
     pub fn set(self: *Surface, horizontal: i32, vertical: i32, value: Color) !void {
