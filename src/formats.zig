@@ -7,24 +7,19 @@ const pdn = @import("pdn_format.zig");
 const psd = @import("psd_format.zig");
 const gif = @import("gif.zig");
 
-fn animatedGifDocument(allocator: std.mem.Allocator, animation: *const gif.Animation) !Document {
+fn gifDocument(allocator: std.mem.Allocator, animation: *const gif.Animation) !Document {
     const frames = animation.frames.items;
-    if (frames.len > 256) return error.TooManyLayers;
+    if (frames.len > 256) return error.TooManyFrames;
     var document = try Document.init(allocator, frames[0].pixels.width, frames[0].pixels.height);
     errdefer document.deinit();
-    document.activePixels().deinit();
-    document.layers.items[0].pixels = try frames[0].pixels.clone();
-    for (frames[1..], 1..) |*frame, index| {
-        const delayed = frame.delay != 0;
-        const name = if (delayed)
-            try std.fmt.allocPrint(allocator, "帧 {d} · {d}.{d:0>2} 秒", .{ index + 1, frame.delay / 100, frame.delay % 100 })
-        else
-            try std.fmt.allocPrint(allocator, "帧 {d}", .{index + 1});
-        defer allocator.free(name);
-        try document.addLayer(name);
+    for (frames, 0..) |*frame, index| {
+        if (index > 0) try document.insertFrame(false);
+        const replacement = try frame.pixels.clone();
         document.activePixels().deinit();
-        document.layers.items[document.active].pixels = try frame.pixels.clone();
+        document.activePixels().* = replacement;
+        document.frame_delays[index] = if (frame.delay == 0) @import("document.zig").default_delay else frame.delay;
     }
+    try document.selectFrame(0);
     return document;
 }
 
@@ -37,7 +32,7 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) !Document {
     if (gif.isGif(bytes)) {
         var animation = try gif.decodeAnimation(allocator, bytes);
         defer animation.deinit(allocator);
-        if (animation.frames.items.len > 1) return animatedGifDocument(allocator, &animation);
+        return gifDocument(allocator, &animation);
     }
     var pixels = try codec.decode(allocator, bytes);
     errdefer pixels.deinit();
@@ -48,11 +43,19 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) !Document {
 }
 
 pub fn encode(allocator: std.mem.Allocator, document: Document, path: []const u8) ![]u8 {
-    if (ora.isPath(path)) return ora.encode(allocator, document);
-    if (std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".psd")) return psd.encode(allocator, document);
-    if (std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".pdn")) return pdn.encode(allocator, document);
-    if (std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".pzdoc")) return project.encode(allocator, document);
+    const extension = std.fs.path.extension(path);
+    if (std.ascii.eqlIgnoreCase(extension, ".pzdoc")) return project.encode(allocator, document);
+    const is_psd = std.ascii.eqlIgnoreCase(extension, ".psd");
+    const is_pdn = std.ascii.eqlIgnoreCase(extension, ".pdn");
+    if (ora.isPath(path) or is_psd or is_pdn) {
+        if (document.frame_count == 1) return if (is_psd) psd.encode(allocator, document) else if (is_pdn) pdn.encode(allocator, document) else ora.encode(allocator, document);
+        var still = try document.clone();
+        defer still.deinit();
+        still.keepActiveFrame();
+        return if (is_psd) psd.encode(allocator, still) else if (is_pdn) pdn.encode(allocator, still) else ora.encode(allocator, still);
+    }
     const format = codec.Format.fromPath(path) orelse return error.UnsupportedOutput;
+    if (format == .gif) return gif.encodeDocument(allocator, document);
     var pixels = try document.composite();
     defer pixels.deinit();
     return codec.encode(allocator, pixels, format);
@@ -81,14 +84,21 @@ test "document format dispatch preserves layers and rejects unknown outputs" {
     try std.testing.expectError(error.UnsupportedOutput, encode(std.testing.allocator, document, "test.unknown"));
 }
 
-test "animated GIF imports every frame as a layer with its delay" {
+test "animated GIF imports frames and preserves their timing on export" {
     const bytes = "\x47\x49\x46\x38\x39\x61\x04\x00\x04\x00\x81\x00\x00\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x21\xff\x0b\x4e\x45\x54\x53\x43\x41\x50\x45\x32\x2e\x30\x03\x01\x00\x00\x00\x21\xf9\x04\x04\x0a\x00\x00\x00\x2c\x00\x00\x00\x00\x04\x00\x04\x00\x00\x08\x09\x00\x01\x08\x1c\x48\xb0\x20\x80\x80\x00\x21\xf9\x04\x09\x14\x00\x02\x00\x2c\x01\x00\x01\x00\x02\x00\x02\x00\x81\xff\x00\x00\x00\xff\x00\x00\x00\x00\x00\x00\x00\x08\x06\x00\x03\x08\x0c\x10\x10\x00\x3b";
     var document = try decode(std.testing.allocator, bytes);
     defer document.deinit();
     try std.testing.expectEqual(@as(u32, 4), document.width);
     try std.testing.expectEqual(@as(usize, 2), document.layers.items.len);
     try std.testing.expectEqualStrings("Background", document.layers.items[0].name);
-    try std.testing.expectEqualStrings("帧 2 · 0.20 秒", document.layers.items[1].name);
+    try std.testing.expectEqual(@as(u16, 2), document.frame_count);
+    try std.testing.expectEqualSlices(u16, &.{ 10, 20 }, document.frame_delays[0..2]);
     try std.testing.expect(document.layers.items[0].pixels.get(0, 0).eql(.{ .red = 255, .alpha = 255 }));
     try std.testing.expect(document.layers.items[1].pixels.get(1, 1).eql(.{ .green = 255, .alpha = 255 }));
+    const exported = try encode(std.testing.allocator, document, "motion.gif");
+    defer std.testing.allocator.free(exported);
+    var reopened = try decode(std.testing.allocator, exported);
+    defer reopened.deinit();
+    try std.testing.expectEqualSlices(u16, &.{ 10, 20 }, reopened.frame_delays[0..2]);
+    try std.testing.expectEqualDeep(document.layers.items[1].pixels.get(0, 0), reopened.layers.items[1].pixels.get(0, 0));
 }

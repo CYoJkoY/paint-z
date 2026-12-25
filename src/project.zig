@@ -9,12 +9,17 @@ const magic_v2 = "PZDOC002";
 const magic_v3 = "PZDOC003";
 const magic_v4 = "PZDOC004";
 const magic_v5 = "PZDOC005";
-const magic = "PZDOC006";
+const magic_v6 = "PZDOC006";
+const magic = "PZDOC007";
 pub const max_file_size = 256 * 1024 * 1024;
 
 pub fn encode(allocator: Allocator, document: Document) ![]u8 {
     const pixels: u64 = @as(u64, document.width) * document.height * 4;
+    const extended = document.frame_count > 1 or document.frame_delays[0] != 10 or for (document.layers.items) |layer| {
+        if (layer.joined) break true;
+    } else false;
     var total: u64 = 37 + if (document.icc) |bytes| @as(u64, @intCast(bytes.len)) else 0;
+    if (extended) total += 2 + @as(u64, document.frame_count) * 2 + document.layers.items.len * 2;
     for (document.layers.items) |layer| {
         total += pixels + layer.name.len + 24;
         if (layer.text) |text| total += 22 + text.content.len;
@@ -24,7 +29,7 @@ pub fn encode(allocator: Allocator, document: Document) ![]u8 {
     const bytes = try allocator.alloc(u8, @intCast(total));
     errdefer allocator.free(bytes);
     var cursor: usize = 0;
-    @memcpy(bytes[cursor..][0..magic.len], magic);
+    @memcpy(bytes[cursor..][0..magic.len], if (extended) magic else magic_v6);
     cursor += magic.len;
     std.mem.writeInt(u32, bytes[cursor..][0..4], document.width, .little);
     cursor += 4;
@@ -45,7 +50,19 @@ pub fn encode(allocator: Allocator, document: Document) ![]u8 {
         @memcpy(bytes[cursor..][0..profile.len], profile);
         cursor += profile.len;
     }
+    if (extended) {
+        std.mem.writeInt(u16, bytes[cursor..][0..2], document.frame_count, .little);
+        cursor += 2;
+        for (document.frame_delays[0..document.frame_count]) |delay| {
+            std.mem.writeInt(u16, bytes[cursor..][0..2], delay, .little);
+            cursor += 2;
+        }
+    }
     for (document.layers.items) |layer| {
+        if (extended) {
+            bytes[cursor..][0..2].* = .{ layer.frame, @intFromBool(layer.joined) };
+            cursor += 2;
+        }
         std.mem.writeInt(u32, bytes[cursor..][0..4], layer.id, .little);
         std.mem.writeInt(u32, bytes[cursor + 4 ..][0..4], layer.parent orelse 0, .little);
         bytes[cursor + 8] = @intFromBool(layer.group);
@@ -126,9 +143,10 @@ const Cursor = struct {
 
 pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
     if (bytes.len > max_file_size) return error.ProjectTooLarge;
-    if (bytes.len < 24 or (!std.mem.startsWith(u8, bytes, magic) and !std.mem.startsWith(u8, bytes, magic_v5) and !std.mem.startsWith(u8, bytes, magic_v4) and !std.mem.startsWith(u8, bytes, magic_v3) and !std.mem.startsWith(u8, bytes, magic_v2) and !std.mem.startsWith(u8, bytes, magic_v1))) return error.InvalidProject;
+    if (bytes.len < 24 or (!std.mem.startsWith(u8, bytes, magic) and !std.mem.startsWith(u8, bytes, magic_v6) and !std.mem.startsWith(u8, bytes, magic_v5) and !std.mem.startsWith(u8, bytes, magic_v4) and !std.mem.startsWith(u8, bytes, magic_v3) and !std.mem.startsWith(u8, bytes, magic_v2) and !std.mem.startsWith(u8, bytes, magic_v1))) return error.InvalidProject;
     if (@import("checksum.zig").hash(bytes[0 .. bytes.len - 4]) != std.mem.readInt(u32, bytes[bytes.len - 4 ..][0..4], .little)) return error.ProjectChecksumMismatch;
-    const version_six = std.mem.startsWith(u8, bytes, magic);
+    const version_seven = std.mem.startsWith(u8, bytes, magic);
+    const version_six = version_seven or std.mem.startsWith(u8, bytes, magic_v6);
     const version_five = version_six or std.mem.startsWith(u8, bytes, magic_v5);
     const version_four = version_five or std.mem.startsWith(u8, bytes, magic_v4);
     const version_three = version_four or std.mem.startsWith(u8, bytes, magic_v3);
@@ -158,14 +176,24 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
         const length = try cursor.integer(u32);
         if (length > 0) try document.assignIcc(try cursor.take(length));
     }
+    if (version_seven) {
+        document.frame_count = try cursor.integer(u16);
+        if (document.frame_count == 0 or document.frame_count > layer_count) return error.InvalidProject;
+        for (document.frame_delays[0..document.frame_count]) |*delay| {
+            delay.* = try cursor.integer(u16);
+            if (delay.* == 0) return error.InvalidProject;
+        }
+    }
     for (0..layer_count) |index| {
+        const frame = if (version_seven) try cursor.integer(u8) else 0;
+        const joined = if (version_seven) try cursor.integer(u8) else 0;
         const id = if (version_four) try cursor.integer(u32) else @as(u32, @intCast(index + 1));
         const parent_id = if (version_four) try cursor.integer(u32) else 0;
         const group = if (version_four) try cursor.integer(u8) else 0;
         const clipping = if (version_six) try cursor.integer(u8) else 0;
         const offset_x = if (version_four) try cursor.integer(i32) else 0;
         const offset_y = if (version_four) try cursor.integer(i32) else 0;
-        if (id == 0 or group > 1 or clipping > 1 or @abs(@as(i64, offset_x)) > 1000000 or @abs(@as(i64, offset_y)) > 1000000) return error.InvalidProject;
+        if (id == 0 or group > 1 or clipping > 1 or joined > group or frame >= document.frame_count or @abs(@as(i64, offset_x)) > 1000000 or @abs(@as(i64, offset_y)) > 1000000) return error.InvalidProject;
         const name_length = try cursor.integer(u16);
         const metadata = try cursor.take(4);
         if (metadata[0] > 1 or metadata[2] >= std.enums.values(Mode).len or metadata[3] > (if (version_three) @as(u8, 3) else 0)) return error.InvalidProject;
@@ -174,6 +202,8 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
         const layer = &document.layers.items[index];
         for (document.layers.items[0..index]) |previous| if (previous.id == id) return error.InvalidProject;
         layer.id = id;
+        layer.frame = frame;
+        layer.joined = joined == 1;
         layer.parent = if (parent_id == 0) null else parent_id;
         layer.group = group == 1;
         layer.clipping = clipping == 1;
@@ -242,10 +272,13 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
     if (cursor.offset != cursor.bytes.len) return error.InvalidProject;
     document.active = active;
     if (version_four) {
+        var roots: [256]bool = @splat(false);
         for (document.layers.items, 0..) |layer, index| {
             if (layer.id >= next_id) return error.InvalidProject;
             try document.setParent(index, layer.parent);
+            if (layer.parent == null) roots[layer.frame] = true;
         }
+        for (roots[0..document.frame_count]) |present| if (!present) return error.InvalidProject;
         document.next_layer_id = next_id;
     }
     return document;
@@ -331,6 +364,52 @@ test "project v6 preserves clipping layers" {
     defer decoded.deinit();
     try std.testing.expect(decoded.layers.items[1].clipping);
     try std.testing.expect(!decoded.layers.items[0].clipping);
+}
+
+test "project v7 keeps joined layers separable and frame edits independent" {
+    const allocator = std.testing.allocator;
+    var document = try Document.init(allocator, 3, 2);
+    defer document.deinit();
+    const bottom = Color.rgba(175, 120, 220, 255);
+    const ink = Color.rgba(70, 220, 115, 200);
+    try document.activePixels().fill(bottom);
+    try document.addLayer("Ink");
+    try document.activePixels().set(0, 0, ink);
+    document.layers.items[document.active].mode = .multiply;
+    document.layers.items[document.active].opacity = 180;
+    document.layers.items[document.active].offset_x = 1;
+    var before = try document.composite();
+    defer before.deinit();
+    try document.joinLayers(false);
+    var joined = try document.composite();
+    defer joined.deinit();
+    try std.testing.expectEqual(before.get(1, 0), joined.get(1, 0));
+    try document.insertFrame(true);
+    document.frame_delays[1] = 35;
+    const bytes = try encode(allocator, document);
+    defer allocator.free(bytes);
+    try std.testing.expectEqualStrings("PZDOC007", bytes[0..8]);
+    var reopened = try decode(allocator, bytes);
+    defer reopened.deinit();
+    try std.testing.expectEqual(1, reopened.activeFrame());
+    try std.testing.expectEqualSlices(u16, &.{ 10, 35 }, reopened.frame_delays[0..2]);
+    try reopened.duplicateLayer(reopened.active);
+    try std.testing.expect(reopened.layers.items[reopened.active].joined);
+    try reopened.splitLayer();
+    const restored = reopened.layers.items[reopened.active];
+    try std.testing.expectEqualStrings("Ink", restored.name);
+    try std.testing.expectEqual(.multiply, restored.mode);
+    try std.testing.expectEqual(180, restored.opacity);
+    try std.testing.expectEqual(1, restored.offset_x);
+    try std.testing.expectEqual(ink, restored.pixels.get(0, 0));
+    try reopened.activePixels().set(0, 0, .transparent);
+    try reopened.selectFrame(0);
+    try std.testing.expect(reopened.layers.items[reopened.active].joined);
+    try reopened.splitLayer();
+    try std.testing.expectEqual(ink, reopened.activePixels().get(0, 0));
+    var split = try reopened.composite();
+    defer split.deinit();
+    try std.testing.expectEqual(before.get(1, 0), split.get(1, 0));
 }
 
 test "project v4 text opens with default style" {

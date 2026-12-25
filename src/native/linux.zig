@@ -335,6 +335,7 @@ pub fn run(app: anytype, smoke: bool) !void {
             4 => switch (event.input.button) {
                 1 => if (app.dialog == .none) app.down(event.input.x, event.input.y) else app.dialogClick(canvas, event.input.x, event.input.y),
                 2 => app.radialDown(.middle, event.input.x, event.input.y),
+                3 => app.rightClick(event.input.x, event.input.y),
                 8 => app.radialDown(.back, event.input.x, event.input.y),
                 9 => app.radialDown(.forward, event.input.x, event.input.y),
                 else => {},

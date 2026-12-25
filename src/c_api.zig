@@ -125,6 +125,33 @@ pub export fn pz_state(context: ?*Context) c_int {
     return self.result(self.session.state(allocator) catch |err| return self.fail(err));
 }
 
+pub export fn pz_workspace_state(context: ?*Context) c_int {
+    const self = context orelse return 0;
+    return self.result(self.session.stateWithPreviews(allocator, false) catch |err| return self.fail(err));
+}
+
+pub export fn pz_render_frame(context: ?*Context, frame: usize) c_int {
+    const self = context orelse return 0;
+    var pixels = self.session.editor.document.compositeFrame(frame) catch |err| return self.fail(err);
+    defer pixels.deinit();
+    return self.result(frontend.surfaceToRgba(allocator, pixels) catch |err| return self.fail(err));
+}
+
+pub export fn pz_layer_thumbnail(context: ?*Context, index: usize, width: *u32, height: *u32) c_int {
+    const self = context orelse return 0;
+    const document = self.session.editor.document;
+    if (index >= document.layers.items.len) return self.fail(error.InvalidLayer);
+    const layer = document.layers.items[index];
+    var group = if (layer.group) document.compositeGroupContents(index) catch |err| return self.fail(err) else null;
+    defer if (group) |*pixels| pixels.deinit();
+    var thumbnail = core.transform.thumbnail(group orelse layer.pixels, 32) catch |err| return self.fail(err);
+    defer thumbnail.deinit();
+    const rgba = frontend.surfaceToRgba(allocator, thumbnail) catch |err| return self.fail(err);
+    width.* = thumbnail.width;
+    height.* = thumbnail.height;
+    return self.result(rgba);
+}
+
 pub export fn pz_histogram(context: ?*Context) c_int {
     const self = context orelse return 0;
     return self.result(self.session.histogram(allocator) catch |err| return self.fail(err));
