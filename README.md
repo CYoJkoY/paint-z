@@ -34,6 +34,7 @@ zig build --release=safe
 - `zig-out/bin/paint-z-gui` (`.exe` on Windows) - the native painting
   workspace, built with Zig and the platform's windowing API (Win32 GDI on
   Windows, X11 on Linux).
+- `zig-out/bin/translations/*.translation` - native UI language packs.
 - `zig-out/lib/libpaintz.so` on Linux or `zig-out/bin/paintz.dll` plus the
   import library `zig-out/lib/paintz.lib` on Windows - the shared library.
 - `zig-out/include/paint-z.h` - the public C header.
@@ -42,15 +43,17 @@ The native UI supports Windows and Linux only. There is no HTML/JavaScript/CSS
 front end, WebAssembly build, Electron shell or web server.
 
 Push a `vX.Y.Z` tag matching `build.zig.zon` to build and publish archives for
-Windows and Linux (x86_64 and ARM64) with the CLI, the native GUI, the shared
-library and the header. See [Release builds](docs/ARCHITECTURE.md#release-builds).
+Windows and Linux (x86_64 and ARM64) with the CLI, the native GUI, its language
+packs, the shared library and the header. See [Verification and releases](docs/ARCHITECTURE.md#verification-and-releases).
 
 ## Native painting workspace
 
-`paint-z-gui` opens in an immersive canvas-first workspace. The canvas fills
-the window beneath a compact tool/size/zoom HUD; a status strip keeps document
-dimensions, active layer and save state visible. Press `M` to switch to the
-traditional full studio layout and back.
+`paint-z-gui` opens in an immersive canvas-first workspace. The compact top bar
+keeps document, layers, tools, colors and history visible even with every drawer
+closed. The bottom strip shows dimensions, zoom, active layer and save state.
+Click Studio or press `M` to show a fuller toolbar, and click Immersive or press
+`M` again to return. In narrow windows, hover over compact icons to see their
+names and open the Tools drawer to adjust brush diameter.
 
 In immersive mode, hold the middle mouse button (the default trigger), move
 toward one of eight radial sectors, and release to choose brush, eraser, line,
@@ -61,17 +64,17 @@ selected button is reserved for the wheel while immersive mode is active.
 `F8` opens the wheel from the keyboard; arrow keys move the selection, Enter
 confirms and `Esc` cancels.
 
-Move to a window edge to recall a panel: left edge opens layers, right edge
-opens history, top edge opens tools and bottom edge opens document. `C` or the
-HUD color swatch toggles the color panel. Moving back over the panel keeps it
-open; after leaving the panel or the edge, it dismisses after a 220 ms delay.
-`F10` toggles pinning so the active panel stays open. A click outside an
-unpinned panel closes it and returns directly to the canvas. Edge recall and
-panel dismissal are suppressed while a canvas gesture or the wheel is active.
+Click a top-bar entry to open its drawer; click it again or use the drawer's
+close button to hide it. In immersive mode, the original edge shortcuts also
+work: left for layers, right for history, top for tools and bottom for document.
+An edge-opened drawer dismisses 220 ms after the pointer leaves. Click the pin
+or press `F10` to keep the drawer open while drawing. Click outside an unpinned
+drawer to dismiss it, or press `Esc`. `C` toggles colors in immersive mode.
+Edge recall and automatic dismissal pause during a stroke or radial gesture.
 
-The HUD shows the selected tool, brush diameter, zoom, color swatch and studio
-entry; the bottom status strip shows document dimensions, active layer and
-save state. Contextual hardness/opacity, selection-combination and
+The toolbar shows the brush diameter and current color. The selected tool is
+highlighted in the tools drawer, studio toolbar and wheel.
+Contextual hardness/opacity, selection-combination and
 gradient-stop controls are not implemented because the current native tools
 and C ABI stroke surface do not expose them. The wheel intentionally contains
 only the six painting tools, undo and the color-panel entry; there is no
@@ -80,12 +83,13 @@ management views: layers (previous/next/add), history (undo/redo), tools,
 document (new/open/save) and a 10-color palette. They are not the complete
 former browser management UI.
 
-Wheel icons come from the local SVG sprite `src/native/wheel.svg`, parsed at
-compile time and drawn as vector lines by `src/native/icons.zig`; no icon font,
-Emoji or Unicode symbol substitutes for an action icon. Windows renders
-Chinese labels with UTF-16 text through Win32 GDI. Linux attempts an X11
-fontset for UTF-8 labels and falls back to English labels if the locale or
-fontset is unavailable. Pen/tablet button mapping, touchpad-specific gestures,
+Toolbar, drawer, wheel, dialog and status icons share the local SVG sprite
+`src/native/icons.svg`. Its paths compile into geometry rendered by
+`src/native/icons.zig` using native drawing APIs, with no runtime SVG library
+or icon font. Windows renders
+localized labels with UTF-16 text through Win32 GDI. Linux uses an X11
+font set for UTF-8 labels and falls back to English labels if the font set
+is unavailable. Pen/tablet button mapping, touchpad-specific gestures,
 per-monitor high-DPI awareness and an assistive-technology focus tree are not
 implemented.
 
@@ -108,6 +112,18 @@ shared library's C ABI.
 The command line flags `--smoke-test`, `--window-smoke-test` and `--help` are
 available for automated checks; `zig build smoke` runs the headless smoke
 test.
+
+### Interface language
+
+The GUI follows the Windows display language or the Linux message locale
+(`LC_ALL`, `LC_MESSAGES`, then `LANG`). To override it at launch, set
+`PAINTZ_LOCALE`, for example `PAINTZ_LOCALE=zh-CN zig build gui` in a POSIX
+shell or `$env:PAINTZ_LOCALE = 'zh-CN'; zig build gui` in PowerShell.
+
+The GUI looks next to its executable in `translations/` and loads only the
+selected `.translation` file. English is built in and is used if a language,
+pack, or individual message is missing, or if a pack cannot be read. See
+[Editing translations](docs/LOCALIZATION.md) for the CSV format and build steps.
 
 ## C ABI shared library
 

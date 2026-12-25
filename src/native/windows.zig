@@ -1,5 +1,6 @@
 const std = @import("std");
 const win = @import("win32");
+const ui = @import("ui.zig");
 
 const Canvas = struct {
     dc: win.HDC,
@@ -11,6 +12,7 @@ const Canvas = struct {
     }
 
     pub fn fill(self: Canvas, left: i32, top: i32, width: i32, height: i32, color: u32) void {
+        if (width <= 0 or height <= 0) return;
         const brush = win.CreateSolidBrush(nativeColor(color));
         defer _ = win.DeleteObject(brush);
         const rect: win.RECT = .{ .left = left, .top = top, .right = left + width, .bottom = top + height };
@@ -22,12 +24,20 @@ const Canvas = struct {
         const length = std.unicode.utf8ToUtf16Le(&buffer, value) catch return;
         _ = win.SetTextColor(self.dc, nativeColor(color));
         _ = win.SetBkMode(self.dc, win.TRANSPARENT);
-        _ = win.TextOutW(self.dc, left, baseline - 15, &buffer, @intCast(length));
+        _ = win.SetTextAlign(self.dc, win.TA_BASELINE);
+        _ = win.TextOutW(self.dc, left, baseline, &buffer, @intCast(length));
     }
 
-    pub fn label(self: Canvas, left: i32, baseline: i32, value: []const u8, fallback: []const u8, color: u32) void {
-        _ = fallback;
-        self.text(left, baseline, value, color);
+    pub fn textWidth(self: Canvas, value: []const u8) i32 {
+        var buffer: [4096]u16 = undefined;
+        const length = std.unicode.utf8ToUtf16Le(&buffer, value) catch return std.math.maxInt(i32);
+        var size: win.SIZE = undefined;
+        if (win.GetTextExtentPoint32W(self.dc, &buffer, @intCast(length), &size) == 0) return std.math.maxInt(i32);
+        return size.cx;
+    }
+
+    pub fn labelText(_: Canvas, value: []const u8, fallback: []const u8) []const u8 {
+        return if (value.len == 0) fallback else value;
     }
 
     pub fn line(self: Canvas, start_x: i32, start_y: i32, end_x: i32, end_y: i32, color: u32) void {
@@ -74,6 +84,14 @@ fn dimension(value: win.LPARAM, shift: u6) i32 {
     return @intCast(@as(u16, @truncate(@as(usize, @bitCast(value)) >> shift)));
 }
 
+pub fn preferredLocale(_: *const std.process.Environ.Map, buffer: []u8) []const u8 {
+    var wide: [win.LOCALE_NAME_MAX_LENGTH]u16 = undefined;
+    const size = win.LCIDToLocaleName(win.GetUserDefaultUILanguage(), &wide, wide.len, 0);
+    if (size <= 1) return "en";
+    const length = std.unicode.utf16LeToUtf8(buffer, wide[0..@intCast(size - 1)]) catch return "en";
+    return buffer[0..length];
+}
+
 pub fn run(app: anytype, smoke: bool) !void {
     const Handler = struct {
         var instance: @TypeOf(app) = undefined;
@@ -81,6 +99,7 @@ pub fn run(app: anytype, smoke: bool) !void {
         var painted: bool = false;
         var high_surrogate: ?u16 = null;
         var tracking_leave: bool = false;
+        var font: win.HFONT = null;
 
         fn updatePanelTimer(window: win.HWND) void {
             if (instance.panelDelay()) |delay| {
@@ -111,6 +130,7 @@ pub fn run(app: anytype, smoke: bool) !void {
                     const memory = win.CreateCompatibleDC(dc);
                     const bitmap = win.CreateCompatibleBitmap(dc, @max(1, rect.right), @max(1, rect.bottom));
                     const previous = win.SelectObject(memory, bitmap);
+                    if (font != null) _ = win.SelectObject(memory, font);
                     instance.draw(Canvas{ .dc = memory, .width = rect.right, .height = rect.bottom });
                     _ = win.BitBlt(dc, 0, 0, rect.right, rect.bottom, memory, 0, 0, win.SRCCOPY);
                     _ = win.SelectObject(memory, previous);
@@ -154,7 +174,12 @@ pub fn run(app: anytype, smoke: bool) !void {
                 },
                 win.WM_SIZE => instance.resize(dimension(lparam, 0), dimension(lparam, 16)),
                 win.WM_KILLFOCUS, win.WM_CANCELMODE, win.WM_CAPTURECHANGED => instance.cancelStroke(),
+                win.WM_SYSKEYDOWN, win.WM_SYSKEYUP, win.WM_KEYUP => {
+                    if (wparam != win.VK_F10 or (lparam & (1 << 29)) != 0) return win.DefWindowProcW(window, message, wparam, lparam);
+                    if (message == win.WM_SYSKEYDOWN and (lparam & (1 << 30)) == 0) instance.key(0x70, false);
+                },
                 win.WM_KEYDOWN => {
+                    if (wparam == win.VK_F10 and (lparam & (1 << 30)) != 0) return 0;
                     const key: u32 = switch (wparam) {
                         win.VK_LEFT => 0x100,
                         win.VK_RIGHT => 0x101,
@@ -193,6 +218,10 @@ pub fn run(app: anytype, smoke: bool) !void {
     };
     Handler.instance = app;
     Handler.smoke_test = smoke;
+    Handler.font = win.CreateFontW(-15, 0, 0, 0, win.FW_NORMAL, 0, 0, 0, win.DEFAULT_CHARSET, win.OUT_DEFAULT_PRECIS, win.CLIP_DEFAULT_PRECIS, win.CLEARTYPE_QUALITY, win.DEFAULT_PITCH, std.unicode.utf8ToUtf16LeStringLiteral("Segoe UI"));
+    defer if (Handler.font != null) {
+        _ = win.DeleteObject(Handler.font);
+    };
     const module = win.GetModuleHandleW(null);
     var class: win.WNDCLASSW = std.mem.zeroes(win.WNDCLASSW);
     const name = std.unicode.utf8ToUtf16LeStringLiteral("PaintZNative");
@@ -200,9 +229,18 @@ pub fn run(app: anytype, smoke: bool) !void {
     class.hInstance = module;
     class.lpszClassName = name;
     class.hCursor = win.LoadCursorW(null, @ptrFromInt(32512));
+    class.hIcon = win.LoadIconW(module, @ptrFromInt(100));
     if (win.RegisterClassW(&class) == 0) return error.RegisterWindowFailed;
     defer _ = win.UnregisterClassW(name, module);
-    const window = win.CreateWindowExW(0, name, std.unicode.utf8ToUtf16LeStringLiteral("paint-z | Native Zig workspace"), win.WS_OVERLAPPEDWINDOW, win.CW_USEDEFAULT, win.CW_USEDEFAULT, 1100, 820, null, null, module, null) orelse return error.CreateWindowFailed;
+    var title_buffer: [512]u16 = undefined;
+    const title_length = std.unicode.utf8ToUtf16Le(title_buffer[0 .. title_buffer.len - 1], app.text(.window_title)) catch
+        try std.unicode.utf8ToUtf16Le(title_buffer[0 .. title_buffer.len - 1], @import("localization.zig").english(.window_title));
+    title_buffer[title_length] = 0;
+    const window = win.CreateWindowExW(0, name, @ptrCast(&title_buffer), win.WS_OVERLAPPEDWINDOW, win.CW_USEDEFAULT, win.CW_USEDEFAULT, 1100, 820, null, null, module, null) orelse return error.CreateWindowFailed;
+    const dark: win.BOOL = 1;
+    if (win.DwmSetWindowAttribute(window, 20, &dark, @sizeOf(win.BOOL)) != 0) _ = win.DwmSetWindowAttribute(window, 19, &dark, @sizeOf(win.BOOL));
+    const caption = Canvas.nativeColor(ui.color.rail);
+    _ = win.DwmSetWindowAttribute(window, 35, &caption, @sizeOf(u32));
     _ = win.ShowWindow(window, if (smoke) win.SW_HIDE else win.SW_SHOW);
     _ = win.InvalidateRect(window, null, 0);
     _ = win.UpdateWindow(window);

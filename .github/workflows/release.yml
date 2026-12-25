@@ -64,7 +64,7 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
         run: |
           package="paint-z-${{ matrix.artifact }}-$TAG"
-          mkdir -p "stage/$package/bin" "stage/$package/lib" "stage/$package/include"
+          mkdir -p "stage/$package/bin" "stage/$package/lib" "stage/$package/include" "stage/$package/docs"
           if [[ '${{ matrix.target }}' == *-windows ]]; then
             cp zig-out/bin/paint-z.exe zig-out/bin/paint-z-gui.exe zig-out/bin/paintz.dll "stage/$package/bin/"
             cp zig-out/lib/paintz.lib "stage/$package/lib/"
@@ -72,11 +72,15 @@ jobs:
             cp zig-out/bin/paint-z zig-out/bin/paint-z-gui "stage/$package/bin/"
             cp zig-out/lib/libpaintz.so "stage/$package/lib/"
           fi
+          cp -R zig-out/bin/translations "stage/$package/bin/"
           cp zig-out/include/paint-z.h "stage/$package/include/"
           cp LICENSE README.md "stage/$package/"
-          tar -czf "$package.tar.gz" -C "stage/$package" LICENSE README.md bin lib include
+          cp docs/ARCHITECTURE.md docs/LOCALIZATION.md "stage/$package/docs/"
+          tar -czf "$package.tar.gz" -C "stage/$package" LICENSE README.md bin lib include docs
           tar -tzf "$package.tar.gz" > "contents-$package.txt"
           grep -Fx "include/paint-z.h" "contents-$package.txt" >/dev/null
+          grep -Fx "bin/translations/en.translation" "contents-$package.txt" >/dev/null
+          grep -Fx "bin/translations/zh-CN.translation" "contents-$package.txt" >/dev/null
           if [[ '${{ matrix.target }}' == *-windows ]]; then
             grep -Fx "lib/paintz.lib" "contents-$package.txt" >/dev/null
           else

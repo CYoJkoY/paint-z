@@ -120,12 +120,16 @@ jobs:
       - name: Unit tests
         run: zig build test
       - name: Native UI smoke test
+        env:
+          PAINTZ_LOCALE: zh-CN
         run: zig build smoke
       - name: Verify installed artifacts (Windows)
         if: matrix.os == 'windows-latest'
+        env:
+          PAINTZ_LOCALE: zh-CN
         shell: pwsh
         run: |
-          foreach ($file in 'zig-out/bin/paint-z.exe', 'zig-out/bin/paint-z-gui.exe', 'zig-out/bin/paintz.dll', 'zig-out/lib/paintz.lib', 'zig-out/include/paint-z.h') {
+          foreach ($file in 'zig-out/bin/paint-z.exe', 'zig-out/bin/paint-z-gui.exe', 'zig-out/bin/paintz.dll', 'zig-out/lib/paintz.lib', 'zig-out/include/paint-z.h', 'zig-out/bin/translations/en.translation', 'zig-out/bin/translations/zh-CN.translation') {
             if (!(Test-Path $file)) { throw "zig build did not install $file" }
           }
           & ./zig-out/bin/paint-z.exe --version
@@ -134,8 +138,10 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "native window smoke test exited $($process.ExitCode)" }
       - name: Verify installed artifacts and window (Linux)
         if: matrix.os == 'ubuntu-latest'
+        env:
+          PAINTZ_LOCALE: zh-CN
         run: |
-          for file in zig-out/bin/paint-z zig-out/bin/paint-z-gui zig-out/lib/libpaintz.so zig-out/include/paint-z.h; do
+          for file in zig-out/bin/paint-z zig-out/bin/paint-z-gui zig-out/lib/libpaintz.so zig-out/include/paint-z.h zig-out/bin/translations/en.translation zig-out/bin/translations/zh-CN.translation; do
             test -f "$file" || { echo "zig build did not install $file"; exit 1; }
           done
           ./zig-out/bin/paint-z --version

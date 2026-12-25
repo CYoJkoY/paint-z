@@ -1,0 +1,69 @@
+key,en,zh-CN,zh-TW,ja,ko,fr,de,es,it,pt-BR,ru,pl,nl
+window_title,paint-z | Native Zig workspace,paint-z | 原生 Zig 工作区,paint-z | 原生 Zig 工作區,paint-z | Zig ネイティブ作業領域,paint-z | Zig 네이티브 작업 공간,paint-z | Espace de travail Zig natif,paint-z | Native Zig-Arbeitsfläche,paint-z | Espacio de trabajo nativo en Zig,paint-z | Area di lavoro nativa in Zig,paint-z | Área de trabalho nativa em Zig,paint-z | Рабочая область на Zig,paint-z | Natywny obszar roboczy Zig,paint-z | Native Zig-werkruimte
+tool_brush,Brush,画笔,畫筆,ブラシ,브러시,Pinceau,Pinsel,Pincel,Pennello,Pincel,Кисть,Pędzel,Penseel
+tool_eraser,Eraser,橡皮,橡皮擦,消しゴム,지우개,Gomme,Radierer,Borrador,Gomma,Borracha,Ластик,Gumka,Gum
+tool_line,Line,直线,直線,直線,직선,Ligne,Linie,Línea,Linea,Linha,Линия,Linia,Lijn
+tool_rectangle,Rectangle,矩形,矩形,長方形,사각형,Rectangle,Rechteck,Rectángulo,Rettangolo,Retângulo,Прямоуг.,Prostokąt,Rechthoek
+tool_ellipse,Ellipse,椭圆,橢圓,楕円,타원,Ellipse,Ellipse,Elipse,Ellisse,Elipse,Эллипс,Elipsa,Ellips
+tool_fill,Fill,填充,填滿,塗りつぶし,채우기,Remplir,Füllen,Rellenar,Riempi,Preencher,Заливка,Wypełnij,Vullen
+wheel_brush,Brush,画笔,畫筆,ブラシ,브러시,Pinc.,Pinsel,Pincel,Penn.,Pincel,Кисть,Pędzel,Pens.
+wheel_eraser,Eraser,橡皮,橡皮擦,消しゴム,지우개,Gomme,Radi.,Goma,Gomma,Borr.,Ласт.,Gumka,Gum
+wheel_rectangle,Rect,矩形,矩形,長方形,사각형,Rect.,Recht.,Rect.,Rett.,Ret.,Прям.,Prost.,Recht.
+wheel_ellipse,Ellipse,椭圆,橢圓,楕円,타원,Ell.,Ell.,Elipse,Ell.,Elipse,Элл.,Elipsa,Ellips
+wheel_fill,Fill,填充,填滿,塗り,채우기,Rempl.,Füllen,Rell.,Riemp.,Preen.,Зал.,Wyp.,Vullen
+wheel_undo,Undo,撤销,復原,取消,취소,Annul.,Zurück,Desh.,Ann.,Desf.,Отм.,Cofnij,Herstel
+wheel_colors,Colors,颜色,色彩,色,색상,Coul.,Farben,Colori,Colori,Cores,Цвета,Kolory,Kleur
+hud_size_down,Size -,尺寸 -,尺寸 -,縮小 -,크기 -,Taille -,Größe -,Tam. -,Dim. -,Tam. -,Разм. -,Rozm. -,Maat -
+hud_size_up,Size +,尺寸 +,尺寸 +,拡大 +,크기 +,Taille +,Größe +,Tam. +,Dim. +,Tam. +,Разм. +,Rozm. +,Maat +
+hud_colors,C Colors,C 颜色,C 色彩,C 色,C 색상,C Coul.,C Farben,C Color,C Colori,C Cores,C Цвета,C Kolory,C Kleur
+hud_studio,Studio,工作台,工作台,スタジオ,스튜디오,Studio,Studio,Estudio,Studio,Estúdio,Студия,Studio,Studio
+hud_immersive,Immersive,沉浸模式,沉浸模式,没入モード,몰입 모드,Immersif,Immersiv,Inmersivo,Immersivo,Imersivo,Погружение,Tryb immersyjny,Immersief
+hud_shortcuts,Ctrl+Z undo  Ctrl+S save,Ctrl+Z 撤销  Ctrl+S 保存,Ctrl+Z 復原  Ctrl+S 儲存,Ctrl+Z 元に戻す  Ctrl+S 保存,Ctrl+Z 실행 취소  Ctrl+S 저장,Ctrl+Z annuler  Ctrl+S enregistrer,Ctrl+Z rückgängig  Ctrl+S speichern,Ctrl+Z deshacer  Ctrl+S guardar,Ctrl+Z annulla  Ctrl+S salva,Ctrl+Z desfazer  Ctrl+S salvar,Ctrl+Z отменить  Ctrl+S сохранить,Ctrl+Z cofnij  Ctrl+S zapisz,Ctrl+Z ongedaan  Ctrl+S opslaan
+studio_shortcuts,[ ] size | +/- zoom | arrows pan | Esc cancel,[ ] 尺寸 | +/- 缩放 | 方向键平移 | Esc 取消,[ ] 尺寸 | +/- 縮放 | 方向鍵平移 | Esc 取消,[ ] サイズ | +/- ズーム | 矢印で移動 | Esc 取消,[ ] 크기 | +/- 확대/축소 | 방향키 이동 | Esc 취소,[ ] taille | +/- zoom | flèches déplacer | Échap annuler,[ ] Größe | +/- Zoom | Pfeile verschieben | Esc abbrechen,[ ] tamaño | +/- zoom | flechas desplazar | Esc cancelar,[ ] dimensione | +/- zoom | frecce sposta | Esc annulla,[ ] tamanho | +/- zoom | setas deslocar | Esc cancelar,[ ] размер | +/- масштаб | стрелки сдвиг | Esc отмена,[ ] rozmiar | +/- zoom | strzałki przesuń | Esc anuluj,[ ] grootte | +/- zoom | pijlen verschuiven | Esc annuleren
+layer,Layer,图层,圖層,レイヤー,레이어,Calque,Ebene,Capa,Livello,Camada,Слой,Warstwa,Laag
+action_new,New,新建,新增,新規,새로 만들기,Nouveau,Neu,Nuevo,Nuovo,Novo,Новый,Nowy,Nieuw
+action_open,Open,打开,開啟,開く,열기,Ouvrir,Öffnen,Abrir,Apri,Abrir,Открыть,Otwórz,Openen
+action_save,Save,保存,儲存,保存,저장,Enregistrer,Speichern,Guardar,Salva,Salvar,Сохранить,Zapisz,Opslaan
+action_undo,Undo,撤销,復原,元に戻す,실행 취소,Annuler,Rückgängig,Deshacer,Annulla,Desfazer,Отменить,Cofnij,Ongedaan
+action_redo,Redo,重做,重做,やり直す,다시 실행,Rétablir,Wiederholen,Rehacer,Ripeti,Refazer,Повторить,Ponów,Opnieuw
+action_add_layer,Add layer,添加图层,新增圖層,レイヤー追加,레이어 추가,Ajouter un calque,Ebene hinzufügen,Añadir capa,Aggiungi livello,Adicionar camada,Добавить слой,Dodaj warstwę,Laag toevoegen
+action_previous_layer,Prev. layer,上一图层,上一圖層,前のレイヤー,이전 레이어,Calque préc.,Vorige Ebene,Capa anterior,Livello prec.,Camada anterior,Пред. слой,Poprz. warstwa,Vorige laag
+action_next_layer,Next layer,下一图层,下一圖層,次のレイヤー,다음 레이어,Calque suiv.,Nächste Ebene,Capa siguiente,Livello succ.,Próxima camada,След. слой,Nast. warstwa,Volgende laag
+size_minus,-,-,-,-,-,-,-,-,-,-,-,-,-
+size_plus,+,+,+,+,+,+,+,+,+,+,+,+,+
+dialog_discard,"Unsaved changes. Enter: discard, Escape: cancel",尚有未保存的更改。Enter：放弃，Esc：取消,尚有未儲存的變更。Enter：捨棄，Esc：取消,未保存の変更。Enter：破棄、Esc：取消,저장하지 않은 변경 사항. Enter: 버리기 / Esc: 취소,Modifications non enregistrées. Entrée : ignorer / Échap : annuler,Ungespeicherte Änderungen. Enter: verwerfen / Esc: abbrechen,Cambios sin guardar. Intro: descartar / Esc: cancelar,Modifiche non salvate. Invio: scarta / Esc: annulla,Alterações não salvas. Enter: descartar / Esc: cancelar,Есть несохранённые изменения. Enter: отбросить / Esc: отменить,Niezapisane zmiany. Enter: odrzuć / Esc: anuluj,Niet-opgeslagen wijzigingen. Enter: verwerpen / Esc: annuleren
+dialog_open,"Path to open (UTF-8)
+Enter: open, Esc: cancel","打开路径（UTF-8）
+Enter：打开，Esc：取消","開啟路徑（UTF-8）
+Enter：開啟，Esc：取消","開くファイルのパス（UTF-8）
+Enter：開く、Esc：キャンセル","열 파일 경로 (UTF-8)
+Enter: 열기 / Esc: 취소","Chemin à ouvrir (UTF-8)
+Entrée : ouvrir / Échap : annuler","Pfad zum Öffnen (UTF-8)
+Enter: öffnen / Esc: abbrechen","Ruta para abrir (UTF-8)
+Intro: abrir / Esc: cancelar","Percorso da aprire (UTF-8)
+Invio: apri / Esc: annulla","Caminho para abrir (UTF-8)
+Enter: abrir / Esc: cancelar","Путь к файлу (UTF-8)
+Enter: открыть / Esc: отменить","Ścieżka do pliku (UTF-8)
+Enter: otwórz / Esc: anuluj","Te openen pad (UTF-8)
+Enter: openen / Esc: annuleren"
+dialog_save,"Save path (.pzdoc/.png/.ora/...). Enter: save, Escape: cancel",保存路径（.pzdoc/.png/.ora 等）。Enter：保存，Esc：取消,儲存路徑（.pzdoc/.png/.ora 等）。Enter：儲存，Esc：取消,保存パス（.pzdoc/.png/.ora など）。Enter：保存、Esc：取消,저장 경로 (.pzdoc/.png/.ora 등). Enter: 저장 / Esc: 취소,Chemin (.pzdoc/.png/.ora/…). Entrée : enregistrer / Échap : annuler,Speicherpfad (.pzdoc/.png/.ora/…). Enter: speichern / Esc: abbrechen,Ruta de guardado (.pzdoc/.png/.ora/…). Intro: guardar / Esc: cancelar,Percorso (.pzdoc/.png/.ora/…). Invio: salva / Esc: annulla,Caminho (.pzdoc/.png/.ora/…). Enter: salvar / Esc: cancelar,Путь сохранения (.pzdoc/.png/.ora/…). Enter: сохранить / Esc: отменить,Ścieżka zapisu (.pzdoc/.png/.ora/…). Enter: zapisz / Esc: anuluj,Opslagpad (.pzdoc/.png/.ora/…). Enter: opslaan / Esc: annuleren
+panel_layers,Layers,图层,圖層,レイヤー,레이어,Calques,Ebenen,Capas,Livelli,Camadas,Слои,Warstwy,Lagen
+panel_history,History,历史记录,歷程記錄,履歴,기록,Historique,Verlauf,Historial,Cronologia,Histórico,История,Historia,Geschiedenis
+panel_tools,Tools,工具,工具,ツール,도구,Outils,Werkzeuge,Herramientas,Strumenti,Ferramentas,Инструменты,Narzędzia,Gereedschap
+panel_document,Document,文档,文件,ドキュメント,문서,Document,Dokument,Documento,Documento,Documento,Документ,Dokument,Document
+panel_colors,Colors,颜色,色彩,色,색상,Couleurs,Farben,Colores,Colori,Cores,Цвета,Kolory,Kleuren
+panel_pin,F10 pin,F10 固定,F10 釘選,F10 固定,F10 고정,F10 épingler,F10 anheften,F10 fijar,F10 fissa,F10 fixar,F10 закрепить,F10 przypnij,F10 vastzetten
+panel_unpin,F10 unpin,F10 取消固定,F10 取消釘選,F10 固定解除,F10 고정 해제,F10 désépingler,F10 lösen,F10 liberar,F10 sblocca,F10 desafixar,F10 открепить,F10 odepnij,F10 losmaken
+panel_close,Close panel,关闭面板,關閉面板,パネルを閉じる,패널 닫기,Fermer le panneau,Panel schließen,Cerrar panel,Chiudi pannello,Fechar painel,Закрыть панель,Zamknij panel,Paneel sluiten
+panel_active_layer,Active layer,当前图层,目前圖層,アクティブなレイヤー,활성 레이어,Calque actif,Aktive Ebene,Capa activa,Livello attivo,Camada ativa,Активный слой,Aktywna warstwa,Actieve laag
+panel_add_layer,+ Add layer,+ 添加图层,+ 新增圖層,+ レイヤー追加,+ 레이어 추가,+ Ajouter un calque,+ Ebene hinzufügen,+ Añadir capa,+ Aggiungi livello,+ Adicionar camada,+ Добавить слой,+ Dodaj warstwę,+ Laag toevoegen
+panel_new_document,New document,新建文档,新增文件,新規ドキュメント,새 문서,Nouveau document,Neues Dokument,Nuevo documento,Nuovo documento,Novo documento,Новый документ,Nowy dokument,Nieuw document
+status_start,Immersive | middle mouse: wheel | Q: change trigger | M: studio | F10: pin panel,沉浸模式 | 中键：工具轮盘 | Q：切换触发键 | M：工作台 | F10：固定面板,沉浸模式 | 中鍵：工具轉盤 | Q：切換觸發鍵 | M：工作台 | F10：釘選面板,没入モード | 中ボタン：ホイール | Q：起動ボタン変更 | M：スタジオ | F10：固定,몰입 모드 | 가운데 버튼: 도구 휠 | Q: 버튼 변경 | M: 스튜디오 | F10: 패널 고정,Immersif | clic milieu : roue | Q : changer le bouton | M : studio | F10 : épingler,Immersiv | Mitteltaste: Rad | Q: Taste wechseln | M: Studio | F10: anheften,Inmersivo | botón central: rueda | Q: cambiar botón | M: estudio | F10: fijar,Immersivo | tasto centrale: ruota | Q: cambia tasto | M: studio | F10: fissa,Imersivo | botão do meio: roda | Q: trocar botão | M: estúdio | F10: fixar,Погружение | средняя кнопка: колесо | Q: смена кнопки | M: студия | F10: закрепить,Tryb immersyjny | środkowy przycisk: koło | Q: zmień przycisk | M: studio | F10: przypnij,Immersief | middelste knop: wiel | Q: knop wijzigen | M: studio | F10: vastzetten
+status_out_of_memory,Out of memory,内存不足,記憶體不足,メモリ不足,메모리 부족,Mémoire insuffisante,Nicht genügend Speicher,Memoria insuficiente,Memoria esaurita,Memória insuficiente,Недостаточно памяти,Brak pamięci,Onvoldoende geheugen
+status_invalid_state,Invalid document state,文档状态无效,文件狀態無效,無効なドキュメント状態,잘못된 문서 상태,État du document non valide,Ungültiger Dokumentzustand,Estado del documento no válido,Stato del documento non valido,Estado inválido do documento,Недопустимое состояние документа,Nieprawidłowy stan dokumentu,Ongeldige documentstatus
+status_opened,Opened,已打开,已開啟,開きました,열었습니다,Ouvert,Geöffnet,Abierto,Aperto,Aberto,Открыто,Otwarto,Geopend
+status_saved,Saved,已保存,已儲存,保存しました,저장했습니다,Enregistré,Gespeichert,Guardado,Salvato,Salvo,Сохранено,Zapisano,Opgeslagen
+status_exported,Exported; save .pzdoc to preserve editable layers,已导出；保存为 .pzdoc 可保留可编辑图层,已匯出；儲存為 .pzdoc 可保留可編輯圖層,書き出しました。編集可能なレイヤーを保つには .pzdoc で保存してください,내보냈습니다. 편집 가능한 레이어를 유지하려면 .pzdoc로 저장하세요,Exporté ; enregistrez en .pzdoc pour conserver les calques modifiables,Exportiert; als .pzdoc speichern,Exportado; guarda en .pzdoc para conservar las capas editables,Esportato; salva in .pzdoc per mantenere i livelli modificabili,Exportado; salve em .pzdoc para manter as camadas editáveis,Экспортировано; сохраните в .pzdoc для редактирования слоёв,Wyeksportowano; zapisz jako .pzdoc,Geëxporteerd; sla op als .pzdoc om bewerkbare lagen te behouden
+status_wheel_middle,Wheel trigger: middle mouse,轮盘触发键：鼠标中键,轉盤觸發鍵：滑鼠中鍵,ホイール起動：マウスの中ボタン,휠 열기: 마우스 가운데 버튼,Bouton de la roue : clic milieu,Rad öffnen: mittlere Maustaste,Abrir rueda: botón central,Apri ruota: tasto centrale,Abrir roda: botão do meio,Вызов колеса: средняя кнопка мыши,Wywołanie koła: środkowy przycisk myszy,Wiel openen: middelste muisknop
+status_wheel_back,Wheel trigger: mouse button 4 (back),轮盘触发键：鼠标键 4（后退）,轉盤觸發鍵：滑鼠鍵 4（返回）,ホイール起動：マウスボタン 4（戻る）,휠 열기: 마우스 버튼 4 (뒤로),Bouton de la roue : bouton 4 (précédent),Rad öffnen: Maustaste 4 (zurück),Abrir rueda: botón 4 (atrás),Apri ruota: tasto 4 (indietro),Abrir roda: botão 4 (voltar),Вызов колеса: кнопка 4 (назад),Wywołanie koła: przycisk 4 (wstecz),Wiel openen: muisknop 4 (terug)
+status_wheel_forward,Wheel trigger: mouse button 5 (forward),轮盘触发键：鼠标键 5（前进）,轉盤觸發鍵：滑鼠鍵 5（前進）,ホイール起動：マウスボタン 5（進む）,휠 열기: 마우스 버튼 5 (앞으로),Bouton de la roue : bouton 5 (suivant),Rad öffnen: Maustaste 5 (vorwärts),Abrir rueda: botón 5 (adelante),Apri ruota: tasto 5 (avanti),Abrir roda: botão 5 (avançar),Вызов колеса: кнопка 5 (вперёд),Wywołanie koła: przycisk 5 (dalej),Wiel openen: muisknop 5 (vooruit)

@@ -18,9 +18,11 @@ opens a keyboard-driven wheel), compact tool/size/zoom/color HUD and
 edge-recalled management panels: left layers, right history, top tools, bottom
 document, plus the color panel via `C`. Panels stay open while hovered, dismiss
 after a 220 ms delay once left, and can be pinned with `F10`; `M` switches to
-the full studio layout. The radial icons are a local SVG sprite
-(`src/native/wheel.svg`) parsed at compile time and drawn by
-`src/native/icons.zig`. The HUD does not yet expose tool-specific
+the full studio layout. Native interface icons share one local SVG sprite
+(`src/native/icons.svg`). Each icon uses a 24 × 24 grid and explicit absolute
+`M`, `L`, `C` and `Z` commands with integer coordinates. `src/native/icons.zig`
+compiles the paths to segments for the Windows and X11 drawing backends. The
+HUD does not yet expose tool-specific
 hardness/opacity, selection or gradient controls, and the native panels are
 basic views rather than the complete management UI. X11 labels use an optional
 fontset with an English fallback; Windows uses UTF-16 GDI text. High-DPI
@@ -37,6 +39,7 @@ platform adapter.
 - `paintz`: the shared library and exported C ABI, built as a DLL on Windows
   and a shared object on Linux.
 - `paint-z-gui`: the native workspace, using Win32 on Windows and X11 on Linux.
+- `translations`: validate the native UI CSV and install one language pack per locale.
 - `test`: Zig unit and integration tests.
 - `smoke`: C ABI and native integration smoke checks.
 
@@ -83,6 +86,13 @@ the document until the interaction completes. Platform files should be kept
 thin: shared interaction state and document mutations belong in Zig modules
 that can be tested without a window system.
 
+The native UI looks up stable message keys through `src/native/localization.zig`.
+A Zig tool runs on the build host, reads one CSV record at a time, and writes
+independent locale files. Only the selected locale is read at startup;
+English fallback strings are generated from the same source and built into
+the GUI. The CLI, library and C ABI do not depend on language packs. See
+[Editing translations](LOCALIZATION.md).
+
 ## Core modules
 
 - `src/surface.zig`: sparse tiled RGBA surfaces and copy-on-write storage.
@@ -104,7 +114,8 @@ Run `zig fmt --check build.zig build.zig.zon src`, `zig build`,
 Linux builds and tests and checks that obsolete web and desktop artifacts are
 absent. The release workflow builds native CLI, GUI and shared-library
 packages for supported Windows and Linux architectures when a `v*` tag is
-pushed. Each package includes the public C header and project documentation.
+pushed. Each package includes the GUI language packs, public C header and
+project documentation.
 
 The Paint.NET compatibility hosts are separate .NET processes used by the
 Windows integration tests. They do not load a web runtime and are not part of

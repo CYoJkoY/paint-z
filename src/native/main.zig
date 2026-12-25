@@ -2,28 +2,99 @@ const std = @import("std");
 const builtin = @import("builtin");
 const api = @import("paint_z_api");
 const icons = @import("icons.zig");
+const ui = @import("ui.zig");
+const Rect = ui.Rect;
+const theme = ui.color;
+const Catalog = @import("localization.zig");
+const Key = Catalog.Key;
 const platform = if (builtin.os.tag == .windows) @import("windows.zig") else @import("linux.zig");
 const allocator = std.heap.page_allocator;
 const Tool = enum { brush, eraser, line, rectangle, ellipse, fill };
 const WorkspaceMode = enum { immersive, studio };
 const RecallPanel = enum { none, layers, history, tools, document, colors };
 const RadialTrigger = enum { middle, back, forward };
-const wheel = [_]struct { icon: icons.Icon, label: []const u8, fallback: []const u8, horizontal: i32, vertical: i32 }{
-    .{ .icon = .brush, .label = "画笔", .fallback = "Brush", .horizontal = 0, .vertical = -90 },
-    .{ .icon = .eraser, .label = "橡皮", .fallback = "Eraser", .horizontal = 64, .vertical = -64 },
-    .{ .icon = .line, .label = "直线", .fallback = "Line", .horizontal = 90, .vertical = 0 },
-    .{ .icon = .rectangle, .label = "矩形", .fallback = "Rectangle", .horizontal = 64, .vertical = 64 },
-    .{ .icon = .ellipse, .label = "椭圆", .fallback = "Ellipse", .horizontal = 0, .vertical = 90 },
-    .{ .icon = .fill, .label = "填充", .fallback = "Fill", .horizontal = -64, .vertical = 64 },
-    .{ .icon = .undo, .label = "撤销", .fallback = "Undo", .horizontal = -90, .vertical = 0 },
-    .{ .icon = .colors, .label = "颜色", .fallback = "Colors", .horizontal = -64, .vertical = -64 },
+const wheel = [_]struct { icon: icons.Icon, label: Key, horizontal: i32, vertical: i32 }{
+    .{ .icon = .brush, .label = .wheel_brush, .horizontal = 0, .vertical = -90 },
+    .{ .icon = .eraser, .label = .wheel_eraser, .horizontal = 64, .vertical = -64 },
+    .{ .icon = .line, .label = .tool_line, .horizontal = 90, .vertical = 0 },
+    .{ .icon = .rectangle, .label = .wheel_rectangle, .horizontal = 64, .vertical = 64 },
+    .{ .icon = .ellipse, .label = .wheel_ellipse, .horizontal = 0, .vertical = 90 },
+    .{ .icon = .fill, .label = .wheel_fill, .horizontal = -64, .vertical = 64 },
+    .{ .icon = .undo, .label = .wheel_undo, .horizontal = -90, .vertical = 0 },
+    .{ .icon = .colors, .label = .wheel_colors, .horizontal = -64, .vertical = -64 },
 };
+const tool_labels = [_]Key{ .tool_brush, .tool_eraser, .tool_line, .tool_rectangle, .tool_ellipse, .tool_fill };
+const compact_toolbar_width = 590;
+const brush_size_width = 110;
 const Dialog = enum { none, open, save, confirm_new, confirm_open, confirm_quit };
 const palette = [_]u32{ 0x202020ff, 0xffffffff, 0xe34a4aff, 0xf39430ff, 0xf2d04fff, 0x44b86aff, 0x38b9cfff, 0x447ae0ff, 0x9854cfff, 0xe55d9bff };
+
+const Action = union(enum) {
+    panel: RecallPanel,
+    tool: Tool,
+    swatch: usize,
+    new,
+    open,
+    save,
+    undo,
+    redo,
+    add_layer,
+    previous_layer,
+    next_layer,
+    smaller,
+    larger,
+    mode,
+    pin,
+    dismiss,
+};
+
+const Control = struct {
+    bounds: Rect,
+    action: Action,
+    label: ?Key,
+    icon: icons.Icon,
+};
+
+const Controls = struct {
+    entries: [36]Control = undefined,
+    count: usize = 0,
+
+    fn add(self: *Controls, bounds: Rect, action: Action, label: ?Key, icon: icons.Icon) void {
+        if (bounds.width <= 0 or bounds.height <= 0) return;
+        self.entries[self.count] = .{ .bounds = bounds, .action = action, .label = label, .icon = icon };
+        self.count += 1;
+    }
+
+    fn items(self: *const Controls) []const Control {
+        return self.entries[0..self.count];
+    }
+
+    fn hit(self: *const Controls, horizontal: i32, vertical: i32) ?Action {
+        for (self.items()) |control| if (control.bounds.contains(horizontal, vertical)) return control.action;
+        return null;
+    }
+
+    fn addBrushSize(self: *Controls, left: i32, top: i32) void {
+        self.add(.{ .left = left, .top = top, .width = 30, .height = 30 }, .smaller, null, .minus);
+        self.add(.{ .left = left + brush_size_width - 30, .top = top, .width = 30, .height = 30 }, .larger, null, .plus);
+    }
+};
+
+const studio_actions = [_]struct { action: Action, label: Key, icon: icons.Icon }{
+    .{ .action = .new, .label = .action_new, .icon = .new_document },
+    .{ .action = .open, .label = .action_open, .icon = .open },
+    .{ .action = .save, .label = .action_save, .icon = .save },
+    .{ .action = .undo, .label = .action_undo, .icon = .undo },
+    .{ .action = .redo, .label = .action_redo, .icon = .redo },
+    .{ .action = .add_layer, .label = .action_add_layer, .icon = .add_layer },
+    .{ .action = .previous_layer, .label = .action_previous_layer, .icon = .previous },
+    .{ .action = .next_layer, .label = .action_next_layer, .icon = .next },
+};
 
 pub const App = struct {
     context: *api.pz_context,
     io: std.Io,
+    catalog: Catalog = .{},
     tool: Tool = .brush,
     color: u32 = palette[0],
     diameter: f64 = 8,
@@ -45,6 +116,7 @@ pub const App = struct {
     image_height: u32 = 0,
     status: [512]u8 = @splat(0),
     status_len: usize = 0,
+    status_key: ?Key = .status_start,
     active_layer: usize = 0,
     layer_count: usize = 1,
     mode: WorkspaceMode = .immersive,
@@ -68,7 +140,6 @@ pub const App = struct {
 
     fn init(io: std.Io) !App {
         var self: App = .{ .context = api.pz_create(800, 600) orelse return error.CreateFailed, .io = io };
-        self.tell("Immersive | middle mouse: wheel | Q: change trigger | M: studio | F10: pin panel");
         self.refresh();
         return self;
     }
@@ -80,9 +151,18 @@ pub const App = struct {
         self.save_path.deinit(allocator);
     }
 
-    fn tell(self: *App, text: []const u8) void {
-        self.status_len = @min(text.len, self.status.len);
-        @memcpy(self.status[0..self.status_len], text[0..self.status_len]);
+    fn tell(self: *App, message: []const u8) void {
+        self.status_key = null;
+        self.status_len = @min(message.len, self.status.len);
+        @memcpy(self.status[0..self.status_len], message[0..self.status_len]);
+    }
+
+    pub fn text(self: *const App, message: Key) []const u8 {
+        return self.catalog.text(message);
+    }
+
+    fn fitLabel(self: *const App, canvas: anytype, left: i32, baseline: i32, width: i32, message: Key, rgb: u32) void {
+        ui.fitted(canvas, left, baseline, width, canvas.labelText(self.text(message), Catalog.english(message)), rgb);
     }
 
     fn check(self: *App, result: c_int) bool {
@@ -106,7 +186,7 @@ pub const App = struct {
         const count = length / 4;
         if (self.image.len != count) {
             const replacement = allocator.alloc(u32, count) catch {
-                self.tell("OutOfMemory");
+                self.status_key = .status_out_of_memory;
                 return;
             };
             allocator.free(self.image);
@@ -125,20 +205,20 @@ pub const App = struct {
         if (!self.dragging and api.pz_state(self.context) != 0) {
             const state = api.pz_result(self.context, &length);
             const parsed = std.json.parseFromSlice(std.json.Value, allocator, state[0..length], .{ .allocate = .alloc_always }) catch {
-                self.tell("InvalidState");
+                self.status_key = .status_invalid_state;
                 return;
             };
             defer parsed.deinit();
             const active = parsed.value.object.get("active") orelse {
-                self.tell("InvalidState");
+                self.status_key = .status_invalid_state;
                 return;
             };
             const layers = parsed.value.object.get("layers") orelse {
-                self.tell("InvalidState");
+                self.status_key = .status_invalid_state;
                 return;
             };
             if (active != .integer or active.integer < 0 or layers != .array) {
-                self.tell("InvalidState");
+                self.status_key = .status_invalid_state;
                 return;
             }
             self.active_layer = @intCast(active.integer);
@@ -147,83 +227,143 @@ pub const App = struct {
     }
 
     pub fn draw(self: *App, canvas: anytype) void {
-        canvas.fill(0, 0, canvas.width, canvas.height, 0x252b35);
-        if (self.mode == .immersive) {
-            self.drawImmersive(canvas);
-            return;
-        }
-        self.drawStudio(canvas);
-    }
-
-    fn canvasTop(self: *const App) i32 {
-        return if (self.mode == .studio) 122 else 56;
-    }
-
-    fn drawImmersive(self: *App, canvas: anytype) void {
-        const top = self.canvasTop();
-        const clip = self.documentClip();
-        canvas.beginClip(clip.left, clip.top, clip.width, clip.height);
-        canvas.image(16 + @as(i32, @intFromFloat(self.pan_x)), top + @as(i32, @intFromFloat(self.pan_y)), self.image_width, self.image_height, self.zoom, self.image);
-        self.drawLiveOutline(canvas);
-        self.drawBrushPreview(canvas);
-        canvas.endClip();
-        canvas.fill(12, 10, @max(0, @min(304, canvas.width - 24)), 36, 0x343d4c);
-        var buffer: [160]u8 = undefined;
-        const tool_name = switch (self.tool) {
-            .brush => "Brush",
-            .eraser => "Eraser",
-            .line => "Line",
-            .rectangle => "Rectangle",
-            .ellipse => "Ellipse",
-            .fill => "Fill",
-        };
-        canvas.text(24, 34, tool_name, 0xffffff);
-        canvas.text(92, 34, std.fmt.bufPrint(&buffer, "{d:.0}px", .{self.diameter}) catch "", 0xffffff);
-        canvas.fill(154, 14, 54, 28, 0x465266);
-        canvas.text(160, 34, "Size -", 0xffffff);
-        canvas.fill(212, 14, 58, 28, 0x465266);
-        canvas.text(220, 34, "Size +", 0xffffff);
-        if (canvas.width >= 360) canvas.text(280, 34, std.fmt.bufPrint(&buffer, "{d:.0}%", .{self.zoom * 100}) catch "", 0xd2dce9);
-        if (canvas.width >= 540) {
-            canvas.fill(canvas.width - 222, 10, 210, 36, 0x343d4c);
-            canvas.text(canvas.width - 212, 34, "C Colors", 0xd2dce9);
-            canvas.fill(canvas.width - 144, 18, 20, 20, self.color >> 8);
-            canvas.text(canvas.width - 116, 34, "M Studio", 0xd2dce9);
-        }
-        canvas.fill(0, canvas.height - 28, canvas.width, 28, 0x343d4c);
-        const summary = std.fmt.bufPrint(&buffer, "{d} x {d}  |  Layer {d}/{d}{s}  |  Ctrl+Z undo  Ctrl+S save", .{ self.image_width, self.image_height, self.active_layer + 1, self.layer_count, if (self.dirty) " *" else "" }) catch "";
-        canvas.text(12, canvas.height - 9, summary, 0xd2dce9);
+        canvas.fill(0, 0, canvas.width, canvas.height, theme.backdrop);
+        self.drawDocument(canvas);
+        self.drawToolbar(canvas);
+        self.drawStatus(canvas);
         if (self.panel != .none) self.drawRecallPanel(canvas);
+        self.drawControlHint(canvas);
         if (self.radial_open) self.drawRadial(canvas);
         if (self.dialog != .none) self.drawDialog(canvas);
     }
 
-    fn drawStudio(self: *App, canvas: anytype) void {
-        canvas.fill(0, 0, canvas.width, 106, 0x343d4c);
-        const actions = [_][]const u8{ "New", "Open", "Save", "Undo", "Redo", "+ Layer", "Layer <", "Layer >" };
-        for (actions, 0..) |label, index| self.button(canvas, 8 + @as(i32, @intCast(index)) * 88, 6, 82, label, false);
-        inline for (std.meta.tags(Tool), 0..) |tool, index| self.button(canvas, 8 + @as(i32, @intCast(index)) * 88, 40, 82, @tagName(tool), self.tool == tool);
-        self.button(canvas, 540, 40, 32, "-", false);
-        self.button(canvas, 640, 40, 32, "+", false);
-        var buffer: [128]u8 = undefined;
-        canvas.text(580, 60, std.fmt.bufPrint(&buffer, "{d:.0}px", .{self.diameter}) catch "", 0xffffff);
-        for (palette, 0..) |color, index| {
-            const left = 8 + @as(i32, @intCast(index)) * 34;
-            canvas.fill(left, 76, 28, 24, if (color == self.color) 0xffffff else 0x111820);
-            canvas.fill(left + 3, 79, 22, 18, color >> 8);
-        }
-        canvas.text(370, 94, "[ ] size | +/- zoom | arrows pan | Esc cancel", 0xd2dce9);
+    fn canvasTop(self: *const App) i32 {
+        return if (self.mode == .studio) 148 else 56;
+    }
+
+    fn statusTop(self: *const App) i32 {
+        return @max(0, self.viewport_height - 28);
+    }
+
+    fn imageLeft(self: *const App) i32 {
+        return @max(16, @divTrunc(self.viewport_width - @as(i32, @intCast(self.image_width)), 2));
+    }
+
+    fn imageTop(self: *const App) i32 {
+        return self.canvasTop() + @max(0, @divTrunc(self.statusTop() - self.canvasTop() - @as(i32, @intCast(self.image_height)), 2));
+    }
+
+    fn drawDocument(self: *const App, canvas: anytype) void {
         const clip = self.documentClip();
+        if (clip.width == 0 or clip.height == 0) return;
+        ui.rounded(canvas, .{ .left = clip.left - 3, .top = clip.top - 2, .width = clip.width + 6, .height = clip.height + 8 }, 3, theme.shadow);
+        canvas.fill(clip.left - 1, clip.top - 1, clip.width + 2, clip.height + 2, theme.outline);
         canvas.beginClip(clip.left, clip.top, clip.width, clip.height);
-        canvas.image(16 + @as(i32, @intFromFloat(self.pan_x)), 122 + @as(i32, @intFromFloat(self.pan_y)), self.image_width, self.image_height, self.zoom, self.image);
+        canvas.image(self.imageLeft() + @as(i32, @intFromFloat(self.pan_x)), self.imageTop() + @as(i32, @intFromFloat(self.pan_y)), self.image_width, self.image_height, self.zoom, self.image);
         self.drawLiveOutline(canvas);
         self.drawBrushPreview(canvas);
         canvas.endClip();
-        canvas.fill(0, canvas.height - 32, canvas.width, 32, 0x343d4c);
-        const summary = std.fmt.bufPrint(&buffer, "{d}x{d} | {d:.0}% | Layer {d}/{d}{s}", .{ self.image_width, self.image_height, self.zoom * 100, self.active_layer + 1, self.layer_count, if (self.dirty) " *" else "" }) catch "";
-        canvas.text(8, canvas.height - 12, summary, 0xffffff);
-        canvas.text(325, canvas.height - 12, self.status[0..self.status_len], 0xd2dce9);
-        self.drawDialog(canvas);
+    }
+
+    fn toolbar(self: *const App) Controls {
+        var controls: Controls = .{};
+        const width = self.viewport_width;
+        const compact = width < compact_toolbar_width;
+        const padding: i32 = if (compact) 6 else 12;
+        const gap: i32 = if (compact) 3 else 6;
+        const size_width: i32 = if (compact) 0 else brush_size_width;
+        const item = @max(0, @min(132, @divTrunc(width - padding * 2 - gap * (if (size_width > 0) @as(i32, 6) else 5) - size_width, 6)));
+        var left = padding;
+        for ([_]RecallPanel{ .document, .layers, .tools, .colors, .history, .none }, 0..) |panel, index| {
+            if (index == 3 and size_width > 0) {
+                controls.addBrushSize(left, 10);
+                left += size_width + gap;
+            }
+            if (index == 4) left = width - padding - item * 2 - gap;
+            const bounds: Rect = .{ .left = left, .top = 8, .width = item, .height = 34 };
+            if (panel == .none) {
+                const studio = self.mode == .studio;
+                controls.add(bounds, .mode, if (studio) .hud_immersive else .hud_studio, if (studio) .immersive else .studio);
+            } else {
+                controls.add(bounds, .{ .panel = panel }, panelTitle(panel), switch (panel) {
+                    .tools => .tools,
+                    .layers => .layers,
+                    .history => .history,
+                    .document => .document,
+                    .colors => .colors,
+                    .none => unreachable,
+                });
+            }
+            left += item + gap;
+        }
+        if (self.mode == .studio) {
+            const action_width = @max(0, @min(132, @divTrunc(width - 2 * padding, @as(i32, studio_actions.len))));
+            const inline_palette_width: i32 = if (width >= 850) 270 else 0;
+            const tool_width = @max(0, @min(132, @divTrunc(width - 2 * padding - inline_palette_width, @as(i32, tool_labels.len))));
+            for (studio_actions, 0..) |entry, index| controls.add(.{ .left = padding + @as(i32, @intCast(index)) * action_width, .top = 58, .width = action_width - gap, .height = 34 }, entry.action, entry.label, entry.icon);
+            for (tool_labels, 0..) |label, index| controls.add(.{ .left = padding + @as(i32, @intCast(index)) * tool_width, .top = 102, .width = tool_width - gap, .height = 32 }, .{ .tool = @fromBackingInt(@intCast(index)) }, label, wheel[index].icon);
+            if (inline_palette_width != 0) for (palette, 0..) |_, index| {
+                controls.add(.{ .left = width - padding - inline_palette_width + @as(i32, @intCast(index)) * 27, .top = 106, .width = 24, .height = 24 }, .{ .swatch = index }, null, .check);
+            };
+        }
+        return controls;
+    }
+
+    fn drawToolbar(self: *const App, canvas: anytype) void {
+        const height: i32 = if (self.mode == .studio) 142 else 50;
+        canvas.fill(0, 0, canvas.width, height, theme.rail);
+        canvas.fill(0, height - 1, canvas.width, 1, theme.divider);
+        if (self.mode == .studio) {
+            canvas.fill(12, 49, canvas.width - 24, 1, theme.divider);
+            canvas.fill(12, 97, canvas.width - 24, 1, theme.divider);
+        }
+        const controls = self.toolbar();
+        for (controls.items()) |control| self.drawControl(canvas, control);
+    }
+
+    fn drawStatus(self: *const App, canvas: anytype) void {
+        const top = self.statusTop();
+        canvas.fill(0, top, canvas.width, 28, theme.rail);
+        canvas.fill(0, top, canvas.width, 1, theme.divider);
+        var buffer: [128]u8 = undefined;
+        const zoom = std.fmt.bufPrint(&buffer, "{d:.0}%", .{self.zoom * 100}) catch "";
+        const zoom_left = canvas.width - 12 - canvas.textWidth(zoom);
+        if (zoom_left >= 12) canvas.text(zoom_left, top + 19, zoom, theme.accent);
+        const summary = std.fmt.bufPrint(&buffer, "{d} x {d}   /   {s} {d}/{d}", .{ self.image_width, self.image_height, canvas.labelText(self.text(.layer), Catalog.english(.layer)), self.active_layer + 1, self.layer_count }) catch "";
+        const show_unsaved = self.dirty and zoom_left >= 56;
+        if (show_unsaved) icons.draw(canvas, .unsaved, 12, top + 7, 14, theme.accent);
+        const summary_left: i32 = if (show_unsaved) 32 else 12;
+        ui.fitted(canvas, summary_left, top + 19, zoom_left - summary_left - 12, summary, theme.muted);
+        const detail_left = summary_left + 24 + canvas.textWidth(summary);
+        const detail_width = zoom_left - detail_left - 16;
+        if (detail_width < 100) return;
+        if (self.status_key) |message| {
+            self.fitLabel(canvas, detail_left, top + 19, detail_width, if (message == .status_start) .hud_shortcuts else message, theme.muted);
+        } else ui.fitted(canvas, detail_left, top + 19, detail_width, self.status[0..self.status_len], theme.muted);
+    }
+
+    fn drawControlHint(self: *const App, canvas: anytype) void {
+        if (self.dragging or self.radial_open or self.dialog != .none or canvas.width < 40) return;
+        const controls = if (self.panelContains(self.pointer_x, self.pointer_y)) self.panelControls(self.panelBounds()) else self.toolbar();
+        for (controls.items()) |control| {
+            if (!control.bounds.contains(self.pointer_x, self.pointer_y)) continue;
+            const message: Key = switch (control.action) {
+                .pin => if (self.panel_pinned) .panel_unpin else .panel_pin,
+                .dismiss => .panel_close,
+                .smaller => .hud_size_down,
+                .larger => .hud_size_up,
+                else => control.label orelse return,
+            };
+            const label = canvas.labelText(self.text(message), Catalog.english(message));
+            if (control.label != null and canvas.textWidth(label) <= control.bounds.width - 43) return;
+            const width = @min(canvas.width - 12, canvas.textWidth(label) + 18);
+            const left = std.math.clamp(control.bounds.left, 6, canvas.width - width - 6);
+            const top = @min(control.bounds.bottom() + 4, self.statusTop() - 26);
+            if (top <= control.bounds.top) return;
+            ui.card(canvas, .{ .left = left, .top = top, .width = width, .height = 24 }, 6, theme.rail, theme.outline);
+            ui.fitted(canvas, left + 9, top + 17, width - 18, label, theme.text);
+            return;
+        }
     }
 
     const LiveOutline = struct {
@@ -239,10 +379,11 @@ pub const App = struct {
 
     fn liveOutline(self: *const App) ?LiveOutline {
         if (!self.dragging or self.tool == .brush or self.tool == .eraser) return null;
-        const canvas_top = self.canvasTop();
-        const start_x: i32 = @intFromFloat(16 + self.pan_x + @as(f64, @floatFromInt(self.start_x)) * self.zoom);
+        const canvas_left: f64 = @floatFromInt(self.imageLeft());
+        const canvas_top = self.imageTop();
+        const start_x: i32 = @intFromFloat(canvas_left + self.pan_x + @as(f64, @floatFromInt(self.start_x)) * self.zoom);
         const start_y: i32 = @intFromFloat(@as(f64, @floatFromInt(canvas_top)) + self.pan_y + @as(f64, @floatFromInt(self.start_y)) * self.zoom);
-        const end_x: i32 = @intFromFloat(16 + self.pan_x + @as(f64, @floatFromInt(self.last_x)) * self.zoom);
+        const end_x: i32 = @intFromFloat(canvas_left + self.pan_x + @as(f64, @floatFromInt(self.last_x)) * self.zoom);
         const end_y: i32 = @intFromFloat(@as(f64, @floatFromInt(canvas_top)) + self.pan_y + @as(f64, @floatFromInt(self.last_y)) * self.zoom);
         return .{
             .start_x = start_x,
@@ -277,37 +418,22 @@ pub const App = struct {
         diameter: i32,
     };
 
-    const DocumentClip = struct {
-        left: i32,
-        top: i32,
-        width: i32,
-        height: i32,
-    };
-
-    fn documentClip(self: *const App) DocumentClip {
-        const image_left = 16 + @as(i32, @intFromFloat(self.pan_x));
-        const image_top = self.canvasTop() + @as(i32, @intFromFloat(self.pan_y));
+    fn documentClip(self: *const App) Rect {
+        const image_left = self.imageLeft() + @as(i32, @intFromFloat(self.pan_x));
+        const image_top = self.imageTop() + @as(i32, @intFromFloat(self.pan_y));
         const image_right = image_left + @as(i32, @intFromFloat(@as(f64, @floatFromInt(self.image_width)) * self.zoom));
         const image_bottom = image_top + @as(i32, @intFromFloat(@as(f64, @floatFromInt(self.image_height)) * self.zoom));
-        const viewport_bottom = self.viewport_height - (if (self.mode == .studio) @as(i32, 32) else 28);
         const left = @max(0, image_left);
         const top = @max(self.canvasTop(), image_top);
         const right = @min(self.viewport_width, image_right);
-        const bottom = @min(viewport_bottom, image_bottom);
+        const bottom = @min(self.statusTop(), image_bottom);
         return .{ .left = left, .top = top, .width = @max(0, right - left), .height = @max(0, bottom - top) };
     }
 
     fn brushPreview(self: *const App) ?BrushPreview {
         if (self.tool != .brush and self.tool != .eraser) return null;
-        if (self.pointer_x < 0 or self.pointer_y < self.canvasTop()) return null;
-        const canvas_left = 16.0 + self.pan_x;
-        const canvas_top = @as(f64, @floatFromInt(self.canvasTop())) + self.pan_y;
-        const canvas_right = canvas_left + @as(f64, @floatFromInt(self.image_width)) * self.zoom;
-        const canvas_bottom = canvas_top + @as(f64, @floatFromInt(self.image_height)) * self.zoom;
-        if (@as(f64, @floatFromInt(self.pointer_x)) < canvas_left or
-            @as(f64, @floatFromInt(self.pointer_y)) < canvas_top or
-            @as(f64, @floatFromInt(self.pointer_x)) >= canvas_right or
-            @as(f64, @floatFromInt(self.pointer_y)) >= canvas_bottom) return null;
+        if (!self.documentClip().contains(self.pointer_x, self.pointer_y) or self.radial_open or self.dialog != .none) return null;
+        if (!self.dragging and self.panelContains(self.pointer_x, self.pointer_y)) return null;
         const diameter = @max(1, @as(i32, @intFromFloat(@round(self.diameter * self.zoom))));
         return .{
             .left = self.pointer_x - @divTrunc(diameter, 2),
@@ -322,56 +448,100 @@ pub const App = struct {
         if (preview.diameter > 2) canvas.ellipse(preview.left + 1, preview.top + 1, preview.diameter - 2, preview.diameter - 2, 0x40d0ff);
     }
 
-    fn drawDialog(self: *App, canvas: anytype) void {
-        if (self.dialog != .none) {
-            const width = @max(1, @min(650, canvas.width - 24));
-            canvas.fill(12, 118, width, 130, 0x172331);
-            const confirm = self.dialog != .open and self.dialog != .save;
-            canvas.text(24, 142, if (confirm) "Unsaved changes. Enter: discard, Escape: cancel" else if (self.dialog == .open) "Open path (UTF-8). Enter: open, Escape: cancel" else "Save path (.pzdoc/.png/.ora/...). Enter: save, Escape: cancel", 0xffffff);
-            if (!confirm) canvas.text(24, 178, self.path.items, 0x60d4ff);
+    fn drawDialog(self: *const App, canvas: anytype) void {
+        const confirm = self.dialog != .open and self.dialog != .save;
+        const message: Key = if (confirm) .dialog_discard else if (self.dialog == .open) .dialog_open else .dialog_save;
+        const width = @max(0, @min(660, canvas.width - 24));
+        const height: i32 = if (confirm) 70 else 118;
+        const bounds: Rect = .{ .left = @divTrunc(canvas.width - width, 2), .top = @max(0, @divTrunc(canvas.height - height, 3)), .width = width, .height = height };
+        ui.rounded(canvas, bounds.shift(0, 5), 13, theme.shadow);
+        ui.card(canvas, bounds, 13, theme.surface, theme.outline);
+        if (width >= 48) icons.draw(canvas, if (confirm) .warning else if (self.dialog == .open) .open else .save, bounds.left + 15, bounds.top + 15, 18, theme.accent);
+        var lines = std.mem.splitScalar(u8, canvas.labelText(self.text(message), Catalog.english(message)), '\n');
+        var baseline = bounds.top + 29;
+        const text_padding: i32 = if (width >= 48) 42 else 16;
+        while (lines.next()) |line| : (baseline += 19) ui.fitted(canvas, bounds.left + text_padding, baseline, bounds.width - text_padding - 16, std.mem.trimEnd(u8, line, "\r"), theme.text);
+        if (!confirm) {
+            const field: Rect = .{ .left = bounds.left + 16, .top = bounds.top + 67, .width = bounds.width - 32, .height = 34 };
+            ui.card(canvas, field, 8, theme.backdrop, theme.active_outline);
+            ui.fitted(canvas, field.left + 10, field.top + 22, field.width - 20, self.path.items, theme.accent);
         }
     }
 
-    fn drawRecallPanel(self: *App, canvas: anytype) void {
-        const bounds = self.panelBounds();
-        const left = bounds.left;
-        const top = bounds.top;
-        canvas.fill(left, top, bounds.width, bounds.height, 0x172331);
-        const title = switch (self.panel) {
-            .layers => "Layers",
-            .history => "History",
-            .tools => "Tools",
-            .document => "Document",
-            .colors => "Colors",
-            .none => "",
+    fn panelTitle(panel: RecallPanel) Key {
+        return switch (panel) {
+            .layers => .panel_layers,
+            .history => .panel_history,
+            .tools => .panel_tools,
+            .document => .panel_document,
+            .colors => .panel_colors,
+            .none => unreachable,
         };
-        canvas.text(left + 12, top + 24, title, 0xffffff);
-        canvas.text(left + 12, top + 50, if (self.panel_pinned) "F10 unpin" else "F10 pin", 0x91a7bd);
+    }
+
+    fn panelControls(self: *const App, bounds: Rect) Controls {
+        var controls: Controls = .{};
+        if (bounds.width < 74 or bounds.height < 40 or self.panel == .none) return controls;
+        controls.add(.{ .left = bounds.right() - 70, .top = bounds.top + 8, .width = 29, .height = 28 }, .pin, null, if (self.panel_pinned) .unpin else .pin);
+        controls.add(.{ .left = bounds.right() - 36, .top = bounds.top + 8, .width = 28, .height = 28 }, .dismiss, null, .close);
+        const body: Rect = .{ .left = bounds.left + 12, .top = bounds.top + 49, .width = bounds.width - 24, .height = @max(0, bounds.height - 61) };
         switch (self.panel) {
             .layers => {
-                canvas.text(left + 12, top + 84, "Active layer", 0xd2dce9);
-                canvas.text(left + 12, top + 112, "Layer <      Layer >", 0xd2dce9);
-                canvas.text(left + 12, top + 140, "+ Add layer", 0xd2dce9);
+                const half = @divTrunc(body.width - 6, 2);
+                if (body.height >= 54) {
+                    controls.add(.{ .left = body.left, .top = body.top + 30, .width = half, .height = 24 }, .previous_layer, .action_previous_layer, .previous);
+                    controls.add(.{ .left = body.right() - half, .top = body.top + 30, .width = half, .height = 24 }, .next_layer, .action_next_layer, .next);
+                }
+                if (body.height >= 86) controls.add(.{ .left = body.left, .top = body.top + 60, .width = body.width, .height = 26 }, .add_layer, .action_add_layer, .add_layer);
             },
-            .history => {
-                canvas.text(left + 12, top + 84, "Undo", 0xd2dce9);
-                canvas.text(left + 12, top + 112, "Redo", 0xd2dce9);
+            .history, .document => {
+                const actions = if (self.panel == .history) studio_actions[3..5] else studio_actions[0..3];
+                for (actions, 0..) |entry, index| {
+                    const row = @as(i32, @intCast(index)) * 37;
+                    if (row + 31 <= body.height) controls.add(.{ .left = body.left, .top = body.top + row, .width = body.width, .height = 31 }, entry.action, entry.label, entry.icon);
+                }
             },
-            .tools => inline for (std.meta.tags(Tool), 0..) |tool, index| {
-                var label: [32]u8 = undefined;
-                canvas.text(left + 12, top + 84 + @as(i32, @intCast(index)) * 28, std.fmt.bufPrint(&label, "{s}", .{@tagName(tool)}) catch "", if (self.tool == tool) 0x60d4ff else 0xd2dce9);
+            .tools => {
+                const size_top = 37 * @as(i32, @intCast((tool_labels.len + 1) / 2));
+                for (tool_labels, 0..) |label, index| {
+                    const cell_width = @divTrunc(body.width - 6, 2);
+                    const row = @as(i32, @intCast(index / 2)) * 37;
+                    const column: i32 = if (index % 2 == 0) 0 else cell_width + 6;
+                    if (row + 31 <= body.height) controls.add(.{ .left = body.left + column, .top = body.top + row, .width = cell_width, .height = 31 }, .{ .tool = @fromBackingInt(@intCast(index)) }, label, wheel[index].icon);
+                }
+                if (self.viewport_width < compact_toolbar_width and body.width >= brush_size_width and body.height >= size_top + 30) {
+                    controls.addBrushSize(body.left, body.top + size_top);
+                }
             },
-            .document => {
-                canvas.text(left + 12, top + 84, "New document", 0xd2dce9);
-                canvas.text(left + 12, top + 112, "Open", 0xd2dce9);
-                canvas.text(left + 12, top + 140, "Save", 0xd2dce9);
-            },
-            .colors => for (palette, 0..) |color, index| {
-                const swatch = paletteSwatch(bounds, index);
-                canvas.fill(swatch.left, swatch.top, swatch.size, swatch.size, color >> 8);
+            .colors => for (palette, 0..) |_, index| {
+                const step = @min(46, @divTrunc(body.width, 5));
+                const size = @max(0, @min(38, step - 4));
+                const row = @as(i32, @intCast(index / 5)) * (size + 8);
+                const column = @as(i32, @intCast(index % 5)) * step;
+                if (row + size <= body.height) controls.add(.{ .left = body.left + column, .top = body.top + row, .width = size, .height = size }, .{ .swatch = index }, null, .check);
             },
             .none => {},
         }
+        return controls;
+    }
+
+    fn drawRecallPanel(self: *const App, canvas: anytype) void {
+        const bounds = self.panelBounds();
+        if (bounds.height < 40 or bounds.width < 74) return;
+        ui.rounded(canvas, bounds.shift(0, 5), 12, theme.shadow);
+        ui.card(canvas, bounds, 12, theme.surface, if (self.panel_pinned) theme.active_outline else theme.outline);
+        ui.rounded(canvas, .{ .left = bounds.left + 12, .top = bounds.top + 15, .width = 3, .height = 14 }, 1, theme.accent);
+        self.fitLabel(canvas, bounds.left + 23, bounds.top + 28, bounds.width - 99, panelTitle(self.panel), theme.text);
+        canvas.fill(bounds.left + 12, bounds.top + 41, bounds.width - 24, 1, theme.divider);
+        if (self.panel == .layers and bounds.height >= 88) {
+            var buffer: [32]u8 = undefined;
+            const count = std.fmt.bufPrint(&buffer, "{d} / {d}", .{ self.active_layer + 1, self.layer_count }) catch "";
+            const left = bounds.right() - 15 - canvas.textWidth(count);
+            self.fitLabel(canvas, bounds.left + 16, bounds.top + 66, left - bounds.left - 26, .panel_active_layer, theme.muted);
+            if (left >= bounds.left + 16) canvas.text(left, bounds.top + 66, count, theme.accent);
+        }
+        const controls = self.panelControls(bounds);
+        for (controls.items()) |control| self.drawControl(canvas, control);
     }
 
     fn drawRadial(self: *App, canvas: anytype) void {
@@ -380,10 +550,14 @@ pub const App = struct {
             const x = self.radial_x + entry.horizontal - 24;
             const y = self.radial_y + entry.vertical - 23;
             const highlighted = selected == index;
-            canvas.fill(x, y, 48, 46, if (highlighted) 0x286997 else 0x172331);
-            if (highlighted or @backingInt(self.tool) == index) canvas.fill(x, y + 45, 48, 1, 0x83cff2);
-            icons.draw(canvas, entry.icon, x + 14, y + 3, 20, 0xffffff);
-            canvas.label(x + 7, y + 39, entry.label, if (entry.icon == .rectangle) "Rect" else entry.fallback, 0xffffff);
+            const current = @backingInt(self.tool) == index;
+            const bounds: Rect = .{ .left = x - 6, .top = y, .width = 60, .height = 46 };
+            ui.rounded(canvas, bounds.shift(0, 3), 9, theme.shadow);
+            ui.card(canvas, bounds, 9, if (highlighted) theme.active else theme.surface, if (highlighted or current) theme.active_outline else theme.outline);
+            icons.draw(canvas, entry.icon, x + 14, y + 4, 20, if (highlighted or current) theme.accent else theme.text);
+            const label = canvas.labelText(self.text(entry.label), Catalog.english(entry.label));
+            const width = @min(50, canvas.textWidth(label));
+            ui.fitted(canvas, x + @divTrunc(48 - width, 2), y + 38, width, label, theme.text);
         }
     }
 
@@ -403,14 +577,54 @@ pub const App = struct {
         return best;
     }
 
-    fn button(self: *App, canvas: anytype, left: i32, top: i32, width: i32, label: []const u8, selected: bool) void {
-        _ = self;
-        canvas.fill(left, top, width, 28, if (selected) 0x286997 else 0x465266);
-        canvas.text(left + 6, top + 19, label, 0xffffff);
+    fn drawControl(self: *const App, canvas: anytype, control: Control) void {
+        const bounds = control.bounds;
+        if (control.action == .smaller) {
+            ui.rounded(canvas, .{ .left = bounds.left, .top = bounds.top, .width = brush_size_width, .height = bounds.height }, 8, theme.backdrop);
+            var buffer: [32]u8 = undefined;
+            const size = std.fmt.bufPrint(&buffer, "{d:.0} px", .{self.diameter}) catch "";
+            canvas.text(bounds.left + @divTrunc(brush_size_width - canvas.textWidth(size), 2), bounds.top + 20, size, theme.muted);
+        }
+        const selected = switch (control.action) {
+            .panel => |panel| self.panel == panel,
+            .tool => |tool| self.tool == tool,
+            .swatch => |index| self.color == palette[index],
+            .pin => self.panel_pinned,
+            else => false,
+        };
+        const hovered = !self.dragging and !self.radial_open and self.dialog == .none and bounds.contains(self.pointer_x, self.pointer_y);
+        const surface = if (selected) theme.active else if (hovered) theme.hover else theme.rail;
+        const outline = if (selected) theme.active_outline else if (hovered) theme.muted else theme.outline;
+        const foreground = if (selected) theme.accent else theme.text;
+        ui.card(canvas, bounds, 8, surface, outline);
+        if (control.action == .swatch) {
+            const inset: i32 = if (selected or hovered) 4 else 2;
+            const swatch = palette[control.action.swatch] >> 8;
+            ui.rounded(canvas, bounds.inset(inset), 5, swatch);
+            if (selected and @min(bounds.width, bounds.height) >= 20) {
+                const badge: Rect = .{ .left = bounds.left + @divTrunc(bounds.width - 14, 2), .top = bounds.top + @divTrunc(bounds.height - 14, 2), .width = 14, .height = 14 };
+                ui.rounded(canvas, badge, 4, theme.backdrop);
+                icons.draw(canvas, control.icon, badge.left + 1, badge.top + 1, 12, theme.text);
+            }
+            return;
+        }
+        const icon_size = @min(17, bounds.width - 6);
+        if (icon_size <= 4) return;
+        const label = if (control.label) |message| canvas.labelText(self.text(message), Catalog.english(message)) else "";
+        const show_label = label.len != 0 and (bounds.width >= 75 or bounds.width >= 43 + canvas.textWidth(label));
+        const icon_left = bounds.left + if (show_label) @as(i32, 8) else @divTrunc(bounds.width - icon_size, 2);
+        const icon_top = bounds.top + @divTrunc(bounds.height - icon_size, 2);
+        if (control.action == .panel and control.action.panel == .colors) {
+            const swatch_start = @divTrunc(14 * icon_size + 12, 24);
+            const swatch_size = @divTrunc(20 * icon_size + 12, 24) - swatch_start;
+            canvas.fill(icon_left + swatch_start, icon_top + swatch_start, swatch_size, swatch_size, self.color >> 8);
+        }
+        icons.draw(canvas, control.icon, icon_left, icon_top, icon_size, foreground);
+        if (show_label) ui.fitted(canvas, icon_left + icon_size + 6, bounds.top + @divTrunc(bounds.height, 2) + 5, bounds.right() - icon_left - icon_size - 12, label, foreground);
     }
 
     fn position(self: *App, horizontal: i32, vertical: i32) struct { x: i32, y: i32 } {
-        return .{ .x = @intFromFloat(@floor((@as(f64, @floatFromInt(horizontal)) - 16 - self.pan_x) / self.zoom)), .y = @intFromFloat(@floor((@as(f64, @floatFromInt(vertical)) - self.canvasTop() - self.pan_y) / self.zoom)) };
+        return .{ .x = @intFromFloat(@floor((@as(f64, @floatFromInt(horizontal - self.imageLeft())) - self.pan_x) / self.zoom)), .y = @intFromFloat(@floor((@as(f64, @floatFromInt(vertical - self.imageTop())) - self.pan_y) / self.zoom)) };
     }
 
     pub fn resize(self: *App, width: i32, height: i32) void {
@@ -504,12 +718,16 @@ pub const App = struct {
     fn panelContains(self: *const App, horizontal: i32, vertical: i32) bool {
         if (self.panel == .none) return false;
         const bounds = self.panelBounds();
-        return horizontal >= bounds.left and horizontal < bounds.left + bounds.width and vertical >= bounds.top and vertical < bounds.top + bounds.height;
+        return bounds.width >= 74 and bounds.height >= 40 and bounds.contains(horizontal, vertical);
     }
 
     fn updatePanelDismissal(self: *App, horizontal: i32, vertical: i32, now: i64) void {
         if (self.panel == .none or self.panel_pinned or self.panel_hold) return;
-        if (self.panelContains(horizontal, vertical) or self.edgePanel(horizontal, vertical) == self.panel) {
+        const controls = self.toolbar();
+        const action = controls.hit(horizontal, vertical);
+        if (self.panelContains(horizontal, vertical) or self.edgePanel(horizontal, vertical) == self.panel or
+            (action != null and action.? == .panel and action.?.panel == self.panel))
+        {
             self.panel_close_at = null;
             return;
         }
@@ -521,112 +739,74 @@ pub const App = struct {
         return if (horizontal < 8) .layers else if (horizontal >= self.viewport_width - 8) .history else if (vertical < 8) .tools else if (vertical >= self.viewport_height - 8) .document else .none;
     }
 
-    fn panelBounds(self: *const App) struct { left: i32, top: i32, width: i32, height: i32 } {
-        const width = @max(1, @min(248, self.viewport_width - 16));
-        const top: i32 = if (self.panel == .tools) 52 else 64;
-        const height = @max(0, @min(300, self.viewport_height - top - 36));
+    fn panelBounds(self: *const App) Rect {
+        const width = @max(1, @min(264, self.viewport_width - 16));
+        const top = self.canvasTop() + 4;
+        const bottom = self.statusTop() - 7;
+        const preferred_height: i32 = switch (self.panel) {
+            .layers => 147,
+            .history => 129,
+            .tools => if (self.viewport_width < compact_toolbar_width) 202 else 166,
+            .document => 166,
+            .colors => 145,
+            .none => 0,
+        };
+        const height = @max(0, @min(preferred_height, bottom - top));
+        const left_margin = @min(8, self.viewport_width - width);
         return .{
-            .left = if (self.panel == .history or self.panel == .colors) @max(0, self.viewport_width - width - 8) else @min(8, self.viewport_width - width),
-            .top = if (self.panel == .document) @max(top, self.viewport_height - height - 12) else top,
+            .left = if (self.panel == .history or self.panel == .colors) self.viewport_width - width - left_margin else left_margin,
+            .top = if (self.panel == .document and !self.panel_hold) @max(top, bottom - height) else top,
             .width = width,
             .height = height,
         };
     }
 
-    const PaletteSwatch = struct {
-        left: i32,
-        top: i32,
-        size: i32 = 30,
-    };
-
-    fn paletteSwatch(bounds: anytype, index: usize) PaletteSwatch {
-        return .{
-            .left = bounds.left + 12 + @as(i32, @intCast(index % 5)) * 40,
-            .top = bounds.top + 82 + @as(i32, @intCast(index / 5)) * 40,
-        };
+    fn togglePin(self: *App) void {
+        self.panel_pinned = !self.panel_pinned;
+        self.panel_close_at = null;
+        self.updatePanelDismissal(self.pointer_x, self.pointer_y, self.nowMs());
     }
 
-    fn paletteIndexAt(bounds: anytype, horizontal: i32, vertical: i32) ?usize {
-        for (0..palette.len) |index| {
-            const swatch = paletteSwatch(bounds, index);
-            if (horizontal >= swatch.left and horizontal < swatch.left + swatch.size and
-                vertical >= swatch.top and vertical < swatch.top + swatch.size) return index;
+    fn activate(self: *App, action: Action) void {
+        switch (action) {
+            .panel => |panel| if (self.panel == panel and (self.panel_hold or self.panel_pinned)) self.closePanel() else self.showPersistentPanel(panel),
+            .tool => |tool| self.tool = tool,
+            .swatch => |index| self.color = palette[index],
+            .new => self.newDocument(),
+            .open => self.openDialog(),
+            .save => self.saveDialog(),
+            .undo => self.command("{\"op\":\"undo\"}"),
+            .redo => self.command("{\"op\":\"redo\"}"),
+            .add_layer => self.command("{\"op\":\"add_layer\"}"),
+            .previous_layer => self.selectLayer(false),
+            .next_layer => self.selectLayer(true),
+            .smaller => self.diameter = @max(1, self.diameter - 1),
+            .larger => self.diameter = @min(256, self.diameter + 1),
+            .mode => {
+                self.mode = if (self.mode == .immersive) .studio else .immersive;
+                self.closePanel();
+            },
+            .pin => self.togglePin(),
+            .dismiss => self.closePanel(),
         }
-        return null;
     }
 
     pub fn down(self: *App, horizontal: i32, vertical: i32) void {
         if (self.dialog != .none or self.dragging or self.radial_open) return;
         self.pointer_x = horizontal;
         self.pointer_y = vertical;
-        if (self.mode == .immersive and self.panel != .none) {
-            const bounds = self.panelBounds();
-            if (horizontal >= bounds.left and horizontal < bounds.left + bounds.width and vertical >= bounds.top and vertical < bounds.top + bounds.height) {
-                if (self.panel == .colors) {
-                    if (paletteIndexAt(bounds, horizontal, vertical)) |index| self.color = palette[index];
-                    return;
-                }
-                if (vertical < bounds.top + 84) return;
-                const row = @divTrunc(vertical - bounds.top - 84, 28);
-                switch (self.panel) {
-                    .layers => if (row == 1) {
-                        self.selectLayer(horizontal >= bounds.left + @divTrunc(bounds.width, 2));
-                    } else if (row == 2) self.command("{\"op\":\"add_layer\"}"),
-                    .history => if (row == 0) self.command("{\"op\":\"undo\"}") else if (row == 1) self.command("{\"op\":\"redo\"}"),
-                    .tools => {
-                        if (row >= 0 and row < 6) self.tool = @fromBackingInt(@intCast(row));
-                    },
-                    .document => if (row == 0) self.newDocument() else if (row == 1) self.openDialog() else if (row == 2) self.saveDialog(),
-                    .colors => {},
-                    .none => {},
-                }
-                return;
-            }
-            if (!self.panel_pinned) self.closePanel();
-        }
-        if (self.mode == .immersive and self.viewport_width >= 540 and vertical < 50 and horizontal >= self.viewport_width - 222 and horizontal < self.viewport_width - 120) {
-            self.showPersistentPanel(.colors);
+        if (self.panelContains(horizontal, vertical)) {
+            const controls = self.panelControls(self.panelBounds());
+            if (controls.hit(horizontal, vertical)) |action| self.activate(action);
             return;
         }
-        if (self.mode == .immersive and self.viewport_width >= 540 and vertical < 50 and horizontal >= self.viewport_width - 120) {
-            self.mode = .studio;
-            self.closePanel();
+        const toolbar_controls = self.toolbar();
+        if (toolbar_controls.hit(horizontal, vertical)) |action| {
+            self.activate(action);
             return;
         }
-        if (self.mode == .immersive and vertical < 50 and horizontal >= 12 and horizontal < 316) {
-            if (horizontal >= 212) {
-                self.diameter = @min(256, self.diameter + 1);
-            } else if (horizontal >= 154) {
-                self.diameter = @max(1, self.diameter - 1);
-            } else {
-                self.showPanel(.tools);
-            }
-            return;
-        }
-        if (self.mode == .studio and vertical < 36 and horizontal >= 8) {
-            switch (@divTrunc(horizontal - 8, 88)) {
-                0 => self.newDocument(),
-                1 => self.openDialog(),
-                2 => self.saveDialog(),
-                3 => self.command("{\"op\":\"undo\"}"),
-                4 => self.command("{\"op\":\"redo\"}"),
-                5 => self.command("{\"op\":\"add_layer\"}"),
-                6 => self.selectLayer(false),
-                7 => self.selectLayer(true),
-                else => {},
-            }
-            return;
-        }
-        if (self.mode == .studio and vertical >= 40 and vertical < 70 and horizontal >= 8) {
-            const index: usize = @intCast(@divTrunc(horizontal - 8, 88));
-            if (index < 6) self.tool = @fromBackingInt(@intCast(index)) else if (horizontal >= 540 and horizontal < 572) self.diameter = @max(1, self.diameter - 1) else if (horizontal >= 640 and horizontal < 672) self.diameter = @min(256, self.diameter + 1);
-            return;
-        }
-        if (self.mode == .studio and vertical >= 76 and vertical < 102 and horizontal >= 8 and horizontal < 348) {
-            self.color = palette[@intCast(@divTrunc(horizontal - 8, 34))];
-            return;
-        }
-        if (self.mode == .studio and vertical < 106) return;
+        if (!self.panel_pinned) self.closePanel();
+        if (!self.documentClip().contains(horizontal, vertical)) return;
         const point = self.position(horizontal, vertical);
         if (point.x < 0 or point.y < 0 or point.x >= self.image_width or point.y >= self.image_height) return;
         self.start_x = point.x;
@@ -648,8 +828,10 @@ pub const App = struct {
         self.pointer_y = vertical;
         if (self.radial_open) return true;
         if (!self.dragging) {
-            if (self.mode == .immersive and self.dialog == .none and !self.panel_pinned) {
-                if (self.panel == .none) self.showPanel(self.edgePanel(horizontal, vertical)) else self.updatePanelDismissal(horizontal, vertical, self.nowMs());
+            if (self.dialog == .none and !self.panel_pinned) {
+                if (self.panel == .none) {
+                    if (self.mode == .immersive) self.showPanel(self.edgePanel(horizontal, vertical));
+                } else self.updatePanelDismissal(horizontal, vertical, self.nowMs());
             }
             return true;
         }
@@ -747,7 +929,7 @@ pub const App = struct {
         self.pan_x = 0;
         self.pan_y = 0;
         self.refresh();
-        self.tell("Opened");
+        self.status_key = .status_opened;
     }
 
     fn save(self: *App) !void {
@@ -763,7 +945,7 @@ pub const App = struct {
         self.save_path.clearRetainingCapacity();
         try self.save_path.appendSlice(allocator, self.path.items);
         if (std.ascii.eqlIgnoreCase(extension, ".pzdoc")) self.dirty = false;
-        self.tell(if (self.dirty) "Exported; save .pzdoc to preserve editable layers" else "Saved");
+        self.status_key = if (self.dirty) .status_exported else .status_saved;
     }
 
     pub fn close(self: *App) void {
@@ -827,9 +1009,7 @@ pub const App = struct {
             return;
         }
         if (key_code == 0x70 and self.panel != .none and !self.dragging and !self.radial_open) {
-            self.panel_pinned = !self.panel_pinned;
-            self.panel_close_at = null;
-            self.updatePanelDismissal(self.pointer_x, self.pointer_y, self.nowMs());
+            self.togglePin();
             return;
         }
         if (!control and key_code == 'Q' and self.mode == .immersive and !self.dragging) {
@@ -839,18 +1019,17 @@ pub const App = struct {
                 .back => .forward,
                 .forward => .middle,
             };
-            self.tell(switch (self.radial_trigger) {
-                .middle => "Wheel trigger: middle mouse",
-                .back => "Wheel trigger: mouse button 4 (back)",
-                .forward => "Wheel trigger: mouse button 5 (forward)",
-            });
+            self.status_key = switch (self.radial_trigger) {
+                .middle => .status_wheel_middle,
+                .back => .status_wheel_back,
+                .forward => .status_wheel_forward,
+            };
             self.updatePanelDismissal(self.pointer_x, self.pointer_y, self.nowMs());
             return;
         }
         if (!control and key_code == 'M' and !self.dragging) {
             self.radial_open = false;
-            self.mode = if (self.mode == .immersive) .studio else .immersive;
-            self.closePanel();
+            self.activate(.mode);
             return;
         }
         if (!control and key_code == 'C' and self.mode == .immersive and !self.dragging and !self.radial_open) {
@@ -906,13 +1085,19 @@ pub fn main(init: std.process.Init) !void {
         try stdout.interface.flush();
         return;
     }
+    var locale_buffer: [128]u8 = undefined;
+    const locale = init.environ_map.get("PAINTZ_LOCALE") orelse platform.preferredLocale(init.environ_map, &locale_buffer);
+    app.catalog = Catalog.load(init.io, init.gpa, locale);
+    defer app.catalog.deinit();
     if (args.len > 1 and std.mem.eql(u8, args[1], "--smoke-test")) {
-        app.down(26, 132);
-        _ = app.move(56, 152);
+        const left = app.imageLeft();
+        const top = app.imageTop();
+        app.down(left + 10, top + 26);
+        _ = app.move(left + 40, top + 46);
         if (!app.dragging) return error.SmokeStrokeFailed;
         const preview = try allocator.dupe(u32, app.image);
         defer allocator.free(preview);
-        app.up(56, 152);
+        app.up(left + 40, top + 46);
         if (!std.mem.eql(u32, preview, app.image) or !app.dirty) return error.SmokePreviewMismatch;
         app.command("{\"op\":\"undo\"}");
         if (std.mem.eql(u32, preview, app.image)) return error.SmokeUndoFailed;
@@ -928,15 +1113,16 @@ fn testPixel(app: *const App, x: i32, y: i32) u32 {
 }
 
 fn testDrag(app: *App, start_x: i32, start_y: i32, end_x: i32, end_y: i32) !struct { before: []u32 } {
-    const top = app.canvasTop();
-    app.down(16 + start_x, top + start_y);
+    const top = app.imageTop();
+    const left = app.imageLeft();
+    app.down(left + start_x, top + start_y);
     defer app.dragging = false;
     try std.testing.expect(app.dragging);
     const before = try allocator.dupe(u32, app.image);
     errdefer allocator.free(before);
-    _ = app.move(16 + end_x, top + end_y);
+    _ = app.move(left + end_x, top + end_y);
     try std.testing.expectEqualSlices(u32, before, app.image);
-    app.up(16 + end_x, top + end_y);
+    app.up(left + end_x, top + end_y);
     try std.testing.expect(app.dirty);
     try std.testing.expect(!std.mem.eql(u32, before, app.image));
     return .{ .before = before };
@@ -950,6 +1136,16 @@ fn testChanged(before: []const u32, app: *const App, x: i32, y: i32) !void {
 fn testUnchanged(before: []const u32, app: *const App, x: i32, y: i32) !void {
     const index = @as(usize, @intCast(y)) * app.image_width + @as(usize, @intCast(x));
     try std.testing.expectEqual(before[index], app.image[index]);
+}
+
+fn testClick(app: *App, controls: Controls, action: Action) !void {
+    for (controls.items()) |control| {
+        if (!std.meta.eql(control.action, action)) continue;
+        const bounds = control.bounds;
+        app.down(bounds.left + @divTrunc(bounds.width, 2), bounds.top + @divTrunc(bounds.height, 2));
+        return;
+    }
+    return error.ExpectedVisibleControl;
 }
 
 test "native line commits the dragged endpoints in both directions" {
@@ -995,15 +1191,15 @@ test "native rectangle, ellipse, fill and eraser commit their geometry" {
     const before_fill = try allocator.dupe(u32, app.image);
     defer allocator.free(before_fill);
     app.tool = .fill;
-    app.down(16 + 25, app.canvasTop() + 25);
+    app.down(app.imageLeft() + 25, app.imageTop() + 25);
     try testChanged(before_fill, &app, 25, 25);
     try testChanged(before_fill, &app, 0, 0);
 
     app.tool = .eraser;
     app.diameter = 8;
-    app.down(16 + 25, app.canvasTop() + 25);
-    _ = app.move(16 + 25, app.canvasTop() + 25);
-    app.up(16 + 25, app.canvasTop() + 25);
+    app.down(app.imageLeft() + 25, app.imageTop() + 25);
+    _ = app.move(app.imageLeft() + 25, app.imageTop() + 25);
+    app.up(app.imageLeft() + 25, app.imageTop() + 25);
     try std.testing.expectEqual(before_fill[@as(usize, 25) * app.image_width + 25], testPixel(&app, 25, 25));
 }
 
@@ -1030,7 +1226,7 @@ test "immersive workspace uses canvas coordinates and keeps edge panels reachabl
     try std.testing.expectEqual(RecallPanel.layers, app.panel);
     app.key('M', false);
     try std.testing.expectEqual(WorkspaceMode.studio, app.mode);
-    try std.testing.expectEqual(@as(i32, 122), app.canvasTop());
+    try std.testing.expectEqual(@as(i32, 148), app.canvasTop());
     app.key('M', false);
     try std.testing.expectEqual(@as(i32, 56), app.canvasTop());
 }
@@ -1046,8 +1242,7 @@ test "radial palette stays open until explicitly closed" {
     _ = app.move(40, 120);
     try std.testing.expectEqual(RecallPanel.colors, app.panel);
     try std.testing.expect(app.panel_close_at == null);
-    const swatch = App.paletteSwatch(app.panelBounds(), 1);
-    app.down(swatch.left + 15, swatch.top + 15);
+    try testClick(&app, app.panelControls(app.panelBounds()), .{ .swatch = 1 });
     try std.testing.expectEqual(palette[1], app.color);
     try std.testing.expectEqual(RecallPanel.colors, app.panel);
     app.key(27, false);
@@ -1162,7 +1357,7 @@ test "recall panel actions use visible rows and outside clicks return to canvas"
     app.resize(640, 480);
     app.tool = .fill;
     _ = app.move(320, 0);
-    app.down(20, 136);
+    try testClick(&app, app.panelControls(app.panelBounds()), .{ .tool = .brush });
     try std.testing.expectEqual(Tool.brush, app.tool);
     try std.testing.expectEqual(RecallPanel.tools, app.panel);
     app.down(300, 200);
@@ -1175,11 +1370,11 @@ test "recall panel actions use visible rows and outside clicks return to canvas"
 test "panel hit testing ends at the visible clipped panel boundary" {
     var app = try App.init(std.testing.io);
     defer app.deinit();
-    app.resize(640, 130);
+    app.resize(640, 140);
     app.panel = .colors;
     const bounds = app.panelBounds();
-    try std.testing.expectEqual(@as(i32, 30), bounds.height);
-    try std.testing.expect(bounds.top + bounds.height < 130);
+    try std.testing.expectEqual(@as(i32, 45), bounds.height);
+    try std.testing.expect(bounds.bottom() < app.statusTop());
     _ = app.move(bounds.left + 12, bounds.top + bounds.height + 1);
     try std.testing.expect(app.expirePanelAt(app.panel_close_at orelse return error.ExpectedDismissal));
     try std.testing.expectEqual(RecallPanel.none, app.panel);
@@ -1198,13 +1393,13 @@ test "immersive HUD routes colors and studio toggle and live outlines track the 
     defer app.deinit();
     app.resize(640, 480);
     try std.testing.expectEqual(@as(i32, 56), app.canvasTop());
-    app.down(430, 30);
+    try testClick(&app, app.toolbar(), .{ .panel = .colors });
     try std.testing.expectEqual(RecallPanel.colors, app.panel);
     app.key('C', false);
     try std.testing.expectEqual(RecallPanel.none, app.panel);
     app.key('C', false);
     try std.testing.expectEqual(RecallPanel.colors, app.panel);
-    app.down(20, 30);
+    try testClick(&app, app.toolbar(), .{ .panel = .tools });
     try std.testing.expectEqual(palette[0], app.color);
     try std.testing.expectEqual(RecallPanel.tools, app.panel);
     app.key('C', false);
@@ -1229,7 +1424,7 @@ test "immersive HUD routes colors and studio toggle and live outlines track the 
     try std.testing.expect(app.expirePanelAt(app.panel_close_at orelse return error.ExpectedDismissal));
     try std.testing.expectEqual(RecallPanel.none, app.panel);
 
-    app.down(530, 30);
+    try testClick(&app, app.toolbar(), .mode);
     try std.testing.expectEqual(WorkspaceMode.studio, app.mode);
     app.key('C', false);
     try std.testing.expectEqual(RecallPanel.none, app.panel);
@@ -1245,22 +1440,68 @@ test "immersive HUD routes colors and studio toggle and live outlines track the 
     try std.testing.expectEqual(WorkspaceMode.immersive, app.mode);
     app.cancelStroke();
     app.key('M', false);
-    try std.testing.expectEqual(@as(i32, 122), app.canvasTop());
+    try std.testing.expectEqual(@as(i32, 148), app.canvasTop());
     app.cancelStroke();
 }
 
-test "narrow immersive HUD avoids overlapping hidden color and studio controls" {
+test "narrow toolbar keeps drawer entries reachable without overlapping" {
     var app = try App.init(std.testing.io);
     defer app.deinit();
-    app.resize(320, 480);
-    app.down(150, 30);
-    try std.testing.expectEqual(WorkspaceMode.immersive, app.mode);
-    try std.testing.expectEqual(RecallPanel.tools, app.panel);
-    app.down(250, 30);
-    try std.testing.expectEqual(WorkspaceMode.immersive, app.mode);
-    try std.testing.expectEqual(RecallPanel.none, app.panel);
-    app.key('M', false);
+    for ([_]i32{ 240, 300, 320, 370, 589, 590, 640, 850, 1100 }) |width| {
+        app.resize(width, 480);
+        for ([_]WorkspaceMode{ .immersive, .studio }) |mode| {
+            app.mode = mode;
+            const controls = app.toolbar();
+            for (controls.items(), 0..) |control, index| {
+                try std.testing.expect(control.bounds.left >= 0 and control.bounds.right() <= width);
+                for (controls.items()[index + 1 ..]) |other| {
+                    try std.testing.expect(control.bounds.right() <= other.bounds.left or other.bounds.right() <= control.bounds.left or
+                        control.bounds.bottom() <= other.bounds.top or other.bounds.bottom() <= control.bounds.top);
+                }
+            }
+            for ([_]RecallPanel{ .document, .layers, .tools, .colors, .history }) |panel| {
+                try testClick(&app, controls, .{ .panel = panel });
+                try std.testing.expectEqual(panel, app.panel);
+                try std.testing.expect(!app.dragging);
+                if (panel == .tools and width < compact_toolbar_width) {
+                    const tools = app.panelControls(app.panelBounds());
+                    const diameter = app.diameter;
+                    try testClick(&app, tools, .larger);
+                    try std.testing.expectEqual(diameter + 1, app.diameter);
+                    try testClick(&app, tools, .smaller);
+                    try std.testing.expectEqual(diameter, app.diameter);
+                }
+                try testClick(&app, controls, .{ .panel = panel });
+                try std.testing.expectEqual(RecallPanel.none, app.panel);
+            }
+        }
+    }
+    app.mode = .immersive;
+    try testClick(&app, app.toolbar(), .mode);
     try std.testing.expectEqual(WorkspaceMode.studio, app.mode);
+}
+
+test "drawer pin, close and blank surface do not paint over the document" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.resize(640, 480);
+    _ = app.move(0, 180);
+    const unpinned = app.panelControls(app.panelBounds());
+    try std.testing.expectEqual(icons.Icon.pin, unpinned.items()[0].icon);
+    try testClick(&app, unpinned, .pin);
+    try std.testing.expect(app.panel_pinned);
+    try std.testing.expectEqual(icons.Icon.unpin, app.panelControls(app.panelBounds()).items()[0].icon);
+    app.pointerLeft();
+    try std.testing.expect(app.panel_close_at == null);
+    const bounds = app.panelBounds();
+    app.down(bounds.left + 24, bounds.top + 28);
+    try std.testing.expect(!app.dragging and !app.dirty);
+    const status = app.statusTop() + 3;
+    app.down(app.imageLeft() + 10, status);
+    try std.testing.expect(!app.dragging and !app.dirty);
+    try testClick(&app, app.panelControls(bounds), .dismiss);
+    try std.testing.expectEqual(RecallPanel.none, app.panel);
+    try std.testing.expect(!app.panel_pinned and !app.dragging and !app.dirty);
 }
 
 test "edge recall stays suppressed throughout canvas and radial gestures" {
