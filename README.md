@@ -53,12 +53,17 @@ keeps document, layers, tools, colors and history visible even with every drawer
 closed. The bottom strip shows dimensions, zoom, active layer and save state.
 Click Studio or press `M` to show a fuller toolbar, and click Immersive or press
 `M` again to return. In narrow windows, hover over compact icons to see their
-names and open the Tools drawer to adjust brush diameter.
+names without covering the toolbar, and open the Tools drawer to adjust brush
+diameter. The workspace uses a minimum client area of 240 × 400 pixels so its
+drawers remain usable in Studio mode. Narrow windows place feedback and
+shortcuts above the document summary so neither competes with the zoom label.
 
-In immersive mode, hold the middle mouse button (the default trigger), move
-toward one of eight radial sectors, and release to choose brush, eraser, line,
-rectangle, ellipse, fill, undo or the color panel. Releasing inside the center
-dead zone cancels the choice. Press `Q` to cycle the wheel trigger through the
+In immersive mode, hold the middle mouse button (the default trigger) and
+release toward one of the eight SVG icons in the tool ring to choose brush,
+eraser, line, rectangle, ellipse, fill, undo or the color panel. The open center
+shows the highlighted action. Release in the center or click the trigger
+without moving to cancel. Near a window edge, the ring moves fully into view.
+Move onto a visible sector before releasing. Press `Q` to cycle the trigger through the
 middle mouse button, mouse button 4 (back) and mouse button 5 (forward). The
 selected button is reserved for the wheel while immersive mode is active.
 `F8` opens the wheel from the keyboard; arrow keys move the selection, Enter
@@ -70,7 +75,15 @@ work: left for layers, right for history, top for tools and bottom for document.
 An edge-opened drawer dismisses 220 ms after the pointer leaves. Click the pin
 or press `F10` to keep the drawer open while drawing. Click outside an unpinned
 drawer to dismiss it, or press `Esc`. `C` toggles colors in immersive mode.
-Edge recall and automatic dismissal pause during a stroke or radial gesture.
+Edge recall and automatic dismissal pause during a stroke, radial gesture or
+color adjustment.
+
+In the Colors drawer, drag on the circular picker to set hue and saturation,
+and use the horizontal slider to adjust brightness. The preview and HEX field
+track the chosen color. Click the field and enter `#RRGGBB` or `#RRGGBBAA`
+(the `#` is optional). Press Enter or click the check mark to apply. `Esc`
+discards the draft. Invalid input leaves the active color unchanged. The ten
+preset swatches remain available for quick selection.
 
 The toolbar shows the brush diameter and current color. The selected tool is
 highlighted in the tools drawer, studio toolbar and wheel.
@@ -80,13 +93,18 @@ and C ABI stroke surface do not expose them. The wheel intentionally contains
 only the six painting tools, undo and the color-panel entry; there is no
 separate command palette or color-swatch group. The panels are basic native
 management views: layers (previous/next/add), history (undo/redo), tools,
-document (new/open/save) and a 10-color palette. They are not the complete
+document (new/open/save) and colors. They are not the complete
 former browser management UI.
+
+Open and Save wrap their localized instructions to the available width. Type
+into the path field, then click the primary button or press Enter; Cancel and
+Esc close the dialog without applying changes. A failed operation leaves the
+path available to edit and shows the error beside it.
 
 Toolbar, drawer, wheel, dialog and status icons share the local SVG sprite
 `src/native/icons.svg`. Its paths compile into geometry rendered by
-`src/native/icons.zig` using native drawing APIs, with no runtime SVG library
-or icon font. Windows renders
+`src/native/icons.zig`, with antialiased strokes, rounded controls and ring
+edges. Windows renders
 localized labels with UTF-16 text through Win32 GDI. Linux uses an X11
 font set for UTF-8 labels and falls back to English labels if the font set
 is unavailable. Pen/tablet button mapping, touchpad-specific gestures,
@@ -100,7 +118,7 @@ The full studio layout retains its toolbar and palette:
   their outline while dragging.
 - Buttons: New, Open, Save, Undo, Redo, add layer, previous layer and next
   layer.
-- Options: a 10-colour palette, brush diameter and zoom.
+- Options: the Colors drawer, brush diameter and zoom.
 - Keyboard: `B` brush, `E` eraser, `L` line, `R` rectangle, `O` ellipse,
   `F` fill, `[`/`]` brush diameter, `+`/`-` zoom, arrow keys pan, `Esc`
   cancels the gesture, and `Ctrl+N`, `Ctrl+O`, `Ctrl+S`, `Ctrl+Z`, `Ctrl+Y`
