@@ -30,7 +30,9 @@ History shows operation names, small previews and alternate branches. Click a st
 
 Layers shows up to four previews per page. Thumbnails use a 64-pixel long edge and account for pixel coverage and opacity when shrinking fine strokes. Use the header arrows to browse without changing the active layer. Click a preview or name to select it directly. Drag a row to reorder it. `Ctrl`-click to multi-select, then use batch controls to hide, lock, group, ungroup or set clipping. Click the trash button to delete the active layer and `Ctrl+Z` to undo. You can't delete the last layer of a frame. Split a joined group before deleting its members.
 
-Open **Tools** for opacity, hardness, wand tolerance, spacing and strength. Bind a tool to another letter by choosing its shortcut and pressing the new key. Map a tablet barrel button to secondary color, eraser or undo. Compatible pens report pressure on Windows and on Linux/X11 with `libXi` and an absolute pressure axis. X11 falls back to mouse input without XInput2. Windows follows the window DPI; X11 uses `Xft.dpi` at startup when XRender is available. Focused controls show a visible outline and support keyboard navigation; a full screen-reader accessibility tree is not yet available.
+Open **Tools** for opacity, hardness, wand tolerance, spacing and strength. Bind a tool to another letter by choosing its shortcut and pressing the new key. Map a tablet barrel button to secondary color, eraser or undo. Compatible pens report pressure on Windows and on Linux/X11 with `libXi` and an absolute pressure axis. X11 falls back to mouse input without XInput2. Windows follows the window DPI; X11 uses `Xft.dpi` at startup when XRender is available.
+
+Use `Tab` or `Shift+Tab` to move the focus outline and `Enter` or `Space` to activate a button. On Windows, assistive tools can read control names, roles, focus and positions through MSAA. Protected input values are not exposed. Linux does not yet provide an AT-SPI interface.
 
 Use the timeline to add, duplicate and play frames, or turn on onion skinning. paint-z does not edit video clips or audio tracks.
 
@@ -65,9 +67,11 @@ Interface translations are built from CSV into separate language packs. Only the
 
 Open the **Plugin Marketplace** from the top toolbar to find, install, update or remove native Zig brushes, stroke filters, themes, UI fonts, control styles, canvas layouts, radial menus and video encoders. Install GitHub CLI, then run `gh auth login` or type or paste a token on the Token tab and press `Enter`. The tab shows the remaining GitHub search quota and masks all but the first and last four characters of normal-length tokens. Tokens are stored in the system credential store and reloaded at startup. Linux requires `secret-tool` and a running Secret Service.
 
-Newly downloaded plugins are disabled by default. Check the source under Installed, mark the plugin as trusted and restart to run it. Native plugins run in-process without a sandbox. The [plugin guide](docs/PLUGINS.md) covers packaging, storage, rollback, the ABI, ownership and GUI integration. `paint-z plugin-market` only lists repositories. `paint-z plugin-effect <input> <output> <plugin-path>` applies a local effect to the active layer.
+Newly downloaded plugins are disabled by default. Check the source under Installed, mark the plugin as trusted and restart to run it. Start `paint-z-gui --safe-mode` to skip plugins. The [plugin guide](docs/PLUGINS.md) covers packaging, storage, rollback, the ABI, ownership and GUI integration. `paint-z plugin-market` only lists repositories. `paint-z plugin-effect <input> <output> <plugin-path>` applies a local effect to the active layer.
 
-With a command plugin installed, open **Tools → Tool parameters → Plugin command** to adjust and apply it. Image format plugins add a suffix to **Save As** and open matching files. [Try both reference plugins](docs/PLUGINS.md#command-9). Only install trusted native libraries; they execute inside the app.
+With a command plugin installed, open **Tools → Tool parameters → Plugin command** to adjust and apply it. Image format plugins add a suffix to **Save As** and open matching files. [Try both reference plugins](docs/PLUGINS.md#command-9).
+
+Video encoder plugins run in a separate process for each export. Press `Esc` to cancel a background export. Only a successful export replaces the previous file. Other native plugins run in the editor. Neither process is sandboxed, so install only trusted code.
 
 Some classic Paint.NET effects and FileType plugins can run through a separate Windows .NET bridge. Managed DLLs cannot be loaded as native effects.
 

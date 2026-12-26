@@ -286,6 +286,11 @@ pub fn editing(self: *const Market) bool {
     return self.tab == .token and self.job == null;
 }
 
+pub fn tokenBounds(self: *const Market, width: i32, height: i32) ?Rect {
+    if (!self.editing() or self.confirmation != null) return null;
+    return band(self.layout(width, height).body, 118, 36);
+}
+
 pub fn input(self: *Market, bytes: []const u8) void {
     if (!self.editing()) return;
     var replacement: github.Token = .{};

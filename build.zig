@@ -180,6 +180,10 @@ pub fn build(builder: *std.Build) void {
             gui.root_module.linkSystemLibrary("gdi32", .{});
             gui.root_module.linkSystemLibrary("dwmapi", .{});
             gui.root_module.linkSystemLibrary("advapi32", .{});
+            gui.root_module.linkSystemLibrary("oleacc", .{});
+            gui.root_module.linkSystemLibrary("ole32", .{});
+            gui.root_module.linkSystemLibrary("uuid", .{});
+            gui.root_module.linkSystemLibrary("oleaut32", .{});
             gui.root_module.addWin32ResourceFile(.{ .file = builder.path("src/native/windows.rc") });
         },
         .linux => gui.root_module.addRPathSpecial("$ORIGIN/../lib"),

@@ -9,9 +9,11 @@ changing the descriptor or the payloads for slots 1–5.
 Both contracts are Zig implementations using the C calling convention and
 `extern` data structures; neither is a managed Paint.NET plugin API.
 
-Native libraries execute inside the application process. A plugin can access
-everything the process can access, corrupt memory or crash paint-z. Only load
-code you trust. GitHub topic search is discovery, not review or verification.
+Video encoding runs in a child process. Other native extension slots load
+libraries in the editor, even if the same library also provides an encoder.
+Neither process is sandboxed. A plugin can access files with your permissions;
+in-process plugins can crash paint-z. Only load code you trust. GitHub topic
+search is discovery, not review or verification.
 
 ## Build and run the reference extension
 
@@ -303,14 +305,18 @@ document dimensions for all operations. The editor calls them as follows:
 | `finish` | Total frame count | 0 | Empty |
 | `abort` | 0 | 0 | Empty |
 
+At startup the video slot records the library path and SHA-256 digest (32 MiB
+library limit). Registration does not validate the encoder ABI. Each export
+starts a fresh worker that rejects a changed digest and checks the ABI when
+loading the encoder. Restart after intentionally replacing the library.
+
 Return encoded bytes in the response buffer (up to 64 MiB per call) or set
-the response length to zero if there is nothing to write yet. The editor
-concatenates responses from `begin`, `frame` and `finish` into a temporary
-output and replaces the destination only after a successful export. On
-failure before successful `finish` it calls `abort` and discards that output.
-Reset per-export state on `finish` and `abort`; the same plugin instance can
-handle several exports. This interface expects sequential output; it does
-not provide seek access to the destination.
+the response length to zero if there is nothing to write yet. The worker
+streams responses from `begin`, `frame` and `finish` in sequence. Never log
+to stdout: it is reserved for encoded data. There is no seek access. The
+parent replaces the destination only after successful export. Release state
+on `finish` and `abort`. The worker attempts `abort` on ordinary failures
+before `finish`, but a crash or forced cancellation can prevent cleanup.
 
 The encoder slot handles `mp4` by default, including timeline MP4 export.
 Set `PAINTZ_VIDEO_EXTENSION` to one extension (1–16 ASCII letters or digits,

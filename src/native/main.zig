@@ -378,6 +378,35 @@ const Control = struct {
     action: Action,
     label: ?Key,
     icon: icons.Icon,
+    owner: RecallPanel = .none,
+};
+
+const FocusTargets = struct {
+    entries: [@max(Controls.toolbar_capacity, 56) * (panels.len + 2)]Control = undefined,
+    count: usize = 0,
+    current: ?usize = null,
+
+    fn append(self: *FocusTargets, app: *const App, controls: Controls, owner: RecallPanel) void {
+        for (controls.items()) |item| {
+            if (!app.available(item.action)) continue;
+            const target = &self.entries[self.count];
+            target.* = item;
+            target.owner = owner;
+            if (app.focused) |focused| {
+                if (std.meta.eql(focused, target.*)) self.current = self.count;
+            }
+            if (app.hex_editing and owner == .colors) switch (item.action) {
+                .hex_edit => if (app.editing_channel == null) {
+                    self.current = self.count;
+                },
+                .channel => |channel| if (app.editing_channel == channel) {
+                    self.current = self.count;
+                },
+                else => {},
+            };
+            self.count += 1;
+        }
+    }
 };
 
 const Controls = struct {
@@ -931,7 +960,7 @@ pub const App = struct {
         self.drawControlHint(canvas);
         if (self.radial_open) self.drawRadial(canvas);
         if (self.dialog != .none) self.drawDialog(canvas);
-        if (self.dialog == .none) if (self.focused) |control| {
+        if (self.dialog == .none and self.focused != null and self.focusTargets().current != null) if (self.focused) |control| {
             const bounds = control.bounds;
             canvas.fill(bounds.left, bounds.top, bounds.width, 2, self.extensions.theme.accent);
             canvas.fill(bounds.left, bounds.bottom() - 2, bounds.width, 2, self.extensions.theme.accent);
@@ -1894,6 +1923,16 @@ pub const App = struct {
         return false;
     }
 
+    fn parameterKey(kind: Parameter) Key {
+        return switch (kind) {
+            .opacity => .parameter_opacity,
+            .hardness => .parameter_hardness,
+            .tolerance => .parameter_tolerance,
+            .spacing => .parameter_spacing,
+            .strength => .parameter_strength,
+        };
+    }
+
     fn drawControl(self: *const App, canvas: anytype, control: Control) void {
         const theme = self.extensions.theme;
         const bounds = control.bounds;
@@ -1902,13 +1941,7 @@ pub const App = struct {
             ui.card(canvas, bounds, 4, theme.surface, theme.outline);
             if (parameter.increase) {
                 var buffer: [80]u8 = undefined;
-                const parameter_key: Key = switch (parameter.kind) {
-                    .opacity => .parameter_opacity,
-                    .hardness => .parameter_hardness,
-                    .tolerance => .parameter_tolerance,
-                    .spacing => .parameter_spacing,
-                    .strength => .parameter_strength,
-                };
+                const parameter_key = parameterKey(parameter.kind);
                 const label = std.fmt.bufPrint(&buffer, "{s}: {d} +", .{ self.text(parameter_key), self.parameters[@backingInt(parameter.kind)] }) catch "";
                 ui.centerText(canvas, bounds, label, theme.text);
             } else ui.centerText(canvas, bounds, "-", theme.text);
@@ -1943,7 +1976,11 @@ pub const App = struct {
             const size = std.fmt.bufPrint(&buffer, "{d:.0} px", .{self.toolDiameter()}) catch "";
             ui.centerText(canvas, .{ .left = bounds.right(), .top = bounds.top, .width = brush_size_width - 2 * bounds.width, .height = bounds.height }, size, theme.muted);
         }
-        const selected = switch (control.action) {
+        self.drawButton(canvas, control, self.focusSelected(control));
+    }
+
+    pub fn focusSelected(self: *const App, control: Control) bool {
+        return switch (control.action) {
             .edit_right => |right| right == self.editing_right,
             .color_mode => |mode| if (mode) |model| self.color_mode == model and (self.compact_channels or self.boundsFor(.colors).?.height >= full_palette_height) else !self.compact_channels,
             .layer_row => |slot| self.active_row == slot or std.mem.findScalar(usize, self.selected_layers.items, self.rows[slot].index) != null,
@@ -1961,6 +1998,11 @@ pub const App = struct {
             .frame => |frame| control.label == null and frame == self.active_frame,
             else => false,
         };
+    }
+
+    fn drawButton(self: *const App, canvas: anytype, control: Control, selected: bool) void {
+        const bounds = control.bounds;
+        const theme = self.extensions.theme;
         const hovered = !self.dragging and !self.radial_open and self.dialog == .none and bounds.contains(self.pointer_x, self.pointer_y);
         const surface = if (selected) theme.active else if (hovered) theme.hover else theme.rail;
         const outline = if (selected) theme.active_outline else if (hovered) theme.muted else theme.outline;
@@ -2246,7 +2288,10 @@ pub const App = struct {
         }
         var export_changed = false;
         if (self.export_job) |job| if (job.done.load(.acquire)) {
-            if (job.result) |_| self.status_key = .status_exported else |err| self.tell(@errorName(err));
+            if (job.result) |_| self.status_key = .status_exported else |err| switch (err) {
+                error.Cancelled => self.status_key = .export_cancelled,
+                else => self.tell(@errorName(err)),
+            }
             job.deinit(self.io);
             self.export_job = null;
             export_changed = true;
@@ -3331,14 +3376,16 @@ pub const App = struct {
             if (std.Io.Dir.cwd().statFile(self.io, self.path.items, .{})) |_| return error.ConfirmReplace else |err| if (err != error.FileNotFound) return err;
         }
         const codec = if (self.pathFormat(self.path.items) == .plugin) self.extensions.image_format else null;
-        if (self.background_exports and !project and !(self.extensions.video_encoder != null and std.ascii.eqlIgnoreCase(extension[1..], self.video_extension))) {
+        const encoder = if (!project and std.ascii.eqlIgnoreCase(extension[1..], self.video_extension)) self.extensions.video_encoder else null;
+        if (encoder != null and layer) return error.LayerVideoUnsupported;
+        if (self.background_exports and !project) {
             if (self.export_job != null) return error.ExportAlreadyRunning;
-            self.export_job = try ExportJob.start(self.io, self.context, self.path.items, self.frame_delays[0..self.frame_count], layer, replace, codec);
+            self.export_job = try ExportJob.start(self.io, self.context, self.path.items, self.frame_delays[0..self.frame_count], layer, replace, codec, encoder);
             self.status_key = .export_running;
             return;
         }
-        if (!project and !layer and self.extensions.video_encoder != null and std.ascii.eqlIgnoreCase(extension[1..], self.video_extension)) {
-            motion.exportWithPlugin(self.io, allocator, self.context, self.path.items, self.frame_delays[0..self.frame_count], self.video_extension, self.extensions.video_encoder.?, replace) catch |err| return if (err == error.PathAlreadyExists) error.ConfirmReplace else err;
+        if (encoder) |plugin| {
+            motion.exportWithPlugin(self.io, allocator, self.context, self.path.items, self.frame_delays[0..self.frame_count], self.video_extension, plugin, replace, null) catch |err| return if (err == error.PathAlreadyExists) error.ConfirmReplace else err;
         } else if (!layer and std.ascii.eqlIgnoreCase(extension, ".mp4")) {
             motion.exportMp4(self.io, allocator, self.context, self.path.items, self.frame_delays[0..self.frame_count], replace) catch |err| return if (err == error.PathAlreadyExists) error.ConfirmReplace else err;
         } else {
@@ -3635,6 +3682,59 @@ pub const App = struct {
         return true;
     }
 
+    pub fn focusTargets(self: *const App) FocusTargets {
+        var targets: FocusTargets = .{};
+        if (self.dialog != .none or self.radial_open) return targets;
+        targets.append(self, self.toolbar(), .none);
+        for (panels) |panel| if (self.boundsFor(panel)) |bounds| {
+            if (bounds.width >= 74 and bounds.height >= 40) targets.append(self, self.controlsFor(panel, bounds), panel);
+        };
+        targets.append(self, self.dockControls(), .none);
+        return targets;
+    }
+
+    pub fn focusName(self: *const App, item: Control, buffer: []u8) []const u8 {
+        const fallback = self.text(.window_title);
+        return switch (item.action) {
+            .pin, .dismiss => std.fmt.bufPrint(buffer, "{s}: {s}", .{ self.text(panelTitle(item.owner)), self.text(if (item.action == .dismiss) .panel_close else if (item.icon == .unpin) .panel_unpin else .panel_pin) }) catch fallback,
+            .smaller => self.text(.hud_size_down),
+            .larger => self.text(.hud_size_up),
+            .cycle_path => self.text(path_modes[@backingInt(self.path_mode)].hint),
+            .pen => |index| if (index < special_labels.len) self.text(special_labels[index]) else if (self.penAt(index)) |pen| pen.name() else self.pluginName(),
+            .layer_row => |slot| blk: {
+                const row = &self.rows[slot];
+                break :blk std.fmt.bufPrint(buffer, "{s} {d}: {s}", .{ self.text(.layer), row.index + 1, row.name[0..row.length] }) catch self.text(.layer);
+            },
+            .history_row => |index| blk: {
+                const step = &self.history.steps[index];
+                const label = if (step.label) |message| self.text(message) else std.mem.sliceTo(&step.fallback, 0);
+                break :blk std.fmt.bufPrint(buffer, "{d}: {s}", .{ step.id, label }) catch self.text(.panel_history);
+            },
+            .parameter => |param| std.fmt.bufPrint(buffer, "{s}: {d} {s}", .{ self.text(parameterKey(param.kind)), self.parameters[@backingInt(param.kind)], if (param.increase) "+" else "-" }) catch fallback,
+            .plugin_step => |increase| std.fmt.bufPrint(buffer, "{s}: {d} {s}", .{ self.text(.plugin_command), self.extensions.command_value, if (increase) "+" else "-" }) catch fallback,
+            .color_mode => |mode| if (mode) |model| if (model == .rgb) "RGB" else "HSV" else "HEX",
+            .channel => |channel| std.fmt.bufPrint(buffer, "{s}: {d}", .{ @tagName(channel), channel.read(self.color, self.hsv) }) catch fallback,
+            .hex_edit => std.fmt.bufPrint(buffer, "HEX #{X:0>8}", .{self.color}) catch "HEX",
+            .swatch => |index| std.fmt.bufPrint(buffer, "#{X:0>8}", .{self.swatchColor(index)}) catch fallback,
+            .frame => |frame| if (item.label) |label| self.text(label) else std.fmt.bufPrint(buffer, "{s} {d}", .{ self.text(.timeline), frame + 1 }) catch fallback,
+            else => if (item.label) |label| self.text(label) else fallback,
+        };
+    }
+
+    pub const Field = struct { bounds: Rect, name: []const u8, protected: bool };
+
+    pub fn focusField(self: *const App, canvas: anytype) ?Field {
+        if (self.dialog == .market) {
+            const bounds = self.market.tokenBounds(canvas.width, canvas.height) orelse return null;
+            return .{ .bounds = bounds, .name = self.text(.market_token), .protected = true };
+        }
+        if (!self.dialogHasPath() or self.format_menu) return null;
+        const message = self.dialogMessage();
+        const layout = self.dialogLayout(canvas, canvas.labelText(self.text(message), Catalog.english(message)));
+        if (!self.dialogVisible(layout)) return null;
+        return .{ .bounds = layout.field, .name = self.text(message), .protected = self.dialog == .encrypt or self.dialog == .unlock };
+    }
+
     pub fn key(self: *App, key_code: u32, control: bool) void {
         self.keyWithShift(key_code, control, false);
     }
@@ -3650,7 +3750,7 @@ pub const App = struct {
             return;
         }
         if (key_code == 27) if (self.export_job) |job| {
-            job.cancel();
+            job.cancel(self.io);
             self.status_key = .export_cancelled;
             return;
         };
@@ -3671,42 +3771,23 @@ pub const App = struct {
         }
         if (self.dialog == .none and !self.dragging and !control) {
             if (key_code == 9) {
-                var candidates: [Controls.toolbar_capacity * (panels.len + 2) + 56 * (panels.len + 2)]Control = undefined;
-                var count: usize = 0;
-                const toolbar_controls = self.toolbar();
-                for (toolbar_controls.items()) |item| if (self.available(item.action)) {
-                    candidates[count] = item;
-                    count += 1;
-                };
-                for (panels) |panel| if (self.boundsFor(panel)) |bounds| {
-                    const controls = self.controlsFor(panel, bounds);
-                    for (controls.items()) |item| if (self.available(item.action)) {
-                        candidates[count] = item;
-                        count += 1;
-                    };
-                };
-                const dock = self.dockControls();
-                for (dock.items()) |item| if (self.available(item.action)) {
-                    candidates[count] = item;
-                    count += 1;
-                };
+                const targets = self.focusTargets();
+                const count = targets.count;
                 if (count > 0) {
                     var next: usize = if (shift) count - 1 else 0;
-                    if (self.focused) |focused| for (candidates[0..count], 0..) |item, index| {
-                        if (std.meta.eql(item.action, focused.action)) {
-                            next = if (shift) (index + count - 1) % count else (index + 1) % count;
-                            break;
-                        }
-                    };
-                    self.focused = candidates[next];
+                    if (targets.current) |index| next = if (shift) (index + count - 1) % count else (index + 1) % count;
+                    self.focused = targets.entries[next];
                 }
                 return;
             }
-            if (key_code == 13 or key_code == ' ') if (self.focused) |focused| {
+            if ((key_code == 13 or key_code == ' ') and self.focused != null and !self.radial_open) {
+                const targets = self.focusTargets();
                 self.focused = null;
+                const focused = targets.entries[targets.current orelse return];
+                if (focused.owner != .none) self.showPanel(focused.owner);
                 self.activate(focused.action);
                 return;
-            };
+            }
         }
         if (key_code == 27) {
             if (self.dialog != .none) {
@@ -3856,12 +3937,16 @@ pub const App = struct {
 
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
+    if (args.len > 1 and std.mem.eql(u8, args[1], "--encoder-worker")) {
+        if (args.len != 5 or !validVideoExtension(args[4])) return error.InvalidVideoExtension;
+        return motion.encoderWorker(init.io, allocator, args[2], args[3], args[4]);
+    }
     var app = try App.init(init.io);
     defer app.deinit();
     if (args.len > 1 and std.mem.eql(u8, args[1], "--help")) {
         var buffer: [512]u8 = undefined;
         var stdout = std.Io.File.Writer.init(.stdout(), init.io, &buffer);
-        try stdout.interface.writeAll("paint-z-gui [image/project] | --smoke-test | --window-smoke-test\nNative Windows/Linux painting UI. Ctrl+O open, Ctrl+S save, Ctrl+Z/Y undo/redo.\n");
+        try stdout.interface.writeAll("paint-z-gui [--safe-mode] [image/project] | --smoke-test | --window-smoke-test\nNative Windows/Linux painting UI. Ctrl+O open, Ctrl+S save, Ctrl+Z/Y undo/redo.\n");
         try stdout.interface.flush();
         return;
     }
@@ -4036,12 +4121,30 @@ fn smokeExtensions(app: *App, path: []const u8, output: []const u8, image_output
     app.path.clearRetainingCapacity();
     app.video_extension = "y4m";
     try app.path.appendSlice(allocator, output);
+    app.background_exports = true;
     try app.save(false);
+    const video_job = app.export_job orelse return error.SmokeVideoNotQueued;
+    video_job.future.?.await(app.io);
+    try video_job.result;
+    video_job.deinit(app.io);
+    app.export_job = null;
+    app.background_exports = false;
     const folder = std.Io.Dir.cwd();
     const encoded = try folder.readFileAlloc(app.io, output, allocator, .limited(500_000));
     defer allocator.free(encoded);
     const header = "YUV4MPEG2 W800 H600 F100:10 Ip A1:1 Cmono\nFRAME\n";
     if (!std.mem.startsWith(u8, encoded, header) or encoded.len != header.len + 800 * 600) return error.SmokePluginVideoFailed;
+    const encoder = app.extensions.video_encoder orelse return error.SmokeVideoMissingEncoder;
+    var changed = encoder;
+    changed.digest[0] = if (changed.digest[0] == '0') '1' else '0';
+    if (motion.exportWithPlugin(app.io, allocator, app.context, output, &.{11}, app.video_extension, changed, true, null)) |_| return error.SmokeVideoAcceptedChangedEncoder else |err| {
+        if (err != error.PluginCallFailed) return err;
+    }
+    var cancellation: motion.Cancellation = .{};
+    cancellation.cancel(app.io);
+    if (motion.exportWithPlugin(app.io, allocator, app.context, output, &.{11}, app.video_extension, encoder, true, &cancellation)) |_| return error.SmokeVideoIgnoredCancellation else |err| {
+        if (err != error.Cancelled) return err;
+    }
     app.command("{\"op\":\"add_frame\"}");
     if (app.frame_count != 2) return error.SmokeVideoMissingFrame;
     app.frame_delays[1] = 12;
@@ -4812,6 +4915,37 @@ test "native rectangle, ellipse, fill and eraser commit their geometry" {
     _ = app.move(app.imageLeft() + 25, app.imageTop() + 25);
     app.up(app.imageLeft() + 25, app.imageTop() + 25);
     try std.testing.expectEqual(before_fill[@as(usize, 25) * app.image_width + 25], testPixel(&app, 25, 25));
+}
+
+test "keyboard and accessibility targets distinguish the same action on parked panels" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.resize(1440, 1000);
+    app.showPersistentPanel(.colors);
+    app.showPersistentPanel(.layers);
+    const targets = app.focusTargets();
+    var dismiss: ?usize = null;
+    for (targets.entries[0..targets.count], 0..) |item, index| {
+        var buffer: [512]u8 = undefined;
+        try std.testing.expect(app.focusName(item, &buffer).len != 0);
+        app.key(9, false);
+        try std.testing.expectEqual(index, app.focusTargets().current.?);
+        if (item.action == .dismiss and item.owner == .colors) dismiss = index;
+    }
+    for (0..targets.count - 1 - (dismiss orelse return error.NoDismiss)) |_| app.keyWithShift(9, false, true);
+    try std.testing.expectEqual(dismiss, app.focusTargets().current);
+    app.key(13, false);
+    try std.testing.expect(app.boundsFor(.colors) == null and app.boundsFor(.layers) != null);
+    app.dialog = .market;
+    app.market.tab = .token;
+    app.market.input("private");
+    const canvas = DialogTestCanvas{ .width = 1440, .height = 1000 };
+    const field = app.focusField(canvas).?;
+    try std.testing.expect(field.protected and field.bounds.height > 0);
+    try std.testing.expectEqualStrings(app.text(.market_token), field.name);
+    try std.testing.expectEqual(0, app.focusTargets().count);
+    app.dialog = .encrypt;
+    try std.testing.expect(app.focusField(canvas).?.protected);
 }
 
 test "immersive workspace uses canvas coordinates and keeps pinned panels reachable" {
