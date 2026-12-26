@@ -499,7 +499,12 @@ pub fn run(app: anytype, smoke: bool) !void {
         defer _ = std.c.setlocale(.CTYPE, "");
         if (std.c.setlocale(.CTYPE, "C.UTF-8") == null and std.c.setlocale(.CTYPE, "en_US.UTF-8") == null and std.c.setlocale(.CTYPE, "") == null) break :font null;
         var buffer: [192]u8 = undefined;
-        const custom = if (app.extensions.font) |style| std.fmt.bufPrintZ(&buffer, "-*-{s}-{s}-{s}-normal--{d}-*-*-*-*-*-*-*", .{ style.family[0..style.family_length], if (style.weight >= 600) "bold" else "medium", if (style.italic != 0) "i" else "r", style.pixel_height }) catch null else null;
+        const custom = if (app.extensions.font) |style| std.mem.printSentinel(&buffer, "-*-{s}-{s}-{s}-normal--{d}-*-*-*-*-*-*-*", .{
+            style.family[0..style.family_length],
+            if (style.weight >= 600) "bold" else "medium",
+            if (style.italic != 0) "i" else "r",
+            style.pixel_height,
+        }, 0) catch null else null;
         for ([_]?[:0]const u8{ custom, "-*-*-medium-r-normal--14-*-*-*-*-*-*-*" }) |candidate| {
             const pattern = candidate orelse continue;
             missing = null;
