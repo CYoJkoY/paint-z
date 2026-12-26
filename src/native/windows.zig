@@ -276,6 +276,10 @@ pub fn run(app: anytype, smoke: bool) !void {
             if (instance.diameter != diameter + 1 or instance.pointer_x != 320 or instance.pointer_y != 300) return error.ScrollSmokeFailed;
             _ = win.SendMessageW(window, win.WM_MOUSEWHEEL, 0xff88 << 16, screen);
             if (instance.diameter != diameter or instance.pan_x != 0 or instance.pan_y != 0) return error.ScrollSmokeFailed;
+            _ = win.SendMessageW(window, win.WM_MOUSEWHEEL, (120 << 16) | win.MK_CONTROL, screen);
+            if (instance.zoom != 1.25 or instance.diameter != diameter) return error.ZoomSmokeFailed;
+            _ = win.SendMessageW(window, win.WM_MOUSEWHEEL, (0xff88 << 16) | @as(win.WPARAM, win.MK_CONTROL), screen);
+            if (instance.zoom != 1 or instance.diameter != diameter) return error.ZoomSmokeFailed;
             const start = (300 << 16) | 320;
             const end = (290 << 16) | 350;
             _ = win.SendMessageW(window, win.WM_MBUTTONDOWN, win.MK_CONTROL | win.MK_MBUTTON, start);
@@ -382,7 +386,7 @@ pub fn run(app: anytype, smoke: bool) !void {
                     var point: win.POINT = .{ .x = coordinate(lparam, 0), .y = coordinate(lparam, 16) };
                     if (win.ScreenToClient(window, &point) == 0) return 0;
                     const delta: i16 = @bitCast(@as(u16, @truncate(wparam >> 16)));
-                    instance.scroll(delta, point.x, point.y);
+                    instance.scrollWithControl(wparam & win.MK_CONTROL != 0, delta, point.x, point.y);
                 },
                 win.WM_MOUSELEAVE => {
                     tracking_leave = false;
@@ -524,9 +528,13 @@ pub fn run(app: anytype, smoke: bool) !void {
         try Handler.checkMouse(window);
         try Handler.checkStroke(window);
         _ = win.SendMessageW(window, win.WM_MOUSEMOVE, 0, @divTrunc(app.viewport_width, 2));
+        if (app.panel != .none) return error.EdgeRecallSmokeFailed;
+        const tools = try app.panelButton(.tools);
+        _ = win.SendMessageW(window, win.WM_MOUSEMOVE, 0, ((tools.top + 4) << 16) | (tools.left + 4));
         _ = win.UpdateWindow(window);
         if (app.panel != .tools) return error.BrushCaseSmokeFailed;
-        _ = win.SendMessageW(window, win.WM_MOUSEMOVE, 0, @divTrunc(app.viewport_height, 2) << 16);
+        const layers = try app.panelButton(.layers);
+        _ = win.SendMessageW(window, win.WM_MOUSEMOVE, 0, ((layers.top + 4) << 16) | (layers.left + 4));
         _ = win.UpdateWindow(window);
         if (app.panel != .layers) return error.LayerListSmokeFailed;
         _ = win.SendMessageW(window, win.WM_KEYDOWN, win.VK_ESCAPE, 0);

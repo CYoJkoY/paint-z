@@ -15,9 +15,10 @@ history, tools, codecs and compositing remain in the shared Zig core. Its
 default workspace is canvas-first, with a middle-button radial selector
 (default trigger; `Q` cycles middle, back and forward mouse buttons, `F8`
 opens a keyboard-driven wheel), compact tool/size/zoom/color HUD and
-edge-recalled management panels: left layers, right history, top tools, bottom
-document, plus the color panel via `C`. The edges accept hover and the center
-of each edge accepts clicks without painting a handle. Hover previews dismiss after 220 ms;
+toolbar-recalled management panels for layers, history, tools, document and
+colors, plus the color panel via `C`. Hovering a toolbar module previews its
+panel; leaving both dismisses it after 220 ms. Clicking the module keeps it
+open. There are no edge hit targets or invisible edge click handlers;
 explicitly opened or pinned panels share non-overlapping columns when space
 permits, with the timeline below and the focused panel prioritized in compact
 windows. `F10` pins and `M` switches the workspace mode. The layer inspector
@@ -30,7 +31,11 @@ active row. Native interface icons share one local SVG sprite
 `M`, `L`, `C` and `Z` commands with integer coordinates. `src/native/icons.zig`
 compiles the paths to segments for the Windows and X11 drawing backends. The
 wheel adjusts freehand diameter over the workspace, using the same clamped
-value as the zoom-scaled preview. Only Ctrl+middle drag pans; arrows remain
+value as the zoom-scaled preview. Ctrl+wheel zooms around the pointer within
+0.125–8×, with a separate high-resolution scroll remainder. Favorite swatches
+are always below the color controls in a six-column grid with at most five
+visible rows; scrolling this grid takes priority over canvas input. The history
+list similarly consumes its own scroll. Only Ctrl+middle drag pans; arrows remain
 available for keyboard navigation. The wand (`W`) selects connected pixels
 (tolerance 24); `Ctrl+D` clears the mask. The UI uses `pz_selection_mask` for
 display only: selected interiors retain their color, edges alternate black and
@@ -77,7 +82,13 @@ children in place so their blend modes still see the layers below them. Splittin
 restores the children to the layer stack and removes the wrapper. The project
 codec stores frame and reversible-merge metadata in `PZDOC007` and embedded SVG
 source in `PZDOC008` when applicable. `History` (`src/history.zig`) stores
-transactional tile patches and preserves alternate redo branches. Tools,
+transactional tile patches and preserves alternate redo branches. Its 64-edit
+budget excludes the root: oldest abandoned leaves are removed first, then
+the root is promoted along a linear path if needed. Stable IDs survive pruning.
+History is not serialized and is reset when a document is opened. The native
+`history_view.zig` owns bounded operation metadata and at most six 24-pixel
+visible previews, loading them on demand through the existing history ABI.
+Clicking a named step seeks its stable ID, including an alternate branch. Tools,
 effects, transforms and codecs operate on the same core types regardless of
 whether the caller is the CLI, native UI or C ABI.
 
@@ -283,7 +294,9 @@ are deliberately plain text for interchange.
 
 The GUI separates the imported `source_path` from the native `save_path`.
 `Ctrl+S` writes the entire document as PZDOC; Save As (`Ctrl+Shift+S`) may
-encode the whole document or only the active layer. Only a successful whole
+encode the whole document or only the active layer. The format field opens a
+three-column menu of all supported formats, above or below the field according
+to available space; Esc or an outside click dismisses the menu. Only a successful whole
 PZDOC save changes the project destination and clears dirty state. Explicitly
 setting a default format persists it in version-1 workspace preferences; older
 preferences fall back to PNG. Source images and the current project are

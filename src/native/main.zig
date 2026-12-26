@@ -13,6 +13,7 @@ const plugin_abi = @import("plugin_abi");
 const RadialAction = plugin_abi.RadialAction;
 const Rect = ui.Rect;
 const Catalog = @import("localization.zig");
+const History = @import("history_view.zig");
 const Key = Catalog.Key;
 const platform = if (builtin.os.tag == .windows) @import("windows.zig") else @import("linux.zig");
 test {
@@ -53,7 +54,6 @@ const WorkspaceMode = enum { immersive, studio };
 const RecallPanel = enum { none, layers, history, tools, document, colors };
 const panels = [_]RecallPanel{ .colors, .history, .tools, .document, .layers };
 const PanelSet = std.EnumSet(RecallPanel);
-const edge_panels = [_]RecallPanel{ .layers, .history, .tools, .document };
 const RadialTrigger = enum { middle, back, forward };
 const wheel = [_]struct { icon: icons.Icon, label: Key }{
     .{ .icon = .brush, .label = .wheel_brush },
@@ -92,8 +92,6 @@ const status_detail_height = 2 * status_line_height;
 const dock_handle_height = 24;
 const dock_row_height = 40;
 const dock_expanded_height = dock_row_height + 68;
-const edge_gutter = 8;
-const edge_handle_length = 44;
 const brush_size_width = 110;
 const tool_row_step = 24;
 const tool_columns = 6;
@@ -179,7 +177,9 @@ const dialog_line_height = 20;
 const dialog_button_height = 2 * status_line_height;
 const palette = [_]u32{ 0x202020ff, 0xffffffff, 0xe34a4aff, 0xf39430ff, 0xf2d04fff, 0x44b86aff, 0x38b9cfff, 0x447ae0ff, 0x9854cfff, 0xe55d9bff };
 const palette_height = 154;
-const full_palette_height = 294;
+const full_palette_height = 314;
+const favorite_columns = 6;
+const favorite_pitch = 22;
 
 const PaletteLayout = struct {
     disc: Rect,
@@ -190,6 +190,15 @@ const PaletteLayout = struct {
     channels: [4]Rect,
     tabs: Rect,
     compact: bool,
+    grid: Rect,
+
+    fn rows(self: PaletteLayout) usize {
+        return @intCast(@min(5, @divTrunc(self.grid.height + 5, favorite_pitch)));
+    }
+
+    fn maxRow(self: PaletteLayout, count: usize) usize {
+        return (count + favorite_columns - 1) / favorite_columns -| self.rows();
+    }
 
     fn init(bounds: Rect) ?PaletteLayout {
         if (bounds.height < palette_height or bounds.width < 220) return null;
@@ -204,7 +213,9 @@ const PaletteLayout = struct {
         for (&channels, 0..) |*channel, index| channel.* = .{ .left = left, .top = tab_top + pitch + 4 + @as(i32, @intCast(index)) * pitch, .width = right - left, .height = pitch - 2 };
         const side: i32 = if (compact) 49 else 73;
         const disc_top = top + @as(i32, if (compact) 74 else 49);
+        const grid_top = top + @as(i32, if (compact) 150 else 290);
         return .{
+            .grid = .{ .left = left, .top = grid_top, .width = right - left, .height = @max(0, bounds.bottom() - grid_top - 4) },
             .disc = .{ .left = left + 2, .top = disc_top, .width = side, .height = side },
             .value = .{ .left = fields, .top = disc_top + 2, .width = right - fields, .height = 15 },
             .hex = .{ .left = fields, .top = disc_top + 23, .width = right - fields - 28, .height = 26 },
@@ -298,11 +309,8 @@ const Action = union(enum) {
     edit_right: bool,
     color_mode: ?picker.Mode,
     channel: picker.Channel,
-    library,
     add_color,
     remove_color,
-    prev_page,
-    next_page,
     backup: Dialog,
     hex_edit,
     hex_apply,
@@ -315,6 +323,7 @@ const Action = union(enum) {
     add_layer,
     delete_layer,
     layer_row: usize,
+    history_row: usize,
     layer_page: bool,
     previous_layer,
     next_layer,
@@ -352,7 +361,7 @@ const Control = struct {
 
 const Controls = struct {
     const toolbar_capacity = 9 + studio_actions.len + tool_entries.len + palette.len;
-    entries: [toolbar_capacity]Control = undefined,
+    entries: [@max(toolbar_capacity, 56)]Control = undefined,
     count: usize = 0,
 
     fn add(self: *Controls, bounds: Rect, action: Action, label: ?Key, icon: icons.Icon) void {
@@ -410,8 +419,9 @@ pub const App = struct {
     compact_channels: bool = false,
     editing_channel: ?picker.Channel = null,
     favorites: preferences.Swatches = .{},
-    library: bool = false,
-    color_page: usize = 0,
+    favorite_row: usize = 0,
+    favorite_delta: i32 = 0,
+    zoom_delta: i32 = 0,
     password: [128]u8 = @splat(0),
     password_len: usize = 0,
     hsv: picker.Hsv = picker.Hsv.fromColor(palette[0], .{}),
@@ -453,6 +463,7 @@ pub const App = struct {
     source_path: std.ArrayList(u8) = .empty,
     default_format: SaveFormat = .png,
     save_as: bool = false,
+    format_menu: bool = false,
     layer_only: bool = false,
     paste_generation: usize = 0,
     image: []u32 = &.{},
@@ -463,6 +474,7 @@ pub const App = struct {
     status_key: ?Key = .hud_shortcuts,
     active_layer: usize = 0,
     layer_count: usize = 1,
+    history: History = .{},
     layer_position: usize = 0,
     previous_layer: ?usize = null,
     next_layer: ?usize = null,
@@ -629,6 +641,10 @@ pub const App = struct {
     }
 
     fn loadLayerPage(self: *App, requested: ?usize) void {
+        self.readWorkspace(requested, false);
+    }
+
+    fn readWorkspace(self: *App, requested: ?usize, history_only: bool) void {
         if (self.dragging or !self.check(api.pz_workspace_state(self.context))) return;
         const Layer = struct { id: u32, parent: ?u32, name: []const u8, frame: usize, visible: bool, joined: bool, mode: Blend };
         const State = struct {
@@ -639,6 +655,8 @@ pub const App = struct {
             can_join_up: bool,
             can_join_down: bool,
             layers: []const Layer,
+            history_nodes: []const History.Node,
+            history_id: usize,
         };
         var length: usize = 0;
         const bytes = api.pz_result(self.context, &length);
@@ -648,6 +666,8 @@ pub const App = struct {
         };
         defer parsed.deinit();
         const state = parsed.value;
+        self.history.update(state.history_nodes, state.history_id, self.boundsFor(.history));
+        if (history_only) return;
         const indices = allocator.alloc(usize, state.layers.len) catch return;
         defer allocator.free(indices);
         self.active_layer = state.active;
@@ -769,6 +789,25 @@ pub const App = struct {
         return true;
     }
 
+    fn ensureHistory(self: *App, bounds: Rect) void {
+        if (self.dragging) return;
+        if (self.history.stale) self.readWorkspace(null, true);
+        const start = self.history.first(bounds);
+        for (self.history.steps[start..][0..self.history.visible(bounds)]) |step| {
+            if (self.history.preview(step.id) != null or api.pz_history_thumbnail(self.context, step.id) == 0) continue;
+            var length: usize = 0;
+            const rgba = api.pz_result(self.context, &length);
+            if (length == 0 or length > 24 * 24 * 4 or length % (24 * 4) != 0) continue;
+            const small: u32 = @intCast(length / (24 * 4));
+            const preview = self.history.reserve(bounds);
+            preview.* = .{ .id = step.id, .width = if (step.portrait) small else 24, .height = if (step.portrait) 24 else small };
+            for (preview.pixels[0 .. length / 4], 0..) |*pixel, offset| {
+                const checker: u32 = if ((offset % preview.width / 5 + offset / preview.width / 5) % 2 == 0) 0xe6e6e6 else 0xc0c0c0;
+                pixel.* = overPixel(rgba[offset * 4 ..][0..4].*, checker);
+            }
+        }
+    }
+
     pub fn draw(self: *App, canvas: anytype) void {
         canvas.fill(0, 0, canvas.width, canvas.height, self.extensions.theme.backdrop);
         self.drawDocument(canvas);
@@ -776,6 +815,7 @@ pub const App = struct {
         self.drawStatus(canvas);
         self.drawAnimationDock(canvas);
         if (!self.radial_open and self.dialog == .none) {
+            if (self.boundsFor(.history)) |bounds| self.ensureHistory(bounds);
             for (panels) |panel| if (self.boundsFor(panel)) |bounds| self.drawRecallPanel(canvas, panel, bounds);
         }
         self.drawControlHint(canvas);
@@ -800,7 +840,7 @@ pub const App = struct {
         const available_height = self.statusTop() - self.canvasTop();
         const needed = if (self.panel == .none) 44 else self.panelHeight() + 12;
         if (self.timeline_open and available_height >= needed + dock_expanded_height) return dock_expanded_height;
-        if (available_height >= needed + dock_row_height + edge_gutter) return dock_row_height;
+        if (available_height >= needed + dock_row_height) return dock_row_height;
         if (available_height >= 44 + dock_handle_height) return dock_handle_height;
         return 0;
     }
@@ -892,22 +932,6 @@ pub const App = struct {
         if (content.label) canvas.text(content.icon.right() + 6, ui.textBaseline(canvas, body), label, foreground);
     }
 
-    fn edgeHandle(self: *const App, panel: RecallPanel) Rect {
-        if (self.mode != .immersive or self.viewport_width < 2 * edge_gutter or self.viewport_height < 2 * edge_gutter) return .{};
-        const top = self.canvasTop();
-        const height = @max(0, self.statusTop() - dock_expanded_height - top);
-        const horizontal_length = @min(edge_handle_length, @max(0, self.viewport_width - 2 * edge_gutter));
-        const vertical_length = @min(edge_handle_length, height);
-        const left = @divTrunc(self.viewport_width - horizontal_length, 2);
-        const middle_top = top + @divTrunc(height - vertical_length, 2);
-        return switch (panel) {
-            .tools => .{ .left = left, .width = horizontal_length, .height = edge_gutter },
-            .document => .{ .left = left, .top = self.viewport_height - edge_gutter, .width = horizontal_length, .height = edge_gutter },
-            .layers, .history => .{ .left = if (panel == .layers) 0 else self.viewport_width - edge_gutter, .top = middle_top, .width = edge_gutter, .height = vertical_length },
-            else => .{},
-        };
-    }
-
     fn imageLeft(self: *const App) i32 {
         return @as(i32, self.insets.left) + @max(16, @divTrunc(self.viewport_width - self.insets.left - self.insets.right - @as(i32, @intCast(self.image_width)), 2));
     }
@@ -927,6 +951,14 @@ pub const App = struct {
         self.drawLiveOutline(canvas);
         self.drawBrushPreview(canvas);
         canvas.endClip();
+    }
+
+    pub fn panelButton(self: *const App, target: RecallPanel) !Rect {
+        const controls = self.toolbar();
+        for (controls.items()) |control| {
+            if (control.action == .panel and control.action.panel == target) return control.bounds;
+        }
+        return error.MissingPanelButton;
     }
 
     fn toolbar(self: *const App) Controls {
@@ -997,7 +1029,7 @@ pub const App = struct {
         const theme = self.extensions.theme;
         const top = self.statusTop();
         const info_top = @max(top, canvas.height - status_info_height);
-        const info_height = canvas.height - info_top - if (self.mode == .immersive) @as(i32, edge_gutter) else 0;
+        const info_height = canvas.height - info_top;
         const baseline = ui.textBaseline(canvas, .{ .top = info_top, .height = info_height });
         canvas.fill(0, top, canvas.width, canvas.height - top, theme.rail);
         canvas.fill(0, top, canvas.width, 1, theme.divider);
@@ -1136,10 +1168,9 @@ pub const App = struct {
         const image_top = self.imageTop() + @as(i32, @intFromFloat(self.pan_y));
         const image_right = image_left + @as(i32, @intFromFloat(@as(f64, @floatFromInt(self.image_width)) * self.zoom));
         const image_bottom = image_top + @as(i32, @intFromFloat(@as(f64, @floatFromInt(self.image_height)) * self.zoom));
-        const gutter = if (self.mode == .immersive) @as(i32, edge_gutter) else 0;
-        const left = @max(gutter + self.insets.left, image_left);
+        const left = @max(self.insets.left, image_left);
         const top = @max(self.canvasTop() + self.insets.top, image_top);
-        const right = @min(self.viewport_width - gutter - self.insets.right, image_right);
+        const right = @min(self.viewport_width - self.insets.right, image_right);
         const bottom = @min(self.canvasBottom() - self.insets.bottom, image_bottom);
         return .{ .left = left, .top = top, .width = @max(0, right - left), .height = @max(0, bottom - top) };
     }
@@ -1200,7 +1231,7 @@ pub const App = struct {
         cancel: Rect,
         accept: Rect,
 
-        fn options(self: DialogLayout) [6]Rect {
+        fn options(self: DialogLayout) [4]Rect {
             const left = self.field.left;
             const top = self.field.bottom() + 5;
             const half = @divTrunc(self.field.width - 4, 2);
@@ -1208,11 +1239,23 @@ pub const App = struct {
             return .{
                 .{ .left = left, .top = top, .width = half, .height = 34 },
                 .{ .left = middle, .top = top, .width = half, .height = 34 },
-                .{ .left = left, .top = top + 38, .width = 22, .height = 34 },
-                .{ .left = left + 22, .top = top + 38, .width = half - 44, .height = 34 },
-                .{ .left = middle - 26, .top = top + 38, .width = 22, .height = 34 },
+                .{ .left = left, .top = top + 38, .width = half, .height = 34 },
                 .{ .left = middle, .top = top + 38, .width = half, .height = 34 },
             };
+        }
+
+        fn formatMenu(self: DialogLayout) Rect {
+            const rows = (std.enums.values(SaveFormat).len + 2) / 3;
+            const height: i32 = @intCast(rows * 26 + 6);
+            const trigger = self.options()[2];
+            return .{ .left = self.field.left, .top = if (trigger.top > height + 4) trigger.top - height - 4 else trigger.bottom() + 4, .width = self.field.width, .height = @intCast(height) };
+        }
+
+        fn formatItem(self: DialogLayout, format: SaveFormat) Rect {
+            const menu = self.formatMenu();
+            const width = @divTrunc(menu.width - 6, 3);
+            const index: i32 = @backingInt(format);
+            return .{ .left = menu.left + 4 + @mod(index, 3) * width, .top = menu.top + 4 + @divTrunc(index, 3) * 26, .width = width - 2, .height = 24 };
         }
     };
 
@@ -1277,18 +1320,22 @@ pub const App = struct {
         if (self.dialog_error) |failure| ui.centerWrapped(canvas, layout.failure, status_line_height, canvas.labelText(self.text(failure), Catalog.english(failure)), theme.warning);
         if (self.dialog == .save and self.save_as) {
             const format = SaveFormat.fromPath(self.path.items);
-            const labels = [_]?Key{ .save_canvas, .save_layer, null, null, null, if (format == self.default_format) .format_default else .set_default };
+            const labels = [_]?Key{ .save_canvas, .save_layer, null, if (format == self.default_format) .format_default else .set_default };
             for (layout.options(), labels, 0..) |area, label, index| {
-                const active = (index == 0 and !self.layer_only) or (index == 1 and self.layer_only) or (index == 5 and format == self.default_format);
+                const active = (index == 0 and !self.layer_only) or (index == 1 and self.layer_only) or (index == 2 and self.format_menu) or (index == 3 and format == self.default_format);
                 const hovered = area.contains(self.pointer_x, self.pointer_y);
                 const style = self.buttonStyle(area, .button, true, active, hovered, if (active) theme.active else if (hovered) theme.hover else theme.rail, if (active) theme.active_outline else theme.outline, if (active) theme.accent else theme.text);
                 const ink = style.foreground;
-                if (index != 3) ui.card(canvas, area, style.radius, style.surface, style.outline);
+                ui.card(canvas, area, style.radius, style.surface, style.outline);
                 if (label) |key_id| {
                     ui.centerWrapped(canvas, area, status_line_height, canvas.labelText(self.text(key_id), Catalog.english(key_id)), ink);
-                } else if (index == 3) {
+                } else {
                     ui.centerText(canvas, area, if (format) |chosen| @tagName(chosen) else "?", ink);
-                } else icons.draw(canvas, if (index == 2) .previous else .next, area.left + 3, area.top + 9, 16, ink);
+                    for (0..4) |line| {
+                        const offset: i32 = @intCast(line);
+                        canvas.fill(area.right() - 17 + offset, area.top + 15 + offset, 8 - offset * 2, 1, ink);
+                    }
+                }
             }
         }
         const buttons = [_]struct { bounds: Rect, label: Key, primary: bool }{
@@ -1298,7 +1345,7 @@ pub const App = struct {
                 .save => .action_save,
                 .export_gif => .export_gif,
                 .export_mp4 => .export_mp4,
-                .frame_duration, .import_brushes, .import_palette, .export_palette, .import_settings, .export_settings, .unlock, .encrypt => .color_hex_apply,
+                .frame_duration, .import_brushes, .import_palette, .export_palette, .import_settings, .export_settings, .unlock, .encrypt => .dialog_confirm,
                 else => .dialog_abandon,
             }, .primary = true },
         };
@@ -1308,6 +1355,16 @@ pub const App = struct {
             ui.card(canvas, button.bounds, style.radius, style.surface, style.outline);
             const label: Rect = .{ .left = button.bounds.left + 5, .top = button.bounds.top, .width = button.bounds.width - 10, .height = button.bounds.height };
             ui.centerWrapped(canvas, label, status_line_height, canvas.labelText(self.text(button.label), Catalog.english(button.label)), style.foreground);
+        }
+        if (self.format_menu) {
+            ui.card(canvas, layout.formatMenu(), 5, theme.surface, theme.active_outline);
+            for (std.enums.values(SaveFormat)) |format| {
+                const item = layout.formatItem(format);
+                const active = SaveFormat.fromPath(self.path.items) == format;
+                const hovered = item.contains(self.pointer_x, self.pointer_y);
+                ui.rounded(canvas, item, 3, if (hovered) theme.hover else if (active) theme.active else theme.rail);
+                ui.centerText(canvas, item, @tagName(format), if (active) theme.accent else theme.text);
+            }
         }
     }
 
@@ -1376,16 +1433,25 @@ pub const App = struct {
                     }
                 }
             },
-            .history, .document => {
-                if (panel == .document) {
-                    controls.add(.{ .left = bounds.right() - 138, .top = bounds.top + 8, .width = 29, .height = 28 }, .{ .backup = .import_settings }, .import_settings, .open);
-                    controls.add(.{ .left = bounds.right() - 104, .top = bounds.top + 8, .width = 29, .height = 28 }, .{ .backup = .export_settings }, .export_settings, .save);
+            .history => {
+                const half = @divTrunc(body.width - 4, 2);
+                for (studio_actions[4..6], 0..) |entry, index| {
+                    controls.add(.{ .left = body.left + @as(i32, @intCast(index)) * (half + 4), .top = body.top, .width = half, .height = 26 }, entry.action, entry.label, entry.icon);
                 }
-                const actions = if (panel == .history) studio_actions[4..6] else studio_actions[0..4];
+                const area = History.list(bounds);
+                const start = self.history.first(bounds);
+                for (0..self.history.visible(bounds)) |index| {
+                    controls.add(.{ .left = area.left, .top = area.top + @as(i32, @intCast(index)) * History.pitch, .width = area.width - 5, .height = 30 }, .{ .history_row = start + index }, null, .history);
+                }
+            },
+            .document => {
+                controls.add(.{ .left = bounds.right() - 138, .top = bounds.top + 8, .width = 29, .height = 28 }, .{ .backup = .import_settings }, .import_settings, .open);
+                controls.add(.{ .left = bounds.right() - 104, .top = bounds.top + 8, .width = 29, .height = 28 }, .{ .backup = .export_settings }, .export_settings, .save);
+                const actions = studio_actions[0..4];
                 const row_step = 32;
                 for (actions, 0..) |entry, index| {
                     const row = @as(i32, @intCast(index)) * row_step;
-                    if (panel == .document and index >= 2) {
+                    if (index >= 2) {
                         const half = @divTrunc(body.width - 4, 2);
                         controls.add(.{ .left = body.left + (if (index == 2) @as(i32, 0) else half + 4), .top = body.top + 2 * row_step, .width = half, .height = 28 }, entry.action, entry.label, entry.icon);
                     } else if (row + 28 <= body.height) controls.add(.{ .left = body.left, .top = body.top + row, .width = body.width, .height = 28 }, entry.action, entry.label, entry.icon);
@@ -1428,22 +1494,19 @@ pub const App = struct {
                 }
             },
             .colors => if (PaletteLayout.init(bounds)) |layout| {
-                const slot_width = @divTrunc(bounds.width - 118, 2);
+                const slot_width = @divTrunc(bounds.width - 178, 2);
                 controls.add(.{ .left = bounds.left + 8, .top = bounds.top + 8, .width = slot_width - 4, .height = 28 }, .{ .edit_right = false }, .color_left, .colors);
                 controls.add(.{ .left = bounds.left + 8 + slot_width, .top = bounds.top + 8, .width = slot_width - 4, .height = 28 }, .{ .edit_right = true }, .color_right, .colors);
-                controls.add(.{ .left = bounds.right() - 104, .top = bounds.top + 8, .width = 29, .height = 28 }, .library, .favorites, .colors);
-                if (self.library) {
-                    const actions = [_]Action{ .prev_page, .add_color, .remove_color, .{ .backup = .import_palette }, .{ .backup = .export_palette }, .next_page };
-                    const labels = [_]Key{ .frame_previous, .add_color, .remove_color, .import_palette, .export_palette, .frame_next };
-                    const symbols = [_]icons.Icon{ .previous, .plus, .trash, .open, .save, .next };
-                    const step = @divTrunc(body.width + 3, 6);
-                    for (actions, labels, symbols, 0..) |action, label, symbol, column| controls.add(.{ .left = body.left + @as(i32, @intCast(column)) * step, .top = body.top + 71, .width = step - 3, .height = 27 }, action, label, symbol);
-                    const first = self.color_page * 20;
-                    for (first..@min(self.favorites.len, first + 20)) |index| {
-                        const cell = layout.swatch(index % 10);
-                        controls.add(.{ .left = cell.left, .top = body.top + @as(i32, @intCast(index % 20 / 10)) * 33, .width = cell.width, .height = 29 }, .{ .swatch = palette.len + index }, null, .check);
-                    }
-                    return controls;
+                const actions = [_]Action{ .add_color, .remove_color, .{ .backup = .import_palette }, .{ .backup = .export_palette } };
+                const labels = [_]Key{ .add_color, .remove_color, .import_palette, .export_palette };
+                const symbols = [_]icons.Icon{ .plus, .trash, .open, .save };
+                for (actions, labels, symbols, 0..) |action, label, symbol, column| controls.add(.{ .left = bounds.right() - 170 + @as(i32, @intCast(column)) * 25, .top = bounds.top + 8, .width = 22, .height = 28 }, action, label, symbol);
+                const first = @min(self.favorite_row, layout.maxRow(self.favorites.len)) * favorite_columns;
+                const step = @divTrunc(layout.grid.width - 3, favorite_columns);
+                for (0..@min(self.favorites.len -| first, layout.rows() * favorite_columns)) |slot| {
+                    const column: i32 = @intCast(slot % favorite_columns);
+                    const row: i32 = @intCast(slot / favorite_columns);
+                    controls.add(.{ .left = layout.grid.left + column * step, .top = layout.grid.top + row * favorite_pitch, .width = step - 3, .height = 17 }, .{ .swatch = palette.len + first + slot }, .favorites, .check);
                 }
                 const tab_width = @divTrunc(layout.tabs.width + 3, @as(i32, if (layout.compact) 3 else 2));
                 for ([_]?picker.Mode{ .rgb, .hsv, null }, 0..) |mode, index| {
@@ -1481,7 +1544,7 @@ pub const App = struct {
             .colors => 133,
             else => 99,
         };
-        const title = if (panel == .tools and self.tool == .brush) Key.brush_case else if (panel == .colors and self.library) Key.favorites else panelTitle(panel);
+        const title = if (panel == .tools and self.tool == .brush) Key.brush_case else panelTitle(panel);
         if (panel != .colors and !paging) self.fitLabel(canvas, bounds.left + 23, ui.textBaseline(canvas, .{ .top = bounds.top + 8, .height = 28 }), bounds.width - reserved, title, theme.text);
         canvas.fill(bounds.left + 12, bounds.top + 41, bounds.width - 24, 1, theme.divider);
         if (panel == .layers) {
@@ -1496,11 +1559,29 @@ pub const App = struct {
         }
         if (panel == .colors) {
             if (PaletteLayout.init(bounds)) |layout| {
-                if (!self.library) self.drawPalette(canvas, layout) else if (self.favorites.len == 0) ui.centerWrapped(canvas, .{ .left = bounds.left + 12, .top = bounds.top + 48, .width = bounds.width - 24, .height = 66 }, 18, canvas.labelText(self.text(.empty_palette), Catalog.english(.empty_palette)), theme.muted);
+                self.drawPalette(canvas, layout);
+                const last = layout.maxRow(self.favorites.len);
+                if (layout.rows() > 0 and self.favorites.len == 0) {
+                    ui.centerText(canvas, layout.grid, canvas.labelText(self.text(.empty_palette), Catalog.english(.empty_palette)), theme.muted);
+                } else if (layout.rows() > 0 and last > 0) {
+                    self.drawScroll(canvas, layout.grid, @min(last, self.favorite_row), last, layout.rows());
+                }
             }
+        }
+        if (panel == .history) {
+            const visible = self.history.visible(bounds);
+            const last = self.history.count - visible;
+            if (visible > 0 and last > 0) self.drawScroll(canvas, History.list(bounds), self.history.first(bounds), last, visible);
         }
         const controls = self.controlsFor(panel, bounds);
         for (controls.items()) |control| self.drawControl(canvas, control);
+    }
+
+    fn drawScroll(self: *const App, canvas: anytype, area: Rect, offset: usize, last: usize, visible: usize) void {
+        const height: i32 = @intCast(@max(6, @as(usize, @intCast(area.height)) * visible / (last + visible)));
+        const top: i32 = @intCast(@as(usize, @intCast(area.height - height)) * offset / last);
+        canvas.fill(area.right() - 3, area.top, 3, area.height, self.extensions.theme.divider);
+        canvas.fill(area.right() - 3, area.top + top, 3, height, self.extensions.theme.accent);
     }
 
     fn drawPalette(self: *const App, canvas: anytype, layout: PaletteLayout) void {
@@ -1686,13 +1767,13 @@ pub const App = struct {
             .edit_right => |right| right == self.editing_right,
             .color_mode => |mode| if (mode) |model| self.color_mode == model and (self.compact_channels or self.boundsFor(.colors).?.height >= full_palette_height) else !self.compact_channels,
             .layer_row => |slot| self.active_row == slot,
+            .history_row => |index| index == self.history.current,
             .panel => |panel| self.boundsFor(panel) != null,
             .tool => |tool| self.tool == tool,
             .preset => |preset| self.pen_index == null and self.preset == preset and !self.usingPlugin(),
             .pen => |index| self.pen_index == index or (self.pen_index == null and self.usingPlugin() and index == brushes.specials.len),
             .cycle_path => self.path_mode != .direct,
             .swatch => |index| self.color == self.swatchColor(index),
-            .library => self.library,
             .pin => control.icon == .unpin,
             .timeline => self.dockHeight() == dock_expanded_height,
             .onion => self.onion_enabled,
@@ -1715,8 +1796,14 @@ pub const App = struct {
             const right = control.action.edit_right;
             const rgba = self.mouseColor(right);
             const opacity = ui.number(@intCast(rgba & 255)) / 255;
-            ui.centerText(canvas, .{ .left = bounds.left, .top = bounds.top, .width = 21, .height = bounds.height }, if (right) "R" else "L", foreground);
-            const chip: Rect = .{ .left = bounds.left + 21, .top = bounds.top + 5, .width = bounds.width - 26, .height = 18 };
+            const narrow = bounds.width < 33;
+            const label_width: i32 = if (narrow) bounds.width else 18;
+            ui.centerText(canvas, .{ .left = bounds.left, .top = bounds.top, .width = label_width, .height = if (narrow) 19 else bounds.height }, if (right) "R" else "L", foreground);
+            if (narrow) {
+                canvas.fill(bounds.left + 3, bounds.top + 19, bounds.width - 6, 6, ui.mix(0xaaaaaa, rgba >> 8, opacity));
+                return;
+            }
+            const chip: Rect = .{ .left = bounds.left + label_width, .top = bounds.top + 5, .width = bounds.width - label_width - 4, .height = 18 };
             ui.card(canvas, chip, 4, ui.mix(0xaaaaaa, rgba >> 8, opacity), theme.outline);
             if (opacity < 1) {
                 const half = @divTrunc(chip.width - 4, 2);
@@ -1739,6 +1826,23 @@ pub const App = struct {
             const pocket: Rect = if (tall) .{ .left = bounds.left + 2, .top = illustration.bottom() - 2, .width = bounds.width - 4, .height = 23 } else .{ .left = bounds.left + 19, .top = bounds.top, .width = bounds.width - 21, .height = bounds.height };
             if (tall) ui.rounded(canvas, pocket, 6, if (selected) theme.accent else theme.surface);
             ui.centerText(canvas, pocket.inset(2), label, if (tall and selected) theme.backdrop else foreground);
+            return;
+        }
+        if (control.action == .history_row) {
+            const step = &self.history.steps[control.action.history_row];
+            const left = bounds.left + 4 + step.indent * 6;
+            if (step.parent != null) {
+                canvas.fill(left, bounds.top + 3, 1, bounds.height - 6, theme.muted);
+                canvas.fill(left, bounds.top + 15, 4, 1, theme.muted);
+            }
+            if (self.history.preview(step.id)) |preview| {
+                canvas.image(left + 5, bounds.top + @divTrunc(bounds.height - @as(i32, @intCast(preview.height)), 2), preview.width, preview.height, 1, preview.pixels[0 .. preview.width * preview.height]);
+            }
+            var buffer: [32]u8 = undefined;
+            const number = if (step.fork) std.fmt.bufPrint(&buffer, "{d}>{d}", .{ step.parent orelse 0, step.id }) catch "" else std.fmt.bufPrint(&buffer, "{d}", .{step.id}) catch "";
+            ui.centerText(canvas, .{ .left = left + 31, .top = bounds.top, .width = 36, .height = bounds.height }, number, theme.muted);
+            const name = if (step.label) |label_key| canvas.labelText(self.text(label_key), Catalog.english(label_key)) else std.mem.sliceTo(&step.fallback, 0);
+            ui.centerText(canvas, .{ .left = left + 69, .top = bounds.top, .width = @max(0, bounds.right() - left - 72), .height = bounds.height }, name, foreground);
             return;
         }
         if (control.action == .layer_row) {
@@ -1804,22 +1908,60 @@ pub const App = struct {
             self.insets.bottom = @min(self.insets.bottom, vertical_limit);
         }
         if (self.radial_open) self.placeRadial(self.radial_origin_x, self.radial_origin_y);
+        if (self.boundsFor(.history)) |bounds| self.history.reveal(bounds);
     }
 
     fn overWorkspace(self: *const App, horizontal: i32, vertical: i32) bool {
         return self.dialog == .none and !self.radial_open and !self.dragging and self.color_drag == null and
             horizontal >= 0 and horizontal < self.viewport_width and vertical >= self.canvasTop() and vertical < self.canvasBottom() and
-            !self.panelContains(horizontal, vertical) and self.edgePanel(horizontal, vertical) == .none;
+            !self.panelContains(horizontal, vertical);
     }
 
     pub fn scroll(self: *App, delta: i32, horizontal: i32, vertical: i32) void {
-        if (!self.tool.freehand() or self.panning or !self.overWorkspace(horizontal, vertical)) return;
+        self.scrollWithControl(false, delta, horizontal, vertical);
+    }
+
+    fn wheelSteps(remainder: *i32, delta: i32) i32 {
+        const total = remainder.* + delta;
+        remainder.* = @rem(total, 120);
+        return @divTrunc(total, 120);
+    }
+
+    fn scrollOffset(offset: usize, last: usize, steps: i32) usize {
+        const current: i32 = @intCast(@min(offset, last));
+        return @intCast(std.math.clamp(current - steps, 0, @as(i32, @intCast(last))));
+    }
+
+    pub fn scrollWithControl(self: *App, control: bool, delta: i32, horizontal: i32, vertical: i32) void {
+        if (self.panning or self.dialog != .none or self.dragging or self.radial_open or self.color_drag != null) return;
         self.pointer_x = horizontal;
         self.pointer_y = vertical;
-        self.wheel_remainder += delta;
-        const steps = @divTrunc(self.wheel_remainder, 120);
-        self.wheel_remainder = @rem(self.wheel_remainder, 120);
-        self.changeDiameter(@floatFromInt(steps));
+        if (self.boundsFor(.colors)) |bounds| {
+            if (PaletteLayout.init(bounds)) |layout| {
+                if (layout.grid.contains(horizontal, vertical)) {
+                    self.favorite_row = scrollOffset(self.favorite_row, layout.maxRow(self.favorites.len), wheelSteps(&self.favorite_delta, delta));
+                    return;
+                }
+            }
+        }
+        if (self.boundsFor(.history)) |bounds| {
+            if (History.list(bounds).contains(horizontal, vertical)) {
+                if (self.history.stale) self.readWorkspace(null, true);
+                self.history.offset = scrollOffset(self.history.offset, self.history.count - self.history.visible(bounds), wheelSteps(&self.history.delta, delta));
+                return;
+            }
+        }
+        if (!self.overWorkspace(horizontal, vertical)) return;
+        if (control) {
+            const steps = std.math.clamp(wheelSteps(&self.zoom_delta, delta), -20, 20);
+            const next = std.math.clamp(self.zoom * std.math.pow(f64, 1.25, @floatFromInt(steps)), 0.125, 8);
+            if (next == self.zoom) return;
+            const anchor_x: f64 = @floatFromInt(horizontal - self.imageLeft());
+            const anchor_y: f64 = @floatFromInt(vertical - self.imageTop());
+            self.pan_x = anchor_x - (anchor_x - self.pan_x) * (next / self.zoom);
+            self.pan_y = anchor_y - (anchor_y - self.pan_y) * (next / self.zoom);
+            self.zoom = next;
+        } else if (self.tool.freehand()) self.changeDiameter(@floatFromInt(wheelSteps(&self.wheel_remainder, delta)));
     }
 
     pub fn middleDown(self: *App, control: bool, horizontal: i32, vertical: i32) void {
@@ -1946,11 +2088,16 @@ pub const App = struct {
         }
         self.panel = panel;
         self.panel_close_at = null;
+        if (panel == .history) if (self.boundsFor(.history)) |bounds| {
+            if (self.history.stale) self.readWorkspace(null, true);
+            self.history.reveal(bounds);
+        };
     }
 
     fn showPersistentPanel(self: *App, panel: RecallPanel) void {
         self.showPanel(panel);
         self.panel_hold = true;
+        self.panel_close_at = null;
     }
 
     fn closePanel(self: *App) void {
@@ -1976,21 +2123,13 @@ pub const App = struct {
         if (self.panel == .none or self.panel_pinned or self.panel_hold or self.hex_editing or self.color_drag != null) return;
         const controls = self.toolbar();
         const action = controls.hit(horizontal, vertical);
-        const dock = self.dockControls();
-        const dock_action = dock.hit(horizontal, vertical);
-        if (self.panelContains(horizontal, vertical) or self.edgePanel(horizontal, vertical) == self.panel or
-            (dock_action != null and dock_action.? == .timeline) or
+        if (self.panelAt(horizontal, vertical) == self.panel or
             (action != null and action.? == .panel and action.?.panel == self.panel))
         {
             self.panel_close_at = null;
             return;
         }
         if (self.panel_close_at == null) self.panel_close_at = now + panel_close_delay_ms;
-    }
-
-    fn edgePanel(self: *const App, horizontal: i32, vertical: i32) RecallPanel {
-        if (horizontal < 0 or vertical < 0 or horizontal >= self.viewport_width or vertical >= self.viewport_height) return .none;
-        return if (horizontal < edge_gutter) .layers else if (horizontal >= self.viewport_width - edge_gutter) .history else if (vertical < edge_gutter) .tools else if (vertical >= self.viewport_height - edge_gutter) .document else .none;
     }
 
     fn panelHeight(self: *const App) i32 {
@@ -2000,10 +2139,15 @@ pub const App = struct {
     fn heightFor(self: *const App, panel: RecallPanel) i32 {
         return switch (panel) {
             .layers => std.math.clamp(self.statusTop() - self.canvasTop() - 80, 154, 392),
-            .history => 121,
+            .history => std.math.clamp(self.statusTop() - self.canvasTop() - 80, History.chrome + History.pitch, History.chrome + History.capacity * History.pitch),
             .tools => if (self.tool == .brush) std.math.clamp(self.statusTop() - self.canvasTop() - 40, 154, 236) else tool_header_height + tool_grid_height + 36,
             .document => 144,
-            .colors => if (self.library or self.statusTop() - self.canvasTop() < full_palette_height + 60) palette_height else full_palette_height,
+            .colors => blk: {
+                const room = self.statusTop() - self.canvasTop() - dock_handle_height - 11;
+                const base: i32 = if (room >= full_palette_height) 294 else palette_height;
+                const rows: i32 = @intCast(std.math.clamp((self.favorites.len + 5) / favorite_columns, 1, 5));
+                break :blk @max(palette_height, @min(room, base + rows * favorite_pitch));
+            },
             .none => 0,
         };
     }
@@ -2032,7 +2176,7 @@ pub const App = struct {
             if (self.panel != panel and !self.parked.contains(panel)) continue;
             const held = self.parked.contains(panel) or self.panel_hold and panel == self.panel;
             const right = panel == .colors or panel == .history or (panel == .layers and held);
-            const bottom = (panel == .layers and held) or (panel == .document and !held);
+            const bottom = panel == .layers and held;
             const preferred: usize = @intFromBool(wide and right);
             for ([_]usize{ preferred, 1 - preferred }, 0..) |column, attempt| {
                 if (attempt == 1 and !wide) break;
@@ -2213,16 +2357,13 @@ pub const App = struct {
                 self.compact_channels = mode != null;
                 if (mode) |model| self.color_mode = model;
             },
-            .library => {
-                self.endHexEdit();
-                self.library = !self.library;
+            .add_color => {
+                const row = (self.favorites.add(self.color) catch return) / favorite_columns;
+                if (PaletteLayout.init(self.boundsFor(.colors) orelse return)) |layout| self.favorite_row = row + 1 -| layout.rows();
             },
-            .prev_page => self.color_page -|= 1,
-            .next_page => self.color_page += 1,
-            .add_color => self.color_page = (self.favorites.add(self.color) catch return) / 20,
             .remove_color => {
                 self.favorites.remove(self.color);
-                self.color_page = @min(self.color_page, (self.favorites.len -| 1) / 20);
+                if (PaletteLayout.init(self.boundsFor(.colors) orelse return)) |layout| self.favorite_row = @min(self.favorite_row, layout.maxRow(self.favorites.len));
             },
             .backup => |dialog| {
                 self.stopPlayback();
@@ -2243,6 +2384,11 @@ pub const App = struct {
             .add_layer => self.command("{\"op\":\"add_layer\"}"),
             .delete_layer => self.command("{\"op\":\"delete_layer\"}"),
             .layer_row => |slot| self.selectLayerIndex(self.rows[slot].index),
+            .history_row => |index| {
+                var buffer: [96]u8 = undefined;
+                const json = std.fmt.bufPrint(&buffer, "{{\"op\":\"history_jump\",\"history_id\":{d}}}", .{self.history.steps[index].id}) catch unreachable;
+                self.command(json);
+            },
             .layer_page => |next| self.loadLayerPage(if (next) self.layer_page + 1 else self.layer_page - 1),
             .previous_layer => self.selectLayer(false),
             .next_layer => self.selectLayer(true),
@@ -2310,8 +2456,6 @@ pub const App = struct {
             .pen_previous => self.pen_page > 0,
             .pen_next => self.pen_page * 3 < self.penCount(),
             .pen => |index| if (self.penAt(index)) |pen| pen.plugin[0] == 0 or std.mem.eql(u8, std.mem.sliceTo(&pen.plugin, 0), self.pluginName()) else self.extensions.brush != null,
-            .prev_page => self.color_page > 0,
-            .next_page => self.favorites.len > (self.color_page + 1) * 20,
             .add_color => self.favorites.len < self.favorites.colors.len,
             .remove_color => std.mem.findScalar(u32, self.favorites.colors[0..self.favorites.len], self.color) != null,
             .backup => |dialog| dialog != .export_palette or self.favorites.len > 0,
@@ -2501,7 +2645,7 @@ pub const App = struct {
         if (hit_panel != .none) {
             const bounds = self.boundsFor(hit_panel).?;
             self.showPanel(hit_panel);
-            if (self.panel == .colors and !self.library) {
+            if (self.panel == .colors) {
                 if (PaletteLayout.init(bounds)) |layout| {
                     const disc: picker.Disc = .{ .bounds = layout.disc };
                     if (!layout.compact or !self.compact_channels) {
@@ -2533,12 +2677,6 @@ pub const App = struct {
         if (self.pressControl(toolbar_controls, horizontal, vertical)) return;
         const dock = self.dockControls();
         if (self.pressControl(dock, horizontal, vertical)) return;
-        for (edge_panels) |panel| {
-            if (self.edgeHandle(panel).contains(horizontal, vertical)) {
-                self.activate(.{ .panel = panel });
-                return;
-            }
-        }
         self.canvasDown(false, control, horizontal, vertical);
     }
 
@@ -2592,14 +2730,21 @@ pub const App = struct {
         const layout = self.dialogLayout(canvas, canvas.labelText(self.text(message), Catalog.english(message)));
         if (!self.dialogVisible(layout)) return;
         if (self.dialog == .save and self.save_as) {
+            if (self.format_menu) {
+                self.format_menu = false;
+                for (std.enums.values(SaveFormat)) |format| {
+                    if (layout.formatItem(format).contains(horizontal, vertical)) return self.chooseFormat(format);
+                }
+                return;
+            }
             for (layout.options(), 0..) |area, index| {
                 if (!area.contains(horizontal, vertical)) continue;
                 self.pressed_control = area;
                 self.dialog_error = null;
                 switch (index) {
                     0, 1 => self.layer_only = index == 1,
-                    2, 3, 4 => self.cycleFormat(index != 2),
-                    5 => self.default_format = SaveFormat.fromPath(self.path.items) orelse {
+                    2 => self.format_menu = true,
+                    3 => self.default_format = SaveFormat.fromPath(self.path.items) orelse {
                         self.dialog_error = .dialog_extension_required;
                         return;
                     },
@@ -2627,10 +2772,10 @@ pub const App = struct {
         }
         if (self.radial_open) return true;
         if (!self.dragging) {
-            if (self.dialog == .none and !self.panel_pinned) {
-                const edge = self.edgePanel(horizontal, vertical);
-                if (self.mode == .immersive and edge != .none and !self.panel_hold and !self.hex_editing) {
-                    self.showPanel(edge);
+            if (self.dialog == .none and !self.hex_editing) {
+                const toolbar_controls = self.toolbar();
+                if (toolbar_controls.hit(horizontal, vertical)) |action| {
+                    if (action == .panel and self.boundsFor(action.panel) == null) self.showPanel(action.panel);
                 }
                 self.updatePanelDismissal(horizontal, vertical, self.nowMs());
             }
@@ -2665,6 +2810,7 @@ pub const App = struct {
             if (self.check(api.pz_stroke_end(self.context, 1))) {
                 self.dirty = true;
                 self.rows[self.active_row].refresh(self.context);
+                self.history.stale = true;
             } else self.refresh();
         } else {
             self.dragging = false;
@@ -2717,6 +2863,7 @@ pub const App = struct {
             self.dialog = .confirm_new;
             return;
         }
+        self.history = .{};
         self.command("{\"op\":\"new\",\"width\":800,\"height\":600}");
         self.dirty = false;
         self.save_path.clearRetainingCapacity();
@@ -2760,10 +2907,7 @@ pub const App = struct {
         };
     }
 
-    fn cycleFormat(self: *App, forward: bool) void {
-        const formats = std.enums.values(SaveFormat);
-        const index: usize = @backingInt(SaveFormat.fromPath(self.path.items) orelse self.default_format);
-        const next = formats[(index + (if (forward) @as(usize, 1) else formats.len - 1)) % formats.len];
+    fn chooseFormat(self: *App, next: SaveFormat) void {
         const length = self.path.items.len - std.fs.path.extension(self.path.items).len;
         self.path.ensureTotalCapacity(allocator, length + 1 + @tagName(next).len) catch return;
         self.path.shrinkRetainingCapacity(length);
@@ -2790,6 +2934,7 @@ pub const App = struct {
         const target = if (project) &self.save_path else &self.source_path;
         try target.ensureTotalCapacity(allocator, path.len);
         if (api.pz_open(self.context, data.ptr, data.len, 0) == 0) return error.OpenFailed;
+        self.history = .{};
         self.save_path.clearRetainingCapacity();
         self.source_path.clearRetainingCapacity();
         target.appendSliceAssumeCapacity(path);
@@ -2872,7 +3017,6 @@ pub const App = struct {
             .mode = self.mode,
             .zoom = self.zoom,
             .radial_trigger = self.radial_trigger,
-            .library = self.library,
             .timeline_open = self.timeline_open,
             .onion_enabled = self.onion_enabled,
             .pinned = fixed,
@@ -2909,11 +3053,10 @@ pub const App = struct {
         self.mode = value.mode;
         self.zoom = value.zoom;
         self.radial_trigger = value.radial_trigger;
-        self.library = value.library;
         self.timeline_open = value.timeline_open;
         self.onion_enabled = value.onion_enabled;
         self.favorites = favorites;
-        self.color_page = 0;
+        self.favorite_row = 0;
         self.closePanel();
         self.parked = .empty;
         self.pinned = .empty;
@@ -2942,7 +3085,7 @@ pub const App = struct {
                 const bytes = try preferences.read(self.io, path);
                 defer allocator.free(bytes);
                 self.favorites = try preferences.Swatches.parse(bytes);
-                self.color_page = 0;
+                self.favorite_row = 0;
             },
             .export_palette => {
                 const bytes = try self.favorites.encode();
@@ -2973,6 +3116,7 @@ pub const App = struct {
     }
 
     fn cancelDialog(self: *App) void {
+        self.format_menu = false;
         self.clearPassword();
         self.dialog = .none;
         self.dialog_error = null;
@@ -3088,6 +3232,10 @@ pub const App = struct {
     }
 
     pub fn keyWithShift(self: *App, key_code: u32, control: bool, shift: bool) void {
+        if (self.format_menu) {
+            if (key_code == 27 or key_code == 13) self.format_menu = false;
+            return;
+        }
         if (self.panning and key_code != 27) return;
         if (self.dialog == .market) {
             if (key_code == 27) {
@@ -3210,6 +3358,7 @@ pub const App = struct {
     }
 
     pub fn character(self: *App, codepoint: u32) void {
+        if (self.format_menu) return;
         if (self.dialog == .market) {
             if (codepoint >= 32 and codepoint < 127) self.market.input(&.{@intCast(codepoint)});
             return;
@@ -3593,7 +3742,7 @@ test "drawers coexist with timeline and route input independently" {
     try std.testing.expect(app.boundsFor(.history) == null and app.boundsFor(.colors) != null and app.boundsFor(.layers) != null);
 }
 
-test "favorite colors page, export and import without replacing a valid palette on error" {
+test "favorite colors scroll in place, export and import without replacing a valid palette on error" {
     var app = try App.init(std.testing.io);
     defer app.deinit();
     var directory = std.testing.tmpDir(.{});
@@ -3603,17 +3752,37 @@ test "favorite colors page, export and import without replacing a valid palette 
     const path = try std.fs.path.join(allocator, &.{ absolute[0..length], "favorite colors.hex" });
     defer allocator.free(path);
     app.showPersistentPanel(.colors);
-    try testClick(&app, app.panelControls(app.panelBounds()), .library);
-    for (0..21) |index| {
+    for (0..37) |index| {
         app.setColor(0x112200cc + @as(u32, @intCast(index)) * 256);
         try testClick(&app, app.panelControls(app.panelBounds()), .add_color);
     }
-    try std.testing.expectEqual(1, app.color_page);
-    try testClick(&app, app.panelControls(app.panelBounds()), .prev_page);
+    try std.testing.expectEqual(@as(usize, 2), app.favorite_row);
+    const palette_bounds = app.panelBounds();
+    const layout = PaletteLayout.init(palette_bounds) orelse return error.MissingPaletteLayout;
+    try std.testing.expectEqual(@as(usize, 2), layout.maxRow(app.favorites.len));
+    const grid = layout.grid;
+    app.scrollWithControl(false, -120, grid.left + 2, grid.top + 2);
+    try std.testing.expectEqual(@as(usize, 2), app.favorite_row);
+    app.scrollWithControl(false, 120, grid.left + 2, grid.top + 2);
+    try std.testing.expectEqual(@as(usize, 1), app.favorite_row);
+    const zoom = app.zoom;
+    const diameter = app.toolDiameter();
+    app.scrollWithControl(true, 120, grid.left + 2, grid.top + 2);
+    try std.testing.expectEqual(@as(usize, 0), app.favorite_row);
+    try std.testing.expectEqual(zoom, app.zoom);
+    try std.testing.expectEqual(diameter, app.toolDiameter());
+    var visible: usize = 0;
+    const controls = app.panelControls(palette_bounds);
+    for (controls.items()) |control| {
+        if (control.action != .swatch or control.action.swatch < palette.len) continue;
+        try std.testing.expectEqual(grid.top + @as(i32, @intCast(visible / 6)) * favorite_pitch, control.bounds.top);
+        visible += 1;
+    }
+    try std.testing.expectEqual(30, visible);
     try testClick(&app, app.panelControls(app.panelBounds()), .{ .swatch = palette.len });
     try std.testing.expectEqual(0x112200cc, app.color);
     try testClick(&app, app.panelControls(app.panelBounds()), .remove_color);
-    try std.testing.expectEqual(20, app.favorites.len);
+    try std.testing.expectEqual(36, app.favorites.len);
     const favorites = app.favorites;
     for ([_]Dialog{ .export_palette, .import_palette, .import_palette }) |dialog| {
         try testClick(&app, app.panelControls(app.panelBounds()), .{ .backup = dialog });
@@ -3743,9 +3912,20 @@ test "project saves and single layer exports have independent destinations and d
         for (options[0..index]) |previous| try std.testing.expect(!previous.overlaps(item));
     }
     app.dialogClick(canvas, options[1].left, options[1].top);
-    app.dialogClick(canvas, options[4].left, options[4].top);
-    try std.testing.expect(app.layer_only and SaveFormat.fromPath(app.path.items) == .pzdoc and app.default_format == .png);
-    app.dialogClick(canvas, options[5].left, options[5].top);
+    app.dialogClick(canvas, options[2].left, options[2].top);
+    try std.testing.expect(app.format_menu);
+    for (std.enums.values(SaveFormat), 0..) |format, index| {
+        const item = layout.formatItem(format);
+        try std.testing.expect(item.left >= 0 and item.top >= 0 and item.right() <= canvas.width and item.bottom() <= canvas.height);
+        for (std.enums.values(SaveFormat)[0..index]) |previous| try std.testing.expect(!item.overlaps(layout.formatItem(previous)));
+    }
+    app.key(27, false);
+    try std.testing.expect(!app.format_menu and app.dialog == .save);
+    app.dialogClick(canvas, options[2].left, options[2].top);
+    const project_format = layout.formatItem(.pzdoc);
+    app.dialogClick(canvas, project_format.left, project_format.top);
+    try std.testing.expect(!app.format_menu and app.layer_only and SaveFormat.fromPath(app.path.items) == .pzdoc and app.default_format == .png);
+    app.dialogClick(canvas, options[3].left, options[3].top);
     try std.testing.expectEqual(SaveFormat.pzdoc, app.default_format);
     const layer = try allocator.dupe(u8, app.path.items);
     defer allocator.free(layer);
@@ -3901,7 +4081,7 @@ test "compact timeline handle opens frames beside even a pinned drawer" {
     try std.testing.expect(!handle.overlaps(app.documentClip()) and !handle.overlaps(app.panelBounds()));
     app.panel_close_at = 1;
     _ = app.move(handle.left + 1, handle.top + 1);
-    try std.testing.expectEqual(@as(?i64, null), app.panel_close_at);
+    try std.testing.expectEqual(@as(?i64, 1), app.panel_close_at);
     try testClick(&app, app.panelControls(app.panelBounds()), .pin);
     try std.testing.expect(app.panel_pinned);
     try testClick(&app, controls, .timeline);
@@ -3921,38 +4101,55 @@ test "compact timeline handle opens frames beside even a pinned drawer" {
     try std.testing.expectEqual(dock_row_height, app.dockHeight());
 }
 
-test "immersive edge handles recall drawers without painting at the window edge" {
+test "toolbar hover temporarily recalls drawers and window edges remain paintable" {
     var app = try App.init(std.testing.io);
     defer app.deinit();
     for ([_]i32{ ui.min_window_width, 1100 }) |width| {
         app.resize(width, ui.min_window_height);
-        app.pan_x = -300;
         for ([_]bool{ false, true }) |timeline_open| {
             app.timeline_open = timeline_open;
-            for (edge_panels) |panel| {
+            for (panels) |panel| {
                 app.closePanel();
-                const bounds = app.edgeHandle(panel);
-                try std.testing.expect(bounds.left >= 0 and bounds.right() <= width);
-                try std.testing.expect(bounds.top >= 0 and bounds.bottom() <= app.viewport_height);
-                try std.testing.expect(!bounds.overlaps(app.documentClip()));
-                for (app.toolbar().items()) |control| try std.testing.expect(!bounds.overlaps(control.bounds));
-                for (app.dockControls().items()) |control| try std.testing.expect(!bounds.overlaps(control.bounds));
-                const horizontal = bounds.left + @divTrunc(bounds.width, 2);
-                const vertical = bounds.top + @divTrunc(bounds.height, 2);
+                const button = try app.panelButton(panel);
+                const horizontal = button.left + @divTrunc(button.width, 2);
+                const vertical = button.top + @divTrunc(button.height, 2);
                 _ = app.move(horizontal, vertical);
                 try std.testing.expectEqual(panel, app.panel);
-                try std.testing.expectEqual(bounds, app.edgeHandle(panel));
-                try std.testing.expect(!bounds.overlaps(app.panelBounds()));
+                try std.testing.expect(!app.panel_hold and !app.dragging and !app.dirty);
+                const bounds = app.panelBounds();
+                _ = app.move(bounds.left + 2, bounds.top + 2);
+                try std.testing.expect(app.panel_close_at == null);
+                app.pointerLeft();
+                try std.testing.expect(app.expirePanelAt(app.panel_close_at orelse return error.ExpectedDismissal));
+                _ = app.move(horizontal, vertical);
                 app.down(horizontal, vertical);
-                try std.testing.expectEqual(panel, app.panel);
-                try std.testing.expect(app.panel_hold and !app.dragging and !app.dirty);
-                app.down(horizontal, vertical);
-                try std.testing.expectEqual(RecallPanel.none, app.panel);
+                app.up(horizontal, vertical);
+                app.pointerLeft();
+                try std.testing.expect(app.panel_hold and app.panel_close_at == null);
             }
         }
     }
+    app.closePanel();
+    app.resize(640, 480);
+    app.pan_x = -30;
+    _ = app.move(320, 0);
+    _ = app.move(639, 180);
+    _ = app.move(320, 479);
+    _ = app.move(0, 180);
+    try std.testing.expectEqual(RecallPanel.none, app.panel);
+    try std.testing.expect(app.documentClip().contains(0, 180));
+    app.down(0, 180);
+    const tools = try app.panelButton(.tools);
+    _ = app.move(tools.left + 2, tools.top + 2);
+    try std.testing.expectEqual(RecallPanel.none, app.panel);
+    app.up(0, 180);
+    try std.testing.expect(app.dirty);
     app.mode = .studio;
-    for (edge_panels) |panel| try std.testing.expectEqual(Rect{}, app.edgeHandle(panel));
+    for (panels) |panel| {
+        const button = try app.panelButton(panel);
+        _ = app.move(button.left + @divTrunc(button.width, 2), button.top + @divTrunc(button.height, 2));
+        try std.testing.expectEqual(panel, app.panel);
+    }
 }
 
 test "native line commits the dragged endpoints in both directions" {
@@ -4107,14 +4304,16 @@ test "native rectangle, ellipse, fill and eraser commit their geometry" {
     try std.testing.expectEqual(before_fill[@as(usize, 25) * app.image_width + 25], testPixel(&app, 25, 25));
 }
 
-test "immersive workspace uses canvas coordinates and keeps edge panels reachable" {
+test "immersive workspace uses canvas coordinates and keeps pinned panels reachable" {
     var app = try App.init(std.testing.io);
     defer app.deinit();
     try std.testing.expectEqual(WorkspaceMode.immersive, app.mode);
     app.resize(640, 480);
-    _ = app.move(320, 0);
+    const tools_button = try app.panelButton(.tools);
+    _ = app.move(tools_button.left + 2, tools_button.top + 2);
     try std.testing.expectEqual(RecallPanel.tools, app.panel);
-    _ = app.move(0, 180);
+    const layers_button = try app.panelButton(.layers);
+    _ = app.move(layers_button.left + 2, layers_button.top + 2);
     try std.testing.expectEqual(RecallPanel.layers, app.panel);
     _ = app.move(80, 100);
     try std.testing.expectEqual(RecallPanel.layers, app.panel);
@@ -4126,7 +4325,7 @@ test "immersive workspace uses canvas coordinates and keeps edge panels reachabl
     app.pointerLeft();
     try std.testing.expect(app.expirePanelAt(app.panel_close_at orelse return error.ExpectedDismissal));
     try std.testing.expectEqual(RecallPanel.none, app.panel);
-    _ = app.move(0, 180);
+    _ = app.move(layers_button.left + 2, layers_button.top + 2);
     app.key(0x70, false);
     _ = app.move(320, 0);
     try std.testing.expectEqual(RecallPanel.layers, app.panel);
@@ -4237,6 +4436,87 @@ test "eyedropper ignores the checkerboard and preserves alpha without creating h
     try std.testing.expectEqualStrings("NothingToUndo", std.mem.span(api.pz_error(app.context)));
 }
 
+test "control wheel zooms around the pointer independently of brush size scrolling" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    const horizontal = 350;
+    const vertical = 320;
+    app.pan_x = 13;
+    app.pan_y = -9;
+    const document_x = (@as(f64, @floatFromInt(horizontal - app.imageLeft())) - app.pan_x) / app.zoom;
+    const document_y = (@as(f64, @floatFromInt(vertical - app.imageTop())) - app.pan_y) / app.zoom;
+    app.scrollWithControl(true, 60, horizontal, vertical);
+    app.scroll(60, horizontal, vertical);
+    try std.testing.expectEqual(1, app.zoom);
+    try std.testing.expectEqual(8, app.diameter);
+    app.scrollWithControl(true, 60, horizontal, vertical);
+    try std.testing.expectEqual(1.25, app.zoom);
+    try std.testing.expectApproxEqAbs(document_x, (@as(f64, @floatFromInt(horizontal - app.imageLeft())) - app.pan_x) / app.zoom, 0.000001);
+    try std.testing.expectApproxEqAbs(document_y, (@as(f64, @floatFromInt(vertical - app.imageTop())) - app.pan_y) / app.zoom, 0.000001);
+    app.scroll(60, horizontal, vertical);
+    try std.testing.expectEqual(9, app.diameter);
+    app.scrollWithControl(true, 2400, horizontal, vertical);
+    try std.testing.expectEqual(8, app.zoom);
+    app.scrollWithControl(true, -2400, horizontal, vertical);
+    try std.testing.expectEqual(0.125, app.zoom);
+    app.dialog = .open;
+    app.scrollWithControl(true, 120, horizontal, vertical);
+    try std.testing.expectEqual(0.125, app.zoom);
+    app.dialog = .none;
+    app.dragging = true;
+    app.scrollWithControl(true, 120, horizontal, vertical);
+    try std.testing.expectEqual(0.125, app.zoom);
+    app.dragging = false;
+}
+
+test "history shows alternate branches and caches only visible session previews" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.resize(1100, 900);
+    app.command("{\"op\":\"new\",\"width\":16,\"height\":16}");
+    app.command("{\"op\":\"rectangle\",\"right\":16,\"bottom\":16,\"filled\":true,\"color\":\"#ff0000\"}");
+    const parent = app.history.steps[app.history.current].id;
+    app.command("{\"op\":\"rectangle\",\"right\":16,\"bottom\":16,\"filled\":true,\"color\":\"#00ff00\"}");
+    const abandoned = app.history.steps[app.history.current].id;
+    app.activate(.undo);
+    app.command("{\"op\":\"rectangle\",\"right\":16,\"bottom\":16,\"filled\":true,\"color\":\"#0000ff\"}");
+    const alternate = app.history.steps[app.history.current].id;
+    app.showPanel(.history);
+    const bounds = app.boundsFor(.history).?;
+    app.ensureHistory(bounds);
+    try std.testing.expectEqual(4, app.history.count);
+    for (app.history.steps[0..app.history.count], 0..) |step, index| {
+        if (step.id != abandoned and step.id != alternate) continue;
+        try std.testing.expect(step.parent == parent and step.fork and step.indent > 0);
+        const preview = app.history.preview(step.id).?;
+        try std.testing.expectEqual(@as(u32, if (step.id == abandoned) 0x00ff00 else 0x0000ff), preview.pixels[0]);
+        try testClick(&app, app.controlsFor(.history, bounds), .{ .history_row = index });
+        try std.testing.expectEqual(step.id, app.history.steps[app.history.current].id);
+        var sample: u32 = undefined;
+        try std.testing.expectEqual(1, api.pz_sample_active_rgba(app.context, 8, 8, &sample));
+        try std.testing.expectEqual(@as(u32, if (step.id == abandoned) 0x00ff00ff else 0x0000ffff), sample);
+    }
+    for (0..8) |_| app.command("{\"op\":\"add_layer\"}");
+    app.ensureHistory(bounds);
+    const area = History.list(bounds);
+    try std.testing.expect(app.history.offset > 0);
+    app.scroll(2400, area.left, area.top);
+    try std.testing.expectEqual(0, app.history.offset);
+    app.ensureHistory(bounds);
+    for (app.history.previews) |preview| if (preview.id) |id| {
+        var found = false;
+        for (app.history.steps[0..app.history.visible(bounds)]) |step| found = found or step.id == id;
+        try std.testing.expect(found);
+    };
+    app.dirty = false;
+    app.newDocument();
+    app.ensureHistory(bounds);
+    try std.testing.expectEqual(1, app.history.count);
+    try std.testing.expectEqual(0, app.history.steps[0].id);
+    try std.testing.expect(app.history.preview(abandoned) == null);
+    try std.testing.expect(app.history.preview(0).?.pixels[0] != 0xff0000);
+}
+
 test "wheel sizes freehand tools without moving the view or changing a live stroke" {
     var app = try App.init(std.testing.io);
     defer app.deinit();
@@ -4309,7 +4589,7 @@ test "brush and eraser previews follow zoomed diameter inside the canvas" {
     const clip = app.documentClip();
     try std.testing.expectEqual(@as(i32, 16), clip.left);
     try std.testing.expectEqual(@as(i32, app.canvasTop()), clip.top);
-    try std.testing.expectEqual(app.viewport_width - edge_gutter, clip.right());
+    try std.testing.expectEqual(app.viewport_width, clip.right());
     try std.testing.expectEqual(@as(i32, 362), clip.height);
 
     _ = app.move(16, app.canvasTop() + 40);
@@ -4466,12 +4746,13 @@ test "radial tool selection cancels at center and selects by direction" {
     try std.testing.expect(!app.radial_open);
 }
 
-test "immersive edge panel bounds remain valid in tiny windows" {
+test "immersive panel bounds remain valid in tiny windows" {
     var app = try App.init(std.testing.io);
     defer app.deinit();
     app.resize(8, 40);
     _ = app.move(0, 20);
-    try std.testing.expectEqual(RecallPanel.layers, app.panel);
+    try std.testing.expectEqual(RecallPanel.none, app.panel);
+    app.showPanel(.layers);
     const bounds = app.panelBounds();
     try std.testing.expect(bounds.left >= 0);
     try std.testing.expect(bounds.width >= 1);
@@ -4488,7 +4769,7 @@ test "recall panel actions use visible rows and outside clicks return to canvas"
     defer app.deinit();
     app.resize(640, 480);
     app.tool = .fill;
-    _ = app.move(320, 0);
+    app.showPanel(.tools);
     try testClick(&app, app.panelControls(app.panelBounds()), .{ .tool = .brush });
     try std.testing.expectEqual(Tool.brush, app.tool);
     try std.testing.expectEqual(RecallPanel.tools, app.panel);
@@ -4636,9 +4917,9 @@ test "window layout keeps all controls and hints apart at supported boundary siz
                     const count: usize = switch (panel) {
                         .layers => 19,
                         .document => 8,
-                        .history => 4,
+                        .history => 4 + app.history.visible(bounds),
                         .tools => 23,
-                        .colors => if (bounds.height < full_palette_height) 20 else 23,
+                        .colors => if (bounds.height < full_palette_height) 23 else 26,
                         .none => unreachable,
                     };
                     try std.testing.expectEqual(count, controls.count);
@@ -4706,7 +4987,7 @@ test "RGB and HSV fields, sliders and alpha target just one mouse button at both
         app.setColor(0x000000ff);
         try testClick(&app, app.panelControls(bounds), .{ .color_mode = .rgb });
         const controls = app.panelControls(bounds);
-        try std.testing.expectEqual(if (layout.compact) @as(usize, 12) else 23, controls.count);
+        try std.testing.expectEqual(if (layout.compact) @as(usize, 15) else 26, controls.count);
         for (controls.items(), 0..) |control, index| {
             try std.testing.expect(bounds.contains(control.bounds.right() - 1, control.bounds.bottom() - 1));
             for (controls.items()[index + 1 ..]) |other| try std.testing.expect(!control.bounds.overlaps(other.bounds));
@@ -4928,7 +5209,7 @@ test "drawer pin, close and blank surface do not paint over the document" {
     var app = try App.init(std.testing.io);
     defer app.deinit();
     app.resize(640, 480);
-    _ = app.move(0, 180);
+    app.showPersistentPanel(.tools);
     const unpinned = app.panelControls(app.panelBounds());
     try std.testing.expectEqual(icons.Icon.pin, unpinned.items()[0].icon);
     try testClick(&app, unpinned, .pin);

@@ -617,7 +617,7 @@ pub fn run(app: anytype, smoke: bool) !void {
                 1 => if (app.dialog == .none) app.pointerDown(event.input.state & 4 != 0, event.input.x, event.input.y) else app.dialogClick(canvas, event.input.x, event.input.y),
                 2 => app.middleDown(event.input.state & 4 != 0, event.input.x, event.input.y),
                 3 => app.rightDown(event.input.state & 4 != 0, event.input.x, event.input.y),
-                4, 5 => app.scroll(if (event.input.button == 4) 120 else -120, event.input.x, event.input.y),
+                4, 5 => app.scrollWithControl(event.input.state & 4 != 0, if (event.input.button == 4) 120 else -120, event.input.x, event.input.y),
                 8 => app.radialDown(.back, event.input.x, event.input.y),
                 9 => app.radialDown(.forward, event.input.x, event.input.y),
                 else => {},
