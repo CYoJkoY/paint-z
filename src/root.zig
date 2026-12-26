@@ -10,6 +10,7 @@ pub const Editor = @import("history.zig").Editor;
 pub const Edit = @import("history.zig").Edit;
 pub const tools = @import("tools.zig");
 pub const codec = @import("codec.zig");
+pub const svg = @import("svg.zig");
 pub const jpeg = @import("jpeg.zig");
 pub const gif = @import("gif.zig");
 pub const webp = @import("webp.zig");

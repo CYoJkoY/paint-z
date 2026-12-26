@@ -405,6 +405,13 @@ pub fn run(app: anytype, smoke: bool) !void {
         _ = win.SendMessageW(window, win.WM_KEYDOWN, win.VK_ESCAPE, 0);
         try Handler.checkMouse(window);
         try Handler.checkStroke(window);
+        _ = win.SendMessageW(window, win.WM_MOUSEMOVE, 0, @divTrunc(app.viewport_width, 2));
+        _ = win.UpdateWindow(window);
+        if (app.panel != .tools) return error.BrushCaseSmokeFailed;
+        _ = win.SendMessageW(window, win.WM_MOUSEMOVE, 0, @divTrunc(app.viewport_height, 2) << 16);
+        _ = win.UpdateWindow(window);
+        if (app.panel != .layers) return error.LayerListSmokeFailed;
+        _ = win.SendMessageW(window, win.WM_KEYDOWN, win.VK_ESCAPE, 0);
         _ = win.SendMessageW(window, win.WM_KEYDOWN, 'T', 0);
         for ([_]i32{ 6, 7 }) |column| {
             const point = ((app.viewport_height - 26 - 116 + 60) << 16) | (12 + @divTrunc(app.viewport_width - 12, 8) * column);

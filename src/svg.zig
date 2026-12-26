@@ -90,6 +90,10 @@ const Parsed = struct {
 };
 
 fn parse(allocator: Allocator, bytes: []const u8, hit: ?*geometry.Hit) !Parsed {
+    return parseLimited(allocator, bytes, hit, 32768);
+}
+
+fn parseLimited(allocator: Allocator, bytes: []const u8, hit: ?*geometry.Hit, max_side: u32) !Parsed {
     if (bytes.len > max_size) return error.FileTooLarge;
     try xml.validate(bytes);
     var arena = std.heap.ArenaAllocator.init(allocator);
@@ -101,6 +105,7 @@ fn parse(allocator: Allocator, bytes: []const u8, hit: ?*geometry.Hit) !Parsed {
     if (!root.is("svg", false)) return error.UnsupportedXml;
     try validate(root);
     var view = try View.init(root);
+    if (view.width > max_side or view.height > max_side) return error.ImageTooLarge;
     var document = try Document.init(allocator, view.width, view.height);
     errdefer document.deinit();
     try document.renameLayer(0, "SVG");
@@ -168,6 +173,10 @@ fn parse(allocator: Allocator, bytes: []const u8, hit: ?*geometry.Hit) !Parsed {
 
 pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
     return (try parse(allocator, bytes, null)).document;
+}
+
+pub fn decodeLimited(allocator: Allocator, bytes: []const u8, max_side: u32) !Document {
+    return (try parseLimited(allocator, bytes, null, max_side)).document;
 }
 
 fn checkBase(document: Document, parsed: Document) !void {

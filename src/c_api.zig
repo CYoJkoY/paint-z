@@ -33,6 +33,7 @@ const Stroke = struct {
     edit: core.Edit,
     coverage: core.tools.StrokeCoverage,
     brush: core.tools.Brush,
+    tip: core.tools.Tip = undefined,
     offset: struct { horizontal: i32, vertical: i32 },
     selection: ?core.Selection,
     damaged: ?core.tools.Rect = null,
@@ -228,6 +229,17 @@ pub export fn pz_stroke_begin(context: ?*Context, rgba: u32, diameter: f64, eras
 pub export fn pz_stroke_begin_styled(context: ?*Context, rgba: u32, diameter: f64, style: c_int) c_int {
     const self = context orelse return 0;
     return beginStroke(self, rgba, diameter, std.enums.fromInt(StrokeStyle, style) orelse return self.fail(error.InvalidBrush));
+}
+
+pub export fn pz_stroke_begin_tip(context: ?*Context, rgba: u32, diameter: f64, alpha: ?[*]const u8, length: usize, spacing: u16) c_int {
+    const self = context orelse return 0;
+    if (alpha == null or length != @sizeOf(core.tools.Tip) or spacing == 0 or spacing > 1000) return self.fail(error.InvalidBrush);
+    if (beginStroke(self, rgba, diameter, .round) == 0) return 0;
+    const stroke = &self.stroke.?;
+    @memcpy(&stroke.tip, alpha.?[0..length]);
+    stroke.brush.tip = &stroke.tip;
+    stroke.brush.spacing = spacing;
+    return 1;
 }
 
 fn beginStroke(self: *Context, rgba: u32, diameter: f64, style: StrokeStyle) c_int {
