@@ -4,11 +4,11 @@ const api = @import("paint_z_api");
 const abi = @import("plugin_abi");
 const host = @import("plugin_host");
 
-pub fn exportWithPlugin(io: std.Io, allocator: std.mem.Allocator, context: *api.pz_context, path: []const u8, delays: []const u16, format: []const u8, encoder: host.LoadedExtension) !void {
+pub fn exportWithPlugin(io: std.Io, allocator: std.mem.Allocator, context: *api.pz_context, path: []const u8, delays: []const u16, format: []const u8, encoder: host.LoadedExtension, replace: bool) !void {
     if (delays.len == 0 or std.mem.findScalar(u16, delays, 0) != null) return error.InvalidFrameDelay;
     const response = try allocator.alloc(u8, abi.encoder_response_capacity);
     defer allocator.free(response);
-    var output = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+    var output = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = replace });
     defer output.deinit(io);
     var message: abi.EncoderMessage = .{
         .operation = .begin,
@@ -49,7 +49,8 @@ pub fn exportWithPlugin(io: std.Io, allocator: std.mem.Allocator, context: *api.
     finished = true;
     if (!has_output and bytes.len == 0) return error.EmptyPluginVideo;
     try output.file.writeStreamingAll(io, bytes);
-    try output.replace(io);
+    try output.file.sync(io);
+    if (replace) try output.replace(io) else try output.link(io);
 }
 
 fn timestamps(allocator: std.mem.Allocator, delays: []const u16) ![]u8 {
@@ -64,13 +65,13 @@ fn timestamps(allocator: std.mem.Allocator, delays: []const u16) ![]u8 {
     return expression.toOwnedSlice();
 }
 
-pub fn exportMp4(io: std.Io, allocator: std.mem.Allocator, context: *api.pz_context, path: []const u8, delays: []const u16) !void {
+pub fn exportMp4(io: std.Io, allocator: std.mem.Allocator, context: *api.pz_context, path: []const u8, delays: []const u16, replace: bool) !void {
     if (delays.len == 0 or std.mem.findScalar(u16, delays, 0) != null) return error.InvalidFrameDelay;
     const filter = try timestamps(allocator, delays);
     defer allocator.free(filter);
     var dimensions: [32]u8 = undefined;
     const size = try std.fmt.bufPrint(&dimensions, "{d}x{d}", .{ api.pz_width(context), api.pz_height(context) });
-    var output = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+    var output = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = replace });
     defer output.deinit(io);
     var encoder = std.process.spawn(io, .{
         .argv = &.{ if (windows) "ffmpeg.exe" else "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", size, "-framerate", "100", "-i", "pipe:0", "-vf", filter, "-fps_mode", "passthrough", "-enc_time_base", "1:100", "-c:v", "libx264", "-bf", "0", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1" },
@@ -110,7 +111,8 @@ pub fn exportMp4(io: std.Io, allocator: std.mem.Allocator, context: *api.pz_cont
     input.close(io);
     encoder.stdin = null;
     if (!(try encoder.wait(io)).success()) return error.Mp4EncodeFailed;
-    try output.replace(io);
+    try output.file.sync(io);
+    if (replace) try output.replace(io) else try output.link(io);
 }
 
 test "MP4 timestamps account for the final frame hold" {
@@ -133,7 +135,7 @@ test "MP4 exports variable frame timing and pads odd canvas dimensions when FFmp
     const length = try directory.dir.realPath(io, &absolute);
     const path = try std.fs.path.join(allocator, &.{ absolute[0..length], "motion preview.mp4" });
     defer allocator.free(path);
-    exportMp4(io, allocator, context, path, &.{ 10, 22, 3 }) catch |err| switch (err) {
+    exportMp4(io, allocator, context, path, &.{ 10, 22, 3 }, false) catch |err| switch (err) {
         error.MissingFfmpeg => return error.SkipZigTest,
         else => return err,
     };

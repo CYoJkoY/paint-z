@@ -35,14 +35,38 @@ pub fn unseal(io: std.Io, password: []const u8, bytes: []const u8) ![]u8 {
 }
 
 pub fn write(io: std.Io, path: []const u8, data: []const u8) !void {
-    var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+    return writeAtomic(io, path, data, true);
+}
+
+pub fn writeAtomic(io: std.Io, path: []const u8, data: []const u8, replace: bool) !void {
+    var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = replace });
     defer file.deinit(io);
     try file.file.writeStreamingAll(io, data);
-    try file.replace(io);
+    try file.file.sync(io);
+    if (replace) try file.replace(io) else try file.link(io);
 }
 
 pub fn read(io: std.Io, path: []const u8) ![]u8 {
     return std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(64 * 1024));
+}
+
+test "atomic writes keep an existing file intact without replacement permission" {
+    const io = std.testing.io;
+    var directory = std.testing.tmpDir(.{});
+    defer directory.cleanup();
+    var absolute: [std.fs.max_path_bytes]u8 = undefined;
+    const length = try directory.dir.realPath(io, &absolute);
+    const path = try std.fs.path.join(std.testing.allocator, &.{ absolute[0..length], "project.pzdoc" });
+    defer std.testing.allocator.free(path);
+    try writeAtomic(io, path, "original", false);
+    try std.testing.expectError(error.PathAlreadyExists, writeAtomic(io, path, "new", false));
+    const original = try read(io, path);
+    defer allocator.free(original);
+    try std.testing.expectEqualStrings("original", original);
+    try writeAtomic(io, path, "new", true);
+    const updated = try read(io, path);
+    defer allocator.free(updated);
+    try std.testing.expectEqualStrings("new", updated);
 }
 
 pub const Swatches = struct {

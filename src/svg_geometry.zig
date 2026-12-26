@@ -120,23 +120,192 @@ const Matrix = struct {
     }
 };
 
-fn paint(text: []const u8) Color {
-    if (text.len == 4 and text[0] == '#') return Color.parse(&.{ text[1], text[1], text[2], text[2], text[3], text[3] }) catch .black;
-    const names = .{ "none", "transparent", "white", "red", "green", "blue", "yellow", "gray", "orange", "purple", "pink", "cyan", "magenta" };
-    const codes = .{ "00000000", "00000000", "ffffff", "ff0000", "008000", "0000ff", "ffff00", "808080", "ffa500", "800080", "ffc0cb", "00ffff", "ff00ff" };
-    inline for (names, codes) |name, code| if (std.ascii.eqlIgnoreCase(text, name)) return Color.parse(code) catch unreachable;
-    return Color.parse(text) catch .black;
+const whitespace = " \t\r\n";
+const matches = std.ascii.eqlIgnoreCase;
+
+fn component(text: []const u8, scale: f64) ?f64 {
+    if (text.len == 0 or text[0] == ',') return null;
+    var values = Numbers{ .rest = text };
+    const value = values.read() catch return null;
+    const divisor: f64 = if (eql(u8, values.rest, "%")) 100 else if (values.rest.len == 0) scale else return null;
+    return std.math.clamp(value / divisor, 0, 1);
+}
+
+fn byteValue(value: f64) u8 {
+    return @intFromFloat(@round(value * 255));
+}
+
+fn functionalColor(text: []const u8, start: usize) ?Color {
+    if (text[text.len - 1] != ')') return null;
+    const name = text[0..start];
+    const hsl = matches(name, "hsl") or matches(name, "hsla");
+    if (!hsl and !matches(name, "rgb") and !matches(name, "rgba")) return null;
+    const args = text[start + 1 .. text.len - 1];
+    var channels: [3][]const u8 = undefined;
+    var alpha: f64 = 1;
+    if (std.mem.indexOfScalar(u8, args, ',') != null) {
+        var tokens = std.mem.splitScalar(u8, args, ',');
+        for (&channels) |*channel| channel.* = std.mem.trim(u8, tokens.next() orelse return null, whitespace);
+        if (tokens.next()) |last| alpha = component(std.mem.trim(u8, last, whitespace), 1) orelse return null;
+        if (tokens.next() != null) return null;
+    } else {
+        const split = std.mem.indexOfScalar(u8, args, '/') orelse args.len;
+        var tokens = std.mem.tokenizeAny(u8, args[0..split], whitespace);
+        for (&channels) |*channel| channel.* = tokens.next() orelse return null;
+        if (tokens.next() != null) return null;
+        if (split < args.len) alpha = component(std.mem.trim(u8, args[split + 1 ..], whitespace), 1) orelse return null;
+    }
+    var rgb: [3]u8 = undefined;
+    if (hsl) {
+        var angle = Numbers{ .rest = channels[0] };
+        const hue = angle.read() catch return null;
+        const turn: f64 = if (angle.rest.len == 0 or matches(angle.rest, "deg")) 360 else if (matches(angle.rest, "turn")) 1 else if (matches(angle.rest, "rad")) 2 * std.math.pi else if (matches(angle.rest, "grad")) 400 else return null;
+        const saturation = component(channels[1], 100) orelse return null;
+        const lightness = component(channels[2], 100) orelse return null;
+        const amplitude = saturation * @min(lightness, 1 - lightness);
+        for (&rgb, [_]f64{ 0, 8, 4 }) |*channel, offset| {
+            const phase = @mod(hue / turn * 12 + offset, 12);
+            channel.* = byteValue(lightness - amplitude * std.math.clamp(@min(phase - 3, 9 - phase), -1, 1));
+        }
+    } else {
+        for (&rgb, channels) |*channel, value| channel.* = byteValue(component(value, 255) orelse return null);
+    }
+    return Color.rgba(rgb[0], rgb[1], rgb[2], byteValue(alpha));
+}
+
+fn paint(text: []const u8) ?Color {
+    if (text.len == 0) return null;
+    if (text[0] == '#') {
+        for (text[1..]) |digit| if (!std.ascii.isHex(digit)) return null;
+        if (text.len == 4 or text.len == 5) {
+            var digits: [8]u8 = undefined;
+            for (text[1..], 0..) |digit, index| @memset(digits[2 * index ..][0..2], digit);
+            return Color.parse(digits[0 .. 2 * (text.len - 1)]) catch null;
+        }
+        return Color.parse(text) catch null;
+    }
+    if (std.ascii.startsWithIgnoreCase(text, "url(#")) {
+        const end = std.mem.indexOfScalar(u8, text, ')') orelse return null;
+        const fallback = std.mem.trim(u8, text[end + 1 ..], whitespace);
+        if (fallback.len == 0 or std.ascii.startsWithIgnoreCase(fallback, "url(")) return .black;
+        return paint(fallback);
+    }
+    if (std.mem.indexOfScalar(u8, text, '(')) |start| return functionalColor(text, start);
+    if (matches(text, "none") or matches(text, "transparent")) return .transparent;
+    const names = [_]struct { []const u8, []const u8 }{
+        .{ "black", "000000" },   .{ "white", "ffffff" },  .{ "grey", "808080" },          .{ "gray", "808080" },
+        .{ "red", "ff0000" },     .{ "green", "008000" },  .{ "blue", "0000ff" },          .{ "yellow", "ffff00" },
+        .{ "orange", "ffa500" },  .{ "purple", "800080" }, .{ "pink", "ffc0cb" },          .{ "cyan", "00ffff" },
+        .{ "magenta", "ff00ff" }, .{ "lime", "00ff00" },   .{ "silver", "c0c0c0" },        .{ "maroon", "800000" },
+        .{ "olive", "808000" },   .{ "navy", "000080" },   .{ "teal", "008080" },          .{ "aqua", "00ffff" },
+        .{ "fuchsia", "ff00ff" }, .{ "gold", "ffd700" },   .{ "rebeccapurple", "663399" }, .{ "steelblue", "4682b4" },
+    };
+    for (names) |entry| if (matches(text, entry[0])) return Color.parse(entry[1]) catch unreachable;
+    return Color.parse(text) catch null;
+}
+
+const Property = enum { color, fill, stroke, @"fill-rule", @"stroke-width", opacity, @"fill-opacity", @"stroke-opacity", display, visibility };
+
+fn nextDeclaration(rest: *[]const u8) ?[]const u8 {
+    if (rest.len == 0) return null;
+    var depth: usize = 0;
+    const text = rest.*;
+    for (text, 0..) |byte, index| switch (byte) {
+        '(' => depth += 1,
+        ')' => depth -|= 1,
+        ';' => if (depth == 0) {
+            rest.* = text[index + 1 ..];
+            return text[0..index];
+        },
+        else => {},
+    };
+    rest.* = "";
+    return text;
+}
+
+pub const InlineStyle = struct {
+    values: std.EnumArray(Property, ?[]const u8) = .initFill(null),
+    overlay_safe: bool = true,
+
+    pub fn parse(text: []const u8) InlineStyle {
+        var result: InlineStyle = .{};
+        var important: std.EnumSet(Property) = .empty;
+        var rest = text;
+        while (nextDeclaration(&rest)) |declaration| {
+            const split = std.mem.indexOfScalar(u8, declaration, ':') orelse continue;
+            const key = std.mem.trim(u8, declaration[0..split], whitespace);
+            const property = for (std.enums.values(Property)) |candidate| {
+                if (matches(key, @tagName(candidate))) break candidate;
+            } else {
+                result.overlay_safe = false;
+                continue;
+            };
+            if (property == .opacity or property == .display or property == .visibility) result.overlay_safe = false;
+            var value = std.mem.trim(u8, declaration[split + 1 ..], whitespace);
+            const priority = if (std.mem.lastIndexOfScalar(u8, value, '!')) |mark|
+                if (matches(std.mem.trimStart(u8, value[mark + 1 ..], whitespace), "important")) mark else null
+            else
+                null;
+            if (priority) |mark| {
+                value = std.mem.trimEnd(u8, value[0..mark], whitespace);
+            } else if (important.contains(property)) continue;
+            if (value.len == 0) continue;
+            switch (property) {
+                .opacity, .@"fill-opacity", .@"stroke-opacity" => {
+                    if (component(value, 1) == null and !matches(value, "inherit") and !matches(value, "initial") and !matches(value, "unset")) continue;
+                },
+                .color, .fill, .stroke => if (value[0] == '#' and paint(value) == null) continue,
+                else => {},
+            }
+            if (priority != null) important.insert(property);
+            result.values.set(property, value);
+        }
+        return result;
+    }
+
+    fn get(self: *const InlineStyle, tag: *const Tag, property: Property) ?[]const u8 {
+        if (self.values.get(property)) |value| return value;
+        return std.mem.trim(u8, tag.get(@tagName(property)) orelse return null, whitespace);
+    }
+};
+
+fn inheritedPaint(text: []const u8, inherited: ?Color, initial: Color) ?Color {
+    if (matches(text, "currentColor")) return null;
+    if (matches(text, "initial")) return initial;
+    return paint(text) orelse inherited;
+}
+
+fn paintOpacity(text: []const u8, inherited: f64) f64 {
+    return if (matches(text, "initial")) 1 else component(text, 1) orelse inherited;
 }
 
 pub const Style = struct {
     matrix: Matrix = .{},
     hidden: bool = false,
-    fill: Color = .black,
-    stroke: Color = .transparent,
+    invisible: bool = false,
+    color: Color = .black,
+    fill: ?Color = .black,
+    stroke: ?Color = .transparent,
     width: f64 = 1,
     opacity: f64 = 1,
     fill_opacity: f64 = 1,
+    stroke_opacity: f64 = 1,
     even_odd: bool = false,
+    legacy: bool = false,
+
+    fn scaledPaint(self: Style, value: ?Color, opacity: f64) Color {
+        var color = value orelse self.color;
+        color.alpha = @intFromFloat(@round(@as(f64, @floatFromInt(color.alpha)) * opacity * self.opacity));
+        return color;
+    }
+
+    pub fn needsIsolation(self: Style, tag: Tag) bool {
+        if (self.legacy or self.hidden or self.opacity >= 1) return false;
+        if (!tag.empty) return true;
+        if (tag.is("image", false)) return false;
+        return (self.fill orelse self.color).alpha != 0 and self.fill_opacity > 0 and
+            (self.stroke orelse self.color).alpha != 0 and self.stroke_opacity > 0 and self.width > 0;
+    }
 
     pub fn child(parent: Style, tag: Tag) !Style {
         var result = parent;
@@ -144,26 +313,65 @@ pub const Style = struct {
             result.hidden = true;
         };
         if (tag.get("transform")) |text| try result.matrix.transform(text);
-        if (tag.get("fill")) |text| result.fill = paint(text);
-        if (tag.get("stroke")) |text| result.stroke = paint(text);
-        if (tag.get("fill-rule")) |text| result.even_odd = eql(u8, text, "evenodd");
-        result.width = number(tag, "stroke-width", result.width);
-        result.opacity *= std.math.clamp(number(tag, "opacity", 1), 0, 1);
-        result.fill_opacity = std.math.clamp(number(tag, "fill-opacity", result.fill_opacity), 0, 1);
-        if (eql(u8, tag.get("display") orelse "", "none") or eql(u8, tag.get("visibility") orelse "", "hidden")) result.hidden = true;
+        if (parent.legacy) {
+            result.applyLegacyPaint(tag);
+            return result;
+        }
+        const declarations = InlineStyle.parse(tag.get("style") orelse "");
+        if (declarations.get(&tag, .color)) |value| result.color = inheritedPaint(value, parent.color, .black) orelse parent.color;
+        if (declarations.get(&tag, .fill)) |value| result.fill = inheritedPaint(value, parent.fill, .black);
+        if (declarations.get(&tag, .stroke)) |value| result.stroke = inheritedPaint(value, parent.stroke, .transparent);
+        if (declarations.get(&tag, .@"fill-rule")) |value| {
+            if (matches(value, "evenodd")) result.even_odd = true;
+            if (matches(value, "nonzero") or matches(value, "initial")) result.even_odd = false;
+        }
+        if (declarations.get(&tag, .@"stroke-width")) |value| {
+            var numbers = Numbers{ .rest = value };
+            const width = numbers.read() catch parent.width;
+            if (numbers.rest.len == 0 or matches(numbers.rest, "px")) result.width = width;
+            if (eql(u8, numbers.rest, "%")) result.width = width * parent.width / 100;
+            if (matches(value, "initial")) result.width = 1;
+        }
+        result.opacity = 1;
+        if (declarations.get(&tag, .opacity)) |value| result.opacity = if (matches(value, "inherit")) parent.opacity else component(value, 1) orelse 1;
+        if (declarations.get(&tag, .@"fill-opacity")) |value| result.fill_opacity = paintOpacity(value, parent.fill_opacity);
+        if (declarations.get(&tag, .@"stroke-opacity")) |value| result.stroke_opacity = paintOpacity(value, parent.stroke_opacity);
+        if (result.opacity == 0 or matches(declarations.get(&tag, .display) orelse "", "none")) result.hidden = true;
+        if (declarations.get(&tag, .visibility)) |value| {
+            if (matches(value, "visible") or matches(value, "initial")) result.invisible = false;
+            if (matches(value, "hidden") or matches(value, "collapse")) result.invisible = true;
+        }
+        return result;
+    }
+
+    fn applyLegacyPaint(self: *Style, tag: Tag) void {
+        if (tag.get("fill")) |value| self.fill = legacyPaint(value);
+        if (tag.get("stroke")) |value| self.stroke = legacyPaint(value);
+        if (tag.get("fill-rule")) |value| self.even_odd = eql(u8, value, "evenodd");
+        self.width = number(tag, "stroke-width", self.width);
+        self.opacity *= std.math.clamp(number(tag, "opacity", 1), 0, 1);
+        self.fill_opacity = std.math.clamp(number(tag, "fill-opacity", self.fill_opacity), 0, 1);
+        if (eql(u8, tag.get("display") orelse "", "none") or eql(u8, tag.get("visibility") orelse "", "hidden")) self.hidden = true;
         var declarations = std.mem.tokenizeScalar(u8, tag.get("style") orelse "", ';');
         while (declarations.next()) |declaration| {
             const split = std.mem.indexOfScalar(u8, declaration, ':') orelse continue;
             const key = std.mem.trim(u8, declaration[0..split], " \t");
             const value = std.mem.trim(u8, declaration[split + 1 ..], " \t");
-            if (eql(u8, key, "fill")) result.fill = paint(value);
-            if (eql(u8, key, "stroke")) result.stroke = paint(value);
-            if (eql(u8, key, "fill-rule")) result.even_odd = eql(u8, value, "evenodd");
-            if (eql(u8, key, "display") and eql(u8, value, "none")) result.hidden = true;
+            if (eql(u8, key, "fill")) self.fill = legacyPaint(value);
+            if (eql(u8, key, "stroke")) self.stroke = legacyPaint(value);
+            if (eql(u8, key, "fill-rule")) self.even_odd = eql(u8, value, "evenodd");
+            if (eql(u8, key, "display") and eql(u8, value, "none")) self.hidden = true;
         }
-        return result;
     }
 };
+
+fn legacyPaint(text: []const u8) Color {
+    if (text.len == 4 and text[0] == '#') return Color.parse(&.{ text[1], text[1], text[2], text[2], text[3], text[3] }) catch .black;
+    for ([_][]const u8{ "none", "transparent", "white", "red", "green", "blue", "yellow", "gray", "orange", "purple", "pink", "cyan", "magenta" }) |name| {
+        if (matches(text, name)) return paint(text) orelse unreachable;
+    }
+    return Color.parse(text) catch .black;
+}
 
 fn interpolate(first: Point, last: Point, amount: f64) Point {
     return pt(first.horizontal + (last.horizontal - first.horizontal) * amount, first.vertical + (last.vertical - first.vertical) * amount);
@@ -303,15 +511,15 @@ const Path = struct {
     }
 };
 
-pub const Hit = struct { horizontal: i32, vertical: i32, offset: ?usize = null };
+pub const Hit = struct { horizontal: i32, vertical: i32, offset: ?usize = null, end: ?usize = null };
 
-fn spend(budget: *usize, cost: usize) !void {
+pub fn spend(budget: *usize, cost: usize) !void {
     if (cost > budget.*) return error.SvgTooComplex;
     budget.* -= cost;
 }
 
 pub fn drawImage(pixels: *Surface, tag: Tag, style: Style, image: Surface, budget: *usize) !void {
-    if (style.hidden or style.opacity <= 0) return;
+    if (style.hidden or style.invisible or style.opacity == 0) return;
     const inverse = style.matrix.inverse() orelse return;
     var horizontal = number(tag, "x", 0);
     var vertical = number(tag, "y", 0);
@@ -362,7 +570,7 @@ pub fn drawImage(pixels: *Surface, tag: Tag, style: Style, image: Surface, budge
 }
 
 pub fn draw(pixels: *Surface, tag: Tag, style: Style, hit: ?*Hit, offset: usize, budget: *usize) !void {
-    if (style.hidden or style.opacity <= 0) return;
+    if (style.hidden or style.invisible or style.opacity == 0) return;
     var arena = std.heap.ArenaAllocator.init(pixels.allocator);
     defer arena.deinit();
     var path = Path{ .allocator = arena.allocator() };
@@ -379,12 +587,13 @@ pub fn draw(pixels: *Surface, tag: Tag, style: Style, hit: ?*Hit, offset: usize,
     }
     try path.starts.append(path.allocator, points.len);
     const starts = path.starts.items;
-    if (style.fill.alpha > 0 and style.fill_opacity > 0 and points.len >= 3) {
+    const fill = if (style.legacy) style.fill.? else style.scaledPaint(style.fill, style.fill_opacity);
+    if (fill.alpha > 0 and style.fill_opacity > 0 and points.len >= 3) {
+        const opacity = if (style.legacy) byteValue(style.opacity * style.fill_opacity) else 255;
         const Crossing = struct { x: f64, direction: i32 };
         const crosses = try path.allocator.alloc(Crossing, points.len);
         var row: i32 = @intFromFloat(@max(0, @floor(top)));
         const limit: i32 = @intFromFloat(@min(@as(f64, @floatFromInt(pixels.height)), @ceil(bottom)));
-        const opacity: u8 = @intFromFloat(@round(style.opacity * style.fill_opacity * 255));
         while (row < limit) : (row += 1) {
             try spend(budget, points.len);
             const scan = @as(f64, @floatFromInt(row)) + 0.5;
@@ -416,11 +625,12 @@ pub fn draw(pixels: *Surface, tag: Tag, style: Style, hit: ?*Hit, offset: usize,
                 if (hit) |target| {
                     if (row == target.vertical and column <= target.horizontal and target.horizontal < right) target.offset = offset;
                 }
-                while (column < right) : (column += 1) try pixels.set(column, row, @import("blend.zig").composite(pixels.get(column, row), style.fill, .normal, opacity));
+                while (column < right) : (column += 1) try pixels.set(column, row, @import("blend.zig").composite(pixels.get(column, row), fill, .normal, opacity));
             }
         }
     }
-    if (style.stroke.alpha != 0 and style.width > 0) {
+    const stroke = if (style.legacy) style.stroke.? else style.scaledPaint(style.stroke, style.stroke_opacity);
+    if (stroke.alpha != 0 and style.width > 0) {
         const diameter = style.width * @sqrt(style.matrix.xx * style.matrix.xx + style.matrix.yx * style.matrix.yx);
         if (!(diameter > 0 and diameter <= 32768)) return error.InvalidTransform;
         for (starts[0 .. starts.len - 1], starts[1..]) |first, end| {
@@ -430,7 +640,7 @@ pub fn draw(pixels: *Surface, tag: Tag, style: Style, hit: ?*Hit, offset: usize,
                 if (cost > 2e8) return error.SvgTooComplex;
                 try spend(budget, @intFromFloat(cost));
             }
-            try tools.stroke(pixels, points[first..end], .{ .color = style.stroke, .diameter = diameter, .opacity = @intFromFloat(@round(style.opacity * 255)) });
+            try tools.stroke(pixels, points[first..end], .{ .color = stroke, .diameter = diameter, .opacity = if (style.legacy) byteValue(style.opacity) else 255 });
         }
     }
 }

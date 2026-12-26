@@ -265,17 +265,51 @@ obfuscation or protection from code running in the process. Installed plugins,
 documents and GitHub credentials are outside the backup; `.hex` swatch files
 are deliberately plain text for interchange.
 
+## Project saves and image clipboard
+
+The GUI separates the imported `source_path` from the native `save_path`.
+`Ctrl+S` writes the entire document as PZDOC; Save As (`Ctrl+Shift+S`) may
+encode the whole document or only the active layer. Only a successful whole
+PZDOC save changes the project destination and clears dirty state. Explicitly
+setting a default format persists it in version-1 workspace preferences; older
+preferences fall back to PNG. Source images and the current project are
+protected against destructive image or single-layer exports.
+
+Encoded output is written to a same-directory atomic file, synced before
+publication. Unconfirmed exports use an exclusive link rather than replacement,
+preventing a destination created after the existence check from being overwritten.
+Confirmed replacement and normal project updates use atomic replacement. This
+protects the old file from partial writes, not from every filesystem or power-loss
+failure. Encoding finishes before the target is updated.
+
+`pz_copy_png` snapshots the active sampling surface, cropped and alpha-masked
+by the selection if present. `pz_paste_image` decodes PNG or BMP and commits
+an undoable edit to the active editable layer, respecting offsets and selection.
+`pz_encode_layer` uses an independent document to preserve active-layer canvas
+placement without modifying other layers. Returned encoded bytes follow the
+existing borrowed `pz_result` lifetime.
+
+Windows publishes PNG and CF_DIB, and accepts PNG, CF_DIBV5 and CF_DIB. Linux
+owns an X11 image/png snapshot, advertises TARGETS and uses INCR for large
+transfers. Pending paste results are discarded after document or layer changes.
+Clipboard decoding is capped at 256 MiB. Text-entry controls retain their own
+paste handling; image exchange only runs when the canvas is idle.
+
 ## SVG fidelity boundary
 
 The document SVG parser is separate from the UI icon compiler. SVG stores an
 immutable shared source alongside a locked raster preview; project save and undo
 retain the source. The Fill tool on the SVG base replaces a supported shape's
-fill attribute without serializing the rest of the XML. Painting stays in layers
+effective fill value without serializing the rest of the XML. Painting stays in layers
 above the base. Export preserves the XML and appends a transparent PNG overlay
 when needed; reopening separates that overlay from the source. Unsupported
 changes to the base or overlay blending fail instead of flattening the SVG.
 
-The preview covers common shapes, paths, transforms and embedded PNGs. It is
+The preview covers common shapes, paths, transforms and embedded PNGs, with
+hexadecimal alpha colors, common named colors, RGB/HSL forms, inherited
+currentColor and fill/stroke opacity. Group opacity is applied after composing
+its children, avoiding excess darkening where shapes overlap. Safe inline color
+styles are supported without reserializing unrelated source markup. It is
 not a full SVG renderer: examples of incomplete or unrendered features include
 text, gradients, filters and reference-based shapes. Passive unsupported markup
 may be preserved without preview support; active content, stylesheets and
