@@ -9,6 +9,8 @@ const FontSet = *opaque {};
 const Window = c_ulong;
 const Event = extern union {
     kind: c_int,
+    request: extern struct { kind: c_int, serial: c_ulong, send: c_int, display: *Display, owner: Window, requestor: Window, selection: c_ulong, target: c_ulong, property: c_ulong, time: c_ulong },
+    property: extern struct { kind: c_int, serial: c_ulong, send: c_int, display: *Display, window: Window, atom: c_ulong, time: c_ulong, state: c_int },
     selection: extern struct { kind: c_int, serial: c_ulong, send: c_int, display: *Display, requestor: Window, selection: c_ulong, target: c_ulong, property: c_ulong, time: c_ulong },
     pad: [24]c_long,
     input: extern struct { kind: c_int, serial: c_ulong, send: c_int, display: *Display, window: Window, root: Window, subwindow: Window, time: c_ulong, x: c_int, y: c_int, root_x: c_int, root_y: c_int, state: c_uint, button: c_uint, same_screen: c_int },
@@ -80,6 +82,10 @@ const X11 = struct {
     XLookupString: *const fn (*anyopaque, [*]u8, c_int, *c_ulong, ?*anyopaque) callconv(.c) c_int,
     XInternAtom: *const fn (*Display, [*:0]const u8, c_int) callconv(.c) c_ulong,
     XConvertSelection: *const fn (*Display, c_ulong, c_ulong, c_ulong, Window, c_ulong) callconv(.c) c_int,
+    XSetSelectionOwner: *const fn (*Display, c_ulong, Window, c_ulong) callconv(.c) c_int,
+    XGetSelectionOwner: *const fn (*Display, c_ulong) callconv(.c) Window,
+    XSendEvent: *const fn (*Display, Window, c_int, c_long, *Event) callconv(.c) c_int,
+    XMaxRequestSize: *const fn (*Display) callconv(.c) c_long,
     XGetWindowProperty: *const fn (*Display, Window, c_ulong, c_long, c_long, c_int, c_ulong, *c_ulong, *c_int, *c_ulong, *c_ulong, *?[*]u8) callconv(.c) c_int,
     XDeleteProperty: *const fn (*Display, Window, c_ulong) callconv(.c) c_int,
     XFree: *const fn (*anyopaque) callconv(.c) c_int,
@@ -133,7 +139,7 @@ const X11 = struct {
         result.XConnectionNumber = result.library.lookup(@TypeOf(result.XConnectionNumber), "XConnectionNumber\x00") orelse return error.MissingX11Symbol;
         result.XLookupString = result.library.lookup(@TypeOf(result.XLookupString), "XLookupString\x00") orelse return error.MissingX11Symbol;
         result.XInternAtom = result.library.lookup(@TypeOf(result.XInternAtom), "XInternAtom\x00") orelse return error.MissingX11Symbol;
-        inline for (.{ "XConvertSelection", "XGetWindowProperty", "XDeleteProperty", "XFree" }) |name| {
+        inline for (.{ "XConvertSelection", "XGetWindowProperty", "XDeleteProperty", "XFree", "XSetSelectionOwner", "XGetSelectionOwner", "XSendEvent", "XMaxRequestSize" }) |name| {
             @field(result, name) = result.library.lookup(@TypeOf(@field(result, name)), name ++ "\x00") orelse return error.MissingX11Symbol;
         }
         result.XSetWMProtocols = result.library.lookup(@TypeOf(result.XSetWMProtocols), "XSetWMProtocols\x00") orelse return error.MissingX11Symbol;
@@ -142,6 +148,200 @@ const X11 = struct {
         return result;
     }
 };
+
+const ImageClipboard = struct {
+    const allocator = std.heap.page_allocator;
+    const limit = 256 * 1024 * 1024;
+    const property_change = 1 << 22;
+    api: *const X11,
+    display: *Display,
+    window: Window,
+    selection: c_ulong,
+    png: c_ulong,
+    targets: c_ulong,
+    incr: c_ulong,
+    property: c_ulong,
+    chunk: usize,
+    owned: []u8 = &.{},
+    outgoing: ?struct { window: Window, property: c_ulong, offset: usize = 0 } = null,
+    incoming: std.ArrayList(u8) = .empty,
+    pending: ?usize = null,
+    incremental: bool = false,
+
+    fn init(api: *const X11, display: *Display, window: Window, selection: c_ulong) ImageClipboard {
+        return .{
+            .api = api,
+            .display = display,
+            .window = window,
+            .selection = selection,
+            .png = api.XInternAtom(display, "image/png", 0),
+            .targets = api.XInternAtom(display, "TARGETS", 0),
+            .incr = api.XInternAtom(display, "INCR", 0),
+            .property = api.XInternAtom(display, "PAINTZ_IMAGE", 0),
+            .chunk = @intCast((api.XMaxRequestSize(display) - 32) * 4),
+        };
+    }
+
+    fn clear(self: *ImageClipboard) void {
+        self.outgoing = null;
+        allocator.free(self.owned);
+        self.owned = &.{};
+    }
+
+    fn copy(self: *ImageClipboard, bytes: []const u8, time: c_ulong) bool {
+        if (bytes.len > limit) return false;
+        const snapshot = allocator.dupe(u8, bytes) catch return false;
+        _ = self.api.XSetSelectionOwner(self.display, self.selection, self.window, time);
+        if (self.api.XGetSelectionOwner(self.display, self.selection) != self.window) {
+            allocator.free(snapshot);
+            return false;
+        }
+        self.clear();
+        self.owned = snapshot;
+        return true;
+    }
+
+    fn respond(self: *ImageClipboard, event: Event) void {
+        const request = event.request;
+        const target = request.target;
+        const recipient = request.requestor;
+        const property = if (request.property == 0) target else request.property;
+        var reply: Event = .{ .selection = .{ .kind = 31, .serial = 0, .send = 1, .display = self.display, .requestor = recipient, .selection = request.selection, .target = target, .property = 0, .time = request.time } };
+        defer _ = self.api.XSendEvent(self.display, recipient, 0, 0, &reply);
+        if (request.selection != self.selection or self.owned.len == 0) return;
+        if (target == self.targets) {
+            const supported = [_]c_ulong{ self.targets, self.png };
+            _ = self.api.XChangeProperty(self.display, recipient, property, 4, 32, 0, @ptrCast(&supported), supported.len);
+        } else if (target == self.png) {
+            if (self.owned.len <= self.chunk) {
+                _ = self.api.XChangeProperty(self.display, recipient, property, target, 8, 0, self.owned.ptr, @intCast(self.owned.len));
+            } else {
+                const size: c_ulong = self.owned.len;
+                self.outgoing = .{ .window = recipient, .property = property };
+                if (recipient != self.window) _ = self.api.XSelectInput(self.display, recipient, property_change);
+                _ = self.api.XChangeProperty(self.display, recipient, property, self.incr, 32, 0, @ptrCast(&size), 1);
+            }
+        } else return;
+        reply.selection.property = property;
+    }
+
+    fn sendChunk(self: *ImageClipboard, event: Event) void {
+        const transfer = if (self.outgoing) |*value| value else return;
+        if (event.property.window != transfer.window or event.property.atom != transfer.property) return;
+        const count = @min(self.chunk, self.owned.len - transfer.offset);
+        _ = self.api.XChangeProperty(self.display, transfer.window, transfer.property, self.png, 8, 0, self.owned.ptr + transfer.offset, @intCast(count));
+        transfer.offset += count;
+        if (count == 0) {
+            if (transfer.window != self.window) _ = self.api.XSelectInput(self.display, transfer.window, 0);
+            self.outgoing = null;
+        }
+    }
+
+    fn requestPaste(self: *ImageClipboard, generation: usize, time: c_ulong) void {
+        self.pending = generation;
+        self.incremental = false;
+        self.incoming.clearAndFree(allocator);
+        _ = self.api.XConvertSelection(self.display, self.selection, self.png, self.property, self.window, time);
+    }
+
+    fn receive(self: *ImageClipboard, app: anytype, property: c_ulong) bool {
+        const generation = self.pending orelse return false;
+        var actual: c_ulong = 0;
+        var format: c_int = 0;
+        var size: c_ulong = 0;
+        var left: c_ulong = 0;
+        var data: ?[*]u8 = null;
+        var finished = true;
+        defer if (finished) {
+            self.pending = null;
+            self.incremental = false;
+            self.incoming.clearAndFree(allocator);
+        };
+        if (property != self.property or self.api.XGetWindowProperty(self.display, self.window, property, 0, limit / 4, 1, 0, &actual, &format, &size, &left, &data) != 0) return false;
+        defer if (data) |ptr| {
+            _ = self.api.XFree(ptr);
+        };
+        if (left != 0 or size > limit - self.incoming.items.len) {
+            _ = self.api.XDeleteProperty(self.display, self.window, property);
+            return false;
+        }
+        if (!self.incremental and actual == self.incr and format == 32) {
+            self.incremental = true;
+            finished = false;
+            return true;
+        }
+        if (actual != self.png or format != 8) return false;
+        const bytes = if (data) |ptr| ptr[0..size] else &.{};
+        if (self.incremental and size != 0) {
+            self.incoming.appendSlice(allocator, bytes) catch return false;
+            finished = false;
+            return true;
+        }
+        return generation == app.paste_generation and app.pasteImage(if (self.incremental) self.incoming.items else bytes);
+    }
+};
+
+fn checkImageClipboard(owner: *ImageClipboard, root: Window) !void {
+    const api = owner.api;
+    const display = api.XOpenDisplay(null) orelse return error.NoX11Display;
+    defer _ = api.XCloseDisplay(display);
+    const window = api.XCreateSimpleWindow(display, root, 0, 0, 1, 1, 0, 0, 0);
+    if (window == 0) return error.CreateWindowFailed;
+    defer _ = api.XDestroyWindow(display, window);
+    _ = api.XSelectInput(display, window, ImageClipboard.property_change);
+    var receiver = ImageClipboard.init(api, display, window, owner.selection);
+    defer receiver.incoming.deinit(ImageClipboard.allocator);
+
+    const core = @import("paintz");
+    const allocator = ImageClipboard.allocator;
+    var surface = try core.Surface.init(allocator, 4, 3);
+    defer surface.deinit();
+    try surface.set(2, 1, core.Color.rgba(17, 91, 201, 105));
+    const png = try core.codec.encodePng(allocator, surface);
+    defer allocator.free(png);
+    if (!owner.copy(png, 0)) return error.ClipboardOwnershipFailed;
+
+    const Probe = struct {
+        paste_generation: usize = 1,
+        expected: []const u8,
+        received: bool = false,
+
+        pub fn pasteImage(self: *@This(), bytes: []const u8) bool {
+            self.received = std.mem.eql(u8, self.expected, bytes);
+            return self.received;
+        }
+    };
+
+    for ([_]usize{ owner.chunk, 16 }, [_]bool{ false, true }) |chunk, incremental| {
+        owner.chunk = chunk;
+        var probe: Probe = .{ .expected = png };
+        var saw_incremental = false;
+        receiver.requestPaste(probe.paste_generation, 0);
+        for (0..128) |_| {
+            _ = api.XSync(display, 0);
+            _ = api.XSync(owner.display, 0);
+            while (api.XPending(owner.display) != 0) {
+                var event: Event = undefined;
+                _ = api.XNextEvent(owner.display, &event);
+                if (event.kind == 30) owner.respond(event);
+                if (event.kind == 28 and event.property.state == 1) owner.sendChunk(event);
+            }
+            _ = api.XSync(owner.display, 0);
+            while (api.XPending(display) != 0) {
+                var event: Event = undefined;
+                _ = api.XNextEvent(display, &event);
+                if (event.kind == 31) {
+                    if (!receiver.receive(&probe, event.selection.property)) return error.ClipboardReceiveFailed;
+                    saw_incremental = receiver.incremental;
+                } else if (event.kind == 28 and receiver.incremental and event.property.state == 0 and event.property.atom == receiver.property) {
+                    if (!receiver.receive(&probe, event.property.atom)) return error.ClipboardReceiveFailed;
+                }
+            }
+            if (probe.received) break;
+        }
+        if (!probe.received or saw_incremental != incremental or owner.outgoing != null) return error.ClipboardRoundTripFailed;
+    }
+}
 
 const Canvas = struct {
     api: *X11,
@@ -284,10 +484,13 @@ pub fn run(app: anytype, smoke: bool) !void {
     const title_property = api.XInternAtom(display, "_NET_WM_NAME", 0);
     const utf8_string = api.XInternAtom(display, "UTF8_STRING", 0);
     const clipboard = api.XInternAtom(display, "CLIPBOARD", 0);
+    var images = ImageClipboard.init(&api, display, window, if (smoke) api.XInternAtom(display, "PAINTZ_TEST_SELECTION", 0) else clipboard);
+    defer images.clear();
+    defer images.incoming.deinit(ImageClipboard.allocator);
     const paste_property = api.XInternAtom(display, "PAINTZ_PASTE", 0);
     var pending_paste = false;
     _ = api.XChangeProperty(display, window, title_property, utf8_string, 8, 0, title.ptr, @intCast(title.len));
-    _ = api.XSelectInput(display, window, 1 | 2 | 4 | 8 | 32 | 64 | 32768 | 131072 | 2097152);
+    _ = api.XSelectInput(display, window, 1 | 2 | 4 | 8 | 32 | 64 | 32768 | 131072 | 2097152 | ImageClipboard.property_change);
     _ = api.XMapWindow(display, window);
     var missing: ?[*][*:0]u8 = null;
     var missing_count: c_int = 0;
@@ -343,12 +546,33 @@ pub fn run(app: anytype, smoke: bool) !void {
                 if (key == 'V' and event.input.state & 4 != 0 and app.dialog == .market and app.market.editing()) {
                     pending_paste = true;
                     _ = api.XConvertSelection(display, clipboard, utf8_string, paste_property, window, event.input.time);
-                } else app.key(key, event.input.state & 4 != 0);
+                } else if (key == 'C' and event.input.state & 4 != 0 and app.clipboardReady()) {
+                    if (app.copyImage()) |png| app.status_key = if (images.copy(png, event.input.time)) .status_copied else .clipboard_failed;
+                } else if (key == 'V' and event.input.state & 4 != 0 and app.clipboardReady()) {
+                    images.requestPaste(app.paste_generation, event.input.time);
+                } else app.keyWithShift(key, event.input.state & 4 != 0, event.input.state & 1 != 0);
                 if (event.input.state & 4 == 0 and length > 0) {
                     for (characters[0..@intCast(length)]) |character| app.character(character);
                 }
             },
-            31 => if (pending_paste and event.selection.requestor == window and event.selection.selection == clipboard) {
+            28 => {
+                if (event.property.state == 1) images.sendChunk(event) else if (images.incremental and event.property.window == window and event.property.atom == images.property) {
+                    if (!images.receive(app, images.property)) app.status_key = .clipboard_failed;
+                    if (!images.incremental) canvas.render(app, window);
+                }
+                continue;
+            },
+            29 => {
+                images.clear();
+                continue;
+            },
+            30 => {
+                images.respond(event);
+                continue;
+            },
+            31 => if (event.selection.requestor == window and event.selection.selection == images.selection and event.selection.target == images.png) {
+                if (!images.receive(app, event.selection.property)) app.status_key = .clipboard_failed;
+            } else if (pending_paste and event.selection.requestor == window and event.selection.selection == clipboard and event.selection.target == utf8_string) {
                 pending_paste = false;
                 defer _ = api.XDeleteProperty(display, window, paste_property);
                 var actual: c_ulong = 0;
@@ -426,6 +650,7 @@ pub fn run(app: anytype, smoke: bool) !void {
                     if (!app.dirty or app.stroke_color != app.other_color) return error.StrokeCommitFailed;
                     app.key('C', false);
                     canvas.render(app, window);
+                    try checkImageClipboard(&images, api.XRootWindow(display, screen));
                     return;
                 }
             }

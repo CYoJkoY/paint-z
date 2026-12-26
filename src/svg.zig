@@ -36,7 +36,8 @@ const View = struct {
         const height = geometry.number(root, "height", box[3]);
         if (!(width > 0 and width <= 32768 and height > 0 and height <= 32768)) return error.InvalidViewBox;
         var view = View{ .width = @intFromFloat(@ceil(width)), .height = @intFromFloat(@ceil(height)), .empty = root.empty };
-        for ([_][]const u8{ "transform", "style", "filter", "mask", "clip-path", "display", "visibility", "opacity" }) |key| {
+        if (root.get("style")) |text| view.overlay_supported = geometry.InlineStyle.parse(text).overlay_safe;
+        for ([_][]const u8{ "transform", "filter", "mask", "clip-path", "display", "visibility", "opacity" }) |key| {
             if (root.get(key) != null) view.overlay_supported = false;
         }
         if (root.get("viewBox") != null) {
@@ -66,7 +67,9 @@ fn validate(tag: xml.Tag) !void {
         if (std.ascii.startsWithIgnoreCase(key, "on") or std.ascii.eqlIgnoreCase(attribute.name, "xml:base")) return error.UnsafeSvg;
         if (std.ascii.eqlIgnoreCase(key, "src")) return error.UnsafeSvg;
         if (std.ascii.eqlIgnoreCase(key, "href") and !std.mem.startsWith(u8, attribute.value, "#") and !(std.mem.eql(u8, local, "image") and std.mem.startsWith(u8, attribute.value, image_prefix))) return error.UnsafeSvg;
-        if (std.ascii.eqlIgnoreCase(key, "style") and (std.mem.indexOfAny(u8, attribute.value, "\\@\"'") != null or std.mem.indexOf(u8, attribute.value, "/*") != null)) return error.UnsafeSvg;
+        if (std.ascii.eqlIgnoreCase(key, "style") or std.ascii.eqlIgnoreCase(key, "fill") or std.ascii.eqlIgnoreCase(key, "stroke") or std.ascii.eqlIgnoreCase(key, "color")) {
+            if (std.mem.indexOfAny(u8, attribute.value, "\\@\"'") != null or std.mem.indexOf(u8, attribute.value, "/*") != null or std.ascii.findIgnoreCase(attribute.value, "expression(") != null) return error.UnsafeSvg;
+        }
         var rest = attribute.value;
         while (std.ascii.findIgnoreCase(rest, "url(")) |position| {
             rest = rest[position + 4 ..];
@@ -89,11 +92,44 @@ const Parsed = struct {
     document: Document,
 };
 
+const Frame = struct {
+    name: []const u8,
+    style: geometry.Style,
+    backdrop: *Surface,
+    isolated: ?Surface = null,
+
+    fn start(self: *Frame, tag: xml.Tag, style: geometry.Style, backdrop: *Surface, budget: *usize) !void {
+        self.* = .{ .name = tag.name, .style = style, .backdrop = backdrop };
+        if (!style.needsIsolation(tag)) return;
+        try geometry.spend(budget, backdrop.tiles.len);
+        self.isolated = try Surface.init(backdrop.allocator, backdrop.width, backdrop.height);
+    }
+
+    fn pixels(self: *Frame) *Surface {
+        return if (self.isolated) |*surface| surface else self.backdrop;
+    }
+
+    fn finish(self: *Frame, budget: *usize) !void {
+        const surface = self.isolated orelse return;
+        const opacity: u8 = @intFromFloat(@round(self.style.opacity * 255));
+        for (surface.tiles, 0..) |tile, index| {
+            const source = tile orelse continue;
+            try geometry.spend(budget, source.pixels.len);
+            const destination = try self.backdrop.writableTile(index);
+            for (destination, &source.pixels) |*pixel, color| {
+                if (color.alpha != 0) pixel.* = @import("blend.zig").composite(pixel.*, color, .normal, opacity);
+            }
+        }
+        self.isolated.?.deinit();
+        self.isolated = null;
+    }
+};
+
 fn parse(allocator: Allocator, bytes: []const u8, hit: ?*geometry.Hit) !Parsed {
-    return parseLimited(allocator, bytes, hit, 32768);
+    return parseLimited(allocator, bytes, hit, 32768, false);
 }
 
-fn parseLimited(allocator: Allocator, bytes: []const u8, hit: ?*geometry.Hit, max_side: u32) !Parsed {
+fn parseLimited(allocator: Allocator, bytes: []const u8, hit: ?*geometry.Hit, max_side: u32, legacy: bool) !Parsed {
     if (bytes.len > max_size) return error.FileTooLarge;
     try xml.validate(bytes);
     var arena = std.heap.ArenaAllocator.init(allocator);
@@ -111,14 +147,21 @@ fn parseLimited(allocator: Allocator, bytes: []const u8, hit: ?*geometry.Hit, ma
     try document.renameLayer(0, "SVG");
     document.layers.items[0].locked = true;
     try document.addLayer("Paint");
-    var stack: [96]struct { name: []const u8, style: geometry.Style } = undefined;
-    var depth: usize = if (root.empty) 0 else 1;
-    const initial = geometry.Style{ .matrix = .{ .xx = view.sx, .yy = view.sy, .tx = -view.left * view.sx, .ty = -view.top * view.sy } };
-    stack[0] = .{ .name = root.name, .style = try initial.child(root) };
+    var stack: [97]Frame = undefined;
+    var depth: usize = 0;
+    defer for (stack[0..depth]) |*frame| {
+        if (frame.isolated) |*surface| surface.deinit();
+    };
+    const initial = geometry.Style{ .matrix = .{ .xx = view.sx, .yy = view.sy, .tx = -view.left * view.sx, .ty = -view.top * view.sy }, .legacy = legacy };
     var overlay: ?struct { start: usize, end: usize } = null;
     var budget: usize = 200_000_000;
     var count: usize = 0;
-    if (root.empty) view.end = base + parser.offset - 2;
+    if (root.empty) {
+        view.end = base + parser.offset - 2;
+    } else {
+        try stack[0].start(root, try initial.child(root), &document.layers.items[0].pixels, &budget);
+        depth = 1;
+    }
     while (depth > 0) {
         count += 1;
         if (count > 100000) return error.SvgTooComplex;
@@ -126,13 +169,13 @@ fn parseLimited(allocator: Allocator, bytes: []const u8, hit: ?*geometry.Hit, ma
         const tag = try parser.next() orelse return error.InvalidSvg;
         const name_offset = @intFromPtr(tag.name.ptr) - @intFromPtr(bytes.ptr);
         if (tag.closing) {
+            if (!std.mem.eql(u8, tag.name, stack[depth - 1].name)) return error.InvalidSvg;
+            try stack[depth - 1].finish(&budget);
             depth -= 1;
-            if (!std.mem.eql(u8, tag.name, stack[depth].name)) return error.InvalidSvg;
             if (depth == 0) view.end = name_offset - 2;
             continue;
         }
         try validate(tag);
-        const style = try stack[depth - 1].style.child(tag);
         if (tag.is("image", false) and std.mem.eql(u8, tag.get(marker) orelse "", "1")) {
             if (depth != 1 or !tag.empty or overlay != null or !view.overlay_supported) return error.InvalidOverlay;
             if (tag.count != 7 or !std.mem.eql(u8, tag.get("preserveAspectRatio") orelse "", "none") or
@@ -151,18 +194,28 @@ fn parseLimited(allocator: Allocator, bytes: []const u8, hit: ?*geometry.Hit, ma
             overlay = .{ .start = name_offset - 1, .end = base + parser.offset };
         } else {
             if (overlay != null) return error.InvalidOverlay;
+            if (depth == stack.len - 1 and !tag.empty) return error.SvgTooComplex;
+            const parent = &stack[depth - 1];
+            const frame = &stack[depth];
+            var style = try parent.style.child(tag);
+            try frame.start(tag, style, parent.pixels(), &budget);
+            depth += 1;
+            if (frame.isolated != null) style.opacity = 1;
             if (tag.is("image", false)) {
-                if (tag.get("href") orelse tag.get("xlink:href")) |value| if (std.mem.startsWith(u8, value, image_prefix) and !style.hidden) {
+                if (tag.get("href") orelse tag.get("xlink:href")) |value| if (std.mem.startsWith(u8, value, image_prefix) and !style.hidden and !style.invisible) {
                     var image = try readImage(allocator, value);
                     defer image.deinit();
-                    try geometry.drawImage(&document.layers.items[0].pixels, tag, style, image, &budget);
+                    try geometry.drawImage(frame.pixels(), tag, style, image, &budget);
                 };
-            } else try geometry.draw(&document.layers.items[0].pixels, tag, style, hit, name_offset + tag.name.len, &budget);
-        }
-        if (!tag.empty) {
-            if (depth == stack.len) return error.SvgTooComplex;
-            stack[depth] = .{ .name = tag.name, .style = style };
-            depth += 1;
+            } else {
+                const offset = name_offset + tag.name.len;
+                try geometry.draw(frame.pixels(), tag, style, hit, offset, &budget);
+                if (hit) |target| if (target.offset == offset) try locateFill(bytes, tag, target);
+            }
+            if (tag.empty) {
+                try frame.finish(&budget);
+                depth -= 1;
+            }
         }
     }
     if (try parser.next() != null) return error.InvalidSvg;
@@ -176,21 +229,64 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
 }
 
 pub fn decodeLimited(allocator: Allocator, bytes: []const u8, max_side: u32) !Document {
-    return (try parseLimited(allocator, bytes, null, max_side)).document;
+    return (try parseLimited(allocator, bytes, null, max_side, false)).document;
 }
 
 fn checkBase(document: Document, parsed: Document) !void {
     const base = document.layers.items[0];
     if (base.id != document.vector.?.layer_id or !base.visible or base.mode != .normal or base.parent != null or base.group or base.opacity != 255 or base.offset_x != 0 or base.offset_y != 0 or base.frame != document.activeFrame() or document.width != parsed.width or document.height != parsed.height) return error.ModifiedSvgBase;
-    const original = parsed.layers.items[0].pixels;
-    for (base.pixels.tiles, original.tiles, 0..) |current, previous, index| {
+    if (samePreview(base.pixels, parsed.layers.items[0].pixels)) return;
+    var legacy = parseLimited(document.allocator, document.vector.?.bytes, null, 32768, true) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return error.ModifiedSvgBase,
+    };
+    defer legacy.document.deinit();
+    if (!samePreview(base.pixels, legacy.document.layers.items[0].pixels)) return error.ModifiedSvgBase;
+}
+
+fn samePreview(base: Surface, original: Surface) bool {
+    for (base.tiles, original.tiles, 0..) |current, previous, index| {
         if (current == previous) continue;
         const side = @import("surface.zig").tile_side;
         const left = index % original.columns * side;
         const top = index / original.columns * side;
         for (top..@min(top + side, original.height)) |row| for (left..@min(left + side, original.width)) |column| {
-            if (!base.pixels.get(@intCast(column), @intCast(row)).eql(original.get(@intCast(column), @intCast(row)))) return error.ModifiedSvgBase;
+            if (!base.get(@intCast(column), @intCast(row)).eql(original.get(@intCast(column), @intCast(row)))) return false;
         };
+    }
+    return true;
+}
+
+fn sourcePosition(bytes: []const u8, start: usize, decoded: []const u8) !usize {
+    var position = start;
+    var index: usize = 0;
+    while (index < decoded.len) {
+        if (bytes[position] == '&') {
+            position = (std.mem.indexOfScalarPos(u8, bytes, position, ';') orelse return error.InvalidSvg) + 1;
+            index += try std.unicode.utf8ByteSequenceLength(decoded[index]);
+        } else {
+            if (bytes[position] == '\r' and bytes[position + 1] == '\n') position += 1;
+            position += 1;
+            index += 1;
+        }
+    }
+    return position;
+}
+
+fn locateFill(bytes: []const u8, tag: xml.Tag, hit: *geometry.Hit) !void {
+    hit.end = null;
+    const declarations = geometry.InlineStyle.parse(tag.get("style") orelse "");
+    const inline_fill = declarations.values.get(.fill);
+    const key = if (inline_fill != null) "style" else "fill";
+    for (tag.attributes[0..tag.count]) |attribute| {
+        if (!std.mem.eql(u8, attribute.name, key)) continue;
+        const name_end = @intFromPtr(attribute.name.ptr) - @intFromPtr(bytes.ptr) + attribute.name.len;
+        const quote = std.mem.indexOfAnyPos(u8, bytes, name_end, "\"'") orelse return error.InvalidSvg;
+        const value = inline_fill orelse std.mem.trim(u8, attribute.value, " \t\r\n");
+        const prefix = @intFromPtr(value.ptr) - @intFromPtr(attribute.value.ptr);
+        hit.offset = try sourcePosition(bytes, quote + 1, attribute.value[0..prefix]);
+        hit.end = try sourcePosition(bytes, hit.offset.?, value);
+        break;
     }
 }
 
@@ -202,28 +298,9 @@ pub fn recolor(document: *Document, horizontal: i32, vertical: i32, color: Color
     defer check.document.deinit();
     try checkBase(document.*, check.document);
     const offset = hit.offset orelse return error.NoSvgShape;
-    const tail = source.bytes[offset..];
-    var position: usize = 0;
-    var start: usize = 0;
-    var end: usize = 0;
-    while (position < tail.len) {
-        while (std.ascii.isWhitespace(tail[position])) position += 1;
-        if (tail[position] == '>' or tail[position] == '/') break;
-        const equal = std.mem.indexOfScalarPos(u8, tail, position, '=') orelse return error.InvalidSvg;
-        const key = std.mem.trimEnd(u8, tail[position..equal], " \r\t\n");
-        if (std.mem.eql(u8, key, "style")) return error.StyledSvgShape;
-        position = equal + 1;
-        while (std.ascii.isWhitespace(tail[position])) position += 1;
-        const close = std.mem.indexOfScalarPos(u8, tail, position + 1, tail[position]) orelse return error.InvalidSvg;
-        if (std.mem.eql(u8, key, "fill")) {
-            start = position + 1;
-            end = close;
-        }
-        position = close + 1;
-    }
     var rgb: [9]u8 = undefined;
     const code = try std.fmt.bufPrint(&rgb, "#{X:0>2}{X:0>2}{X:0>2}{X:0>2}", .{ color.red, color.green, color.blue, color.alpha });
-    const replacement = try std.mem.concat(allocator, u8, &.{ source.bytes[0 .. offset + start], if (end == 0) " fill=\"" else "", if (color.alpha == 255) code[0..7] else code, if (end == 0) "\"" else "", tail[end..] });
+    const replacement = try std.mem.concat(allocator, u8, &.{ source.bytes[0..offset], if (hit.end == null) " fill=\"" else "", if (color.alpha == 255) code[0..7] else code, if (hit.end == null) "\"" else "", source.bytes[hit.end orelse offset ..] });
     defer allocator.free(replacement);
     var updated = try decode(allocator, replacement);
     defer updated.deinit();

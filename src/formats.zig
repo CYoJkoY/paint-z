@@ -135,6 +135,109 @@ test "SVG retains source nodes, edits fills and reopens its paint across project
     try std.testing.expectError(error.UnsafeSvg, decode(std.testing.allocator, "<svg><image href='file:///tmp/picture'/></svg>"));
 }
 
+test "SVG paint inherits currentColor and replaces inherited paint opacity" {
+    const Color = @import("color.zig").Color;
+    const source =
+        \\<svg width="16" height="8" color="red" fill="currentColor" fill-opacity="25%">
+        \\  <g opacity="0.1" style="opacity: 50%; stroke-opacity: 25%; stroke-width: 2px">
+        \\    <rect width="4" height="4" color="#1aB8" fill-opacity="50%"/>
+        \\    <rect x="4" width="4" height="4" style="fill: inherit; COLOR: rgb(100% 0% 20% / 80%);"/>
+        \\    <rect x="8" width="4" height="4" fill="blue" style="fill: rgba(1, 2, 3, 0.5); fill-opacity: 1"/>
+        \\    <line x1="1" y1="6" x2="7" y2="6" stroke="#0f0" style="stroke-opacity: 50%"/>
+        \\    <line x1="9" y1="6" x2="15" y2="6" style="stroke: rgb(0, 128, 255)"/>
+        \\  </g>
+        \\  <rect x="12" width="4" height="4" style="fill: navy; fill: #xyz !important; fill-opacity: 100%; fill-opacity: nope"/>
+        \\  <rect x="12" y="4" width="4" height="1" style="fill: hsl(.5turn 100% 50% / 50%); fill-opacity: initial"/>
+        \\</svg>
+    ;
+    var document = try decode(std.testing.allocator, source);
+    defer document.deinit();
+    const pixels = document.layers.items[0].pixels;
+    try std.testing.expectEqual(Color.rgba(17, 170, 187, 34), pixels.get(1, 1));
+    try std.testing.expectEqual(Color.rgba(255, 0, 51, 26), pixels.get(5, 1));
+    try std.testing.expectEqual(Color.rgba(1, 2, 3, 64), pixels.get(9, 1));
+    try std.testing.expectEqual(Color.rgba(0, 255, 0, 64), pixels.get(3, 5));
+    try std.testing.expectEqual(Color.rgba(0, 128, 255, 32), pixels.get(12, 6));
+    try std.testing.expectEqual(Color.rgba(0, 0, 128, 255), pixels.get(13, 1));
+    try std.testing.expectEqual(Color.rgba(0, 255, 255, 128), pixels.get(13, 4));
+}
+
+test "SVG group and shape opacity apply once after overlapping paints" {
+    const Color = @import("color.zig").Color;
+    const source =
+        \\<svg width="10" height="6">
+        \\  <g opacity=".5"><g opacity="inherit"><rect width="4" height="4" fill="red"/><rect x="2" width="3" height="4" fill="blue"/></g></g>
+        \\  <rect x="6" y="1" width="3" height="4" style="opacity: 50%; fill: red; stroke: blue; stroke-width: 2"/>
+        \\</svg>
+    ;
+    var document = try decode(std.testing.allocator, source);
+    defer document.deinit();
+    const pixels = document.layers.items[0].pixels;
+    try std.testing.expectEqual(Color.rgba(0, 0, 255, 64), pixels.get(3, 2));
+    try std.testing.expectEqual(Color.rgba(0, 0, 255, 128), pixels.get(6, 2));
+    try std.testing.expectError(error.InvalidSvg, decode(std.testing.allocator, "<svg width='4' height='4'><g opacity='.5'><rect width='4' height='4'/></svg>"));
+}
+
+test "SVG recolor changes only the winning fill and preserves XML through overlays" {
+    const Color = @import("color.zig").Color;
+    const allocator = std.testing.allocator;
+    const prefix = "\xef\xbb\xbf<svg width='8' height='4' style='fill: teal; color: #abc'>\r\n" ++
+        "<rect width='4' height='4' fill='red' style='fill: blue;\r\n stroke: none;&#32;FiLL : ";
+    const suffix = "  !important; fill: green; fill-opacity: 50%'/>" ++
+        "<rect x='4' width='4' height='4' style='stroke: none'/><!-- tail --></svg>\n";
+    const source = prefix ++ "&#35;F808" ++ suffix;
+    var document = try decode(allocator, source);
+    defer document.deinit();
+    const unchanged = try encode(allocator, document, "test.svg");
+    defer allocator.free(unchanged);
+    try std.testing.expectEqualStrings(source, unchanged);
+    try vector.recolor(&document, 2, 2, Color.rgba(17, 34, 51, 128));
+    try std.testing.expectEqualStrings(prefix ++ "#11223380" ++ suffix, document.vector.?.bytes);
+    try std.testing.expectEqual(Color.rgba(17, 34, 51, 64), document.layers.items[0].pixels.get(2, 2));
+    try std.testing.expectEqual(Color.rgba(0, 128, 128, 255), document.layers.items[0].pixels.get(6, 2));
+    try vector.recolor(&document, 6, 2, .white);
+    try document.activePixels().set(0, 0, .black);
+    const saved = try encode(allocator, document, "test.svg");
+    defer allocator.free(saved);
+    var reopened = try decode(allocator, saved);
+    defer reopened.deinit();
+    try std.testing.expectEqualStrings(document.vector.?.bytes, reopened.vector.?.bytes);
+    try std.testing.expectEqual(Color.rgba(17, 34, 51, 64), reopened.layers.items[0].pixels.get(2, 2));
+    try std.testing.expectEqual(Color.white, reopened.layers.items[0].pixels.get(6, 2));
+    try std.testing.expectEqual(Color.black, reopened.activePixels().get(0, 0));
+}
+
+test "SVG inline paint rejects external resources and active styles" {
+    for ([_][]const u8{
+        "<svg><style>rect{fill:red}</style></svg>",
+        "<svg style='fill:url(https://example.org/a)'/>",
+        "<svg style='stroke:URL(&#x66;ile:///image)'/>",
+        "<svg style='fill:u\\72l(https://example.org/a)'/>",
+        "<svg style='@import url(#a)'/>",
+        "<svg style='fill:expression(alert(1))'/>",
+    }) |source| try std.testing.expectError(error.UnsafeSvg, decode(std.testing.allocator, source));
+}
+
+test "SVG export accepts an exact legacy project preview but rejects raster edits" {
+    const allocator = std.testing.allocator;
+    const source = "<svg width='4' height='4'><rect width='4' height='4' style='fill:#f008'/></svg>";
+    var legacy = try decode(allocator, "<svg width='4' height='4'><rect width='4' height='4' fill='black'/></svg>");
+    defer legacy.deinit();
+    try legacy.setVector(legacy.layers.items[0].id, source);
+    const project_bytes = try encode(allocator, legacy, "legacy.pzdoc");
+    defer allocator.free(project_bytes);
+    var restored = try decode(allocator, project_bytes);
+    defer restored.deinit();
+    const output = try encode(allocator, restored, "legacy.svg");
+    defer allocator.free(output);
+    try std.testing.expectEqualStrings(source, output);
+    try restored.layers.items[0].pixels.set(0, 0, .white);
+    try std.testing.expectError(error.ModifiedSvgBase, encode(allocator, restored, "modified.svg"));
+    try restored.layers.items[0].pixels.set(0, 0, .black);
+    try vector.recolor(&restored, 1, 1, .white);
+    try std.testing.expect(restored.layers.items[0].pixels.get(1, 1).eql(.white));
+}
+
 test "painting a self-closing SVG keeps trailing comments and only one overlay" {
     const allocator = std.testing.allocator;
     const trailer = "\n<!-- attribution -->\n";

@@ -532,20 +532,52 @@ pub const Session = struct {
         try edit.commit();
     }
 
-    fn copy(self: *Session) !void {
+    pub fn copyPixels(self: *Session) !core.Surface {
         const document = &self.editor.document;
+        var source = try document.samplingSurface(false);
+        if (document.selection == null) return source;
+        defer source.deinit();
         const bounds = if (document.selection) |selection| selection.bounds() orelse return error.EmptySelection else core.tools.Rect{ .left = 0, .top = 0, .right = @intCast(document.width), .bottom = @intCast(document.height) };
         var clipboard = try core.Surface.init(document.allocator, @intCast(bounds.right - bounds.left), @intCast(bounds.bottom - bounds.top));
         errdefer clipboard.deinit();
         for (0..clipboard.height) |row| for (0..clipboard.width) |column| {
             const horizontal = bounds.left + @as(i32, @intCast(column));
             const vertical = bounds.top + @as(i32, @intCast(row));
-            var value = document.activePixels().get(horizontal, vertical);
+            var value = source.get(horizontal, vertical);
             if (document.selection) |selection| value.alpha = core.color.scale(value.alpha, selection.coverage(horizontal, vertical));
             try clipboard.set(@intCast(column), @intCast(row), value);
         };
+        return clipboard;
+    }
+
+    fn copy(self: *Session) !void {
+        const clipboard = try self.copyPixels();
         if (self.clipboard) |*old| old.deinit();
         self.clipboard = clipboard;
+    }
+
+    pub fn pastePixels(self: *Session, source: core.Surface) !void {
+        var edit = try self.editor.begin("paste");
+        defer edit.deinit();
+        const document = &edit.document;
+        const destination = try document.editablePixels();
+        const origin = document.offset(document.active);
+        const bounds = if (document.selection) |selection| selection.bounds() orelse return error.EmptySelection else core.tools.Rect{ .left = 0, .top = 0, .right = @intCast(document.width), .bottom = @intCast(document.height) };
+        for (0..@min(source.height, @as(u32, @intCast(bounds.bottom - bounds.top)))) |row| {
+            const vertical = bounds.top + @as(i32, @intCast(row));
+            const local_y = vertical -| origin.vertical;
+            if (local_y < 0 or local_y >= destination.height) continue;
+            for (0..@min(source.width, @as(u32, @intCast(bounds.right - bounds.left)))) |column| {
+                const horizontal = bounds.left + @as(i32, @intCast(column));
+                const local_x = horizontal -| origin.horizontal;
+                if (local_x < 0 or local_x >= destination.width) continue;
+                const opacity = if (document.selection) |selection| selection.coverage(horizontal, vertical) else 255;
+                const pixel = source.get(@intCast(column), @intCast(row));
+                if (opacity == 0 or pixel.alpha == 0) continue;
+                try destination.set(local_x, local_y, core.blend.composite(destination.get(local_x, local_y), pixel, .normal, opacity));
+            }
+        }
+        try edit.commit();
     }
 
     pub fn state(self: Session, allocator: Allocator) ![]u8 {
@@ -757,6 +789,29 @@ test "frontend selection, clipboard, history, locked layer and atomic errors" {
     const rgba = try session.render(std.testing.allocator);
     defer std.testing.allocator.free(rgba);
     try std.testing.expectEqual(8 * 6 * 4, rgba.len);
+}
+
+test "system image clipboard crops the selection and respects layer offsets and locks" {
+    var session = try Session.init(std.testing.allocator, 12, 10);
+    defer session.deinit();
+    try session.apply(.{ .op = .rectangle, .right = 12, .bottom = 10, .filled = true, .color = "#112233" }, &.{});
+    try session.apply(.{ .op = .add_layer }, &.{});
+    try session.apply(.{ .op = .rectangle, .horizontal = 0, .vertical = 0, .right = 6, .bottom = 5, .filled = true, .color = "#ee8844" }, &.{});
+    try session.apply(.{ .op = .layer, .offset_x = 2, .offset_y = 1 }, &.{});
+    try session.apply(.{ .op = .select_rectangle, .horizontal = 3, .vertical = 2, .right = 6, .bottom = 4 }, &.{});
+    var copied = try session.copyPixels();
+    defer copied.deinit();
+    try std.testing.expectEqual(@as(u32, 3), copied.width);
+    try std.testing.expectEqual(@as(u32, 2), copied.height);
+    try std.testing.expectEqual(core.Color.rgba(238, 136, 68, 255), copied.get(0, 0));
+    const original = session.editor.document.activePixels().get(5, 3);
+    const replacement = core.Color.rgba(51, 102, 204, 255);
+    try copied.set(0, 0, replacement);
+    try session.pastePixels(copied);
+    try std.testing.expectEqual(replacement, session.editor.document.activePixels().get(1, 1));
+    try std.testing.expectEqual(original, session.editor.document.activePixels().get(5, 3));
+    try session.apply(.{ .op = .layer, .locked = true }, &.{});
+    try std.testing.expectError(error.LayerLocked, session.pastePixels(copied));
 }
 
 test "automatic lighting translates the selection and edits only the unlocked active layer in one step" {

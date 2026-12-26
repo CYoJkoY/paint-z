@@ -205,12 +205,52 @@ pub export fn pz_history_thumbnail(context: ?*Context, id: usize) c_int {
 }
 
 pub export fn pz_encode(context: ?*Context, extension: ?[*]const u8, length: usize) c_int {
+    return encode(context, extension, length, false);
+}
+
+pub export fn pz_encode_layer(context: ?*Context, extension: ?[*]const u8, length: usize) c_int {
+    return encode(context, extension, length, true);
+}
+
+fn encode(context: ?*Context, extension: ?[*]const u8, length: usize, layer_only: bool) c_int {
     const self = context orelse return 0;
     const suffix = bytes(extension, length) catch |err| return self.fail(err);
     if (suffix.len == 0 or suffix.len > 16 or std.mem.indexOfScalar(u8, suffix, 0) != null) return self.fail(error.UnsupportedOutput);
     var name: [32]u8 = undefined;
     const path = std.fmt.bufPrint(&name, "image.{s}", .{suffix}) catch |err| return self.fail(err);
-    return self.result(core.formats.encode(allocator, self.session.editor.document, path) catch |err| return self.fail(err));
+    const document = self.session.editor.document;
+    if (!layer_only) return self.result(core.formats.encode(allocator, document, path) catch |err| return self.fail(err));
+    var isolated = core.Document.init(allocator, document.width, document.height) catch |err| return self.fail(err);
+    defer isolated.deinit();
+    const pixels = document.samplingSurface(false) catch |err| return self.fail(err);
+    isolated.activePixels().deinit();
+    isolated.activePixels().* = pixels;
+    if (document.vector) |vector| {
+        if (vector.layer_id == document.layers.items[document.active].id) {
+            isolated.layers.items[0].locked = true;
+            isolated.setVector(isolated.layers.items[0].id, vector.bytes) catch |err| return self.fail(err);
+        }
+    }
+    return self.result(core.formats.encode(allocator, isolated, path) catch |err| return self.fail(err));
+}
+
+pub export fn pz_copy_png(context: ?*Context) c_int {
+    const self = context orelse return 0;
+    var pixels = self.session.copyPixels() catch |err| return self.fail(err);
+    defer pixels.deinit();
+    return self.result(core.codec.encodePng(allocator, pixels) catch |err| return self.fail(err));
+}
+
+pub export fn pz_paste_image(context: ?*Context, data: ?[*]const u8, length: usize) c_int {
+    const self = context orelse return 0;
+    if (length > 256 * 1024 * 1024) return self.fail(error.FileTooLarge);
+    const input = bytes(data, length) catch |err| return self.fail(err);
+    var pixels = (if (std.mem.startsWith(u8, input, "BM")) core.codec.decodeBmp(allocator, input) else core.codec.decodePng(allocator, input)) catch |err| return self.fail(err);
+    defer pixels.deinit();
+    self.resetStroke();
+    self.session.pastePixels(pixels) catch |err| return self.fail(err);
+    self.message[0] = 0;
+    return 1;
 }
 
 pub export fn pz_result(context: ?*Context, length: ?*usize) ?[*]const u8 {

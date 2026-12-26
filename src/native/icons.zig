@@ -58,6 +58,7 @@ pub const Icon = enum {
     deselect,
     tone,
     auto_light,
+    save_as,
 };
 const sprite = @embedFile("icons.svg");
 const Point = struct { horizontal: i32, vertical: i32 };

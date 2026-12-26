@@ -42,6 +42,9 @@ int pz_layer_thumbnail_sized(pz_context *, size_t index, uint32_t maximum, uint3
 int pz_histogram(pz_context *); /* UTF-8 JSON */
 int pz_history_thumbnail(pz_context *, size_t history_id);
 int pz_encode(pz_context *, const uint8_t *extension, size_t length);
+int pz_encode_layer(pz_context *, const uint8_t *extension, size_t length);
+int pz_copy_png(pz_context *);
+int pz_paste_image(pz_context *, const uint8_t *image, size_t length);
 const uint8_t *pz_result(pz_context *, size_t *length);
 void pz_result_clear(pz_context *);
 /* rgba is 0xRRGGBBAA; begin/point preview does not add history. End commits

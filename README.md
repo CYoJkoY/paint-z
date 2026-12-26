@@ -30,6 +30,14 @@ Layers shows up to four previews per page. Thumbnails use a 64-pixel long edge a
 
 Use the timeline to add, duplicate and play frames, or turn on onion skinning. paint-z does not edit video clips or audio tracks.
 
+## Saving and clipboard
+
+`Ctrl+S` saves the complete project as `.pzdoc`. `Ctrl+Shift+S` and **Save As** open a dialog for exporting the complete project or just the active layer. Choose a format and select **Set as default** to remember it across restarts; choosing another format once does not change that default. Image exports do not change your project save destination or mark unsaved project edits as saved.
+
+Imported source images are protected from overwriting. Existing export files require replacement confirmation. Writes use a synced temporary file in the destination directory and an atomic update, so an interrupted write does not truncate the previous file.
+
+On Windows and Linux, `Ctrl+C` copies the current layer as a transparent image and `Ctrl+V` pastes image data into that layer as an undoable edit. A selection limits both operations. Other layers are not changed. Windows exchanges PNG and DIB bitmap data; Linux uses the X11 PNG clipboard, including chunked transfers for large images.
+
 ## File formats
 
 | Format | Import | Export |
@@ -41,7 +49,7 @@ Use the timeline to add, duplicate and play frames, or turn on onion skinning. p
 | MP4 | Not supported | Animation via FFmpeg in the desktop app |
 | SVG | Preserves source structure and previews common shapes | Unedited files pass through unchanged. Supports basic fill edits and painted overlays. Raster content is embedded as PNG. |
 
-To change a shape's fill, select the `SVG` layer and click the shape with Fill (`F`). Draw on the `Paint` layer. When saved as `.svg`, the original shapes stay vector and brushwork appears as a transparent PNG overlay. Save a `.pzdoc` to keep the layers editable. Gradients, text and other complex elements may survive in the source without a complete preview. Full node editing, automatic vectorization and external resources are not supported.
+To change a shape's fill, select the `SVG` layer and click the shape with Fill (`F`). Draw on the `Paint` layer. When saved as `.svg`, the original shapes stay vector and brushwork appears as a transparent PNG overlay. Save a `.pzdoc` to keep the layers editable. Common hexadecimal, named, RGB and HSL colors, inherited colors and fill/stroke opacity are supported in the preview. Unedited SVG source passes through unchanged. Gradients, text and other complex elements may survive in the source without a complete preview. Full node editing, automatic vectorization and external resources are not supported.
 
 ## Settings and backups
 

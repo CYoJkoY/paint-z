@@ -1,6 +1,84 @@
 const std = @import("std");
 const win = @import("win32");
 const ui = @import("ui.zig");
+const codec = @import("paintz").codec;
+const clipboard_allocator = std.heap.page_allocator;
+
+fn publish(format: win.UINT, bytes: []const u8) bool {
+    if (format == 0) return false;
+    const handle = win.GlobalAlloc(win.GMEM_MOVEABLE, bytes.len) orelse return false;
+    if (win.GlobalLock(handle)) |address| {
+        @memcpy(@as([*]u8, @ptrCast(address))[0..bytes.len], bytes);
+        _ = win.GlobalUnlock(handle);
+        if (win.SetClipboardData(format, handle) != null) return true;
+    }
+    _ = win.GlobalFree(handle);
+    return false;
+}
+
+fn copyImage(window: win.HWND, png: []const u8) bool {
+    var pixels = codec.decodePng(clipboard_allocator, png) catch return false;
+    defer pixels.deinit();
+    const bmp = codec.encodeBmp(clipboard_allocator, pixels) catch return false;
+    defer clipboard_allocator.free(bmp);
+    if (win.OpenClipboard(window) == 0) return false;
+    defer _ = win.CloseClipboard();
+    if (win.EmptyClipboard() == 0) return false;
+    const posted = publish(win.RegisterClipboardFormatA("PNG"), png);
+    return publish(win.CF_DIB, bmp[14..]) or posted;
+}
+
+fn bitmapFile(dib: []const u8) ![]u8 {
+    if (dib.len < 40 or dib.len > 256 * 1024 * 1024 - 14) return error.InvalidBmp;
+    const header = std.mem.readInt(u32, dib[0..4], .little);
+    if (header < 40 or header > dib.len) return error.InvalidBmp;
+    const compression = std.mem.readInt(u32, dib[16..20], .little);
+    const colors = std.mem.readInt(u32, dib[32..36], .little);
+    const masks: u32 = if (header == 40 and compression == 3) 12 else 0;
+    if (masks > dib.len - header or colors > (dib.len - header - masks) / 4) return error.InvalidBmp;
+    const result = try clipboard_allocator.alloc(u8, dib.len + 14);
+    @memcpy(result[0..2], "BM");
+    std.mem.writeInt(u32, result[2..6], @intCast(result.len), .little);
+    @memset(result[6..10], 0);
+    std.mem.writeInt(u32, result[10..14], 14 + header + masks + colors * 4, .little);
+    @memcpy(result[14..], dib);
+    return result;
+}
+
+fn pngStream(bytes: []const u8) []const u8 {
+    var offset: usize = 8;
+    while (offset <= bytes.len and bytes.len - offset >= 12) {
+        const length = std.mem.readInt(u32, bytes[offset..][0..4], .big);
+        if (length > bytes.len - offset - 12) break;
+        const end = offset + 12 + length;
+        if (length == 0 and std.mem.eql(u8, bytes[offset + 4 ..][0..4], "IEND")) return bytes[0..end];
+        offset = end;
+    }
+    return bytes;
+}
+
+fn pasteImage(window: win.HWND, app: anytype) void {
+    app.status_key = .clipboard_failed;
+    if (win.OpenClipboard(window) == 0) return;
+    defer _ = win.CloseClipboard();
+    const png = win.RegisterClipboardFormatA("PNG");
+    for ([_]win.UINT{ png, win.CF_DIBV5, win.CF_DIB }) |format| {
+        if (format == 0) continue;
+        const handle = win.GetClipboardData(format) orelse continue;
+        const size = win.GlobalSize(handle);
+        if (size == 0 or size > 256 * 1024 * 1024) continue;
+        const address: [*]const u8 = @ptrCast(win.GlobalLock(handle) orelse continue);
+        defer _ = win.GlobalUnlock(handle);
+        const bytes = address[0..size];
+        if (format == png) {
+            if (app.pasteImage(pngStream(bytes))) return;
+        } else {
+            const bmp = bitmapFile(bytes) catch continue;
+            defer clipboard_allocator.free(bmp);
+            if (app.pasteImage(bmp)) return;
+        }
+    }
+}
 
 fn pasteToken(window: win.HWND, market: anytype) void {
     if (win.OpenClipboard(window) == 0) return;
@@ -360,9 +438,14 @@ pub fn run(app: anytype, smoke: bool) !void {
                         else => @intCast(wparam),
                     };
                     const control = win.GetKeyState(win.VK_CONTROL) < 0;
+                    if (control and (key == 'C' or key == 'V' or key == 'S') and lparam & (1 << 30) != 0) return 0;
                     if (control and key == 'V' and instance.dialog == .market and instance.market.editing()) {
                         pasteToken(window, &instance.market);
-                    } else instance.key(key, control);
+                    } else if (control and key == 'C' and instance.clipboardReady()) {
+                        if (instance.copyImage()) |png| instance.status_key = if (copyImage(window, png)) .status_copied else .clipboard_failed;
+                    } else if (control and key == 'V' and instance.clipboardReady()) {
+                        pasteImage(window, instance);
+                    } else instance.keyWithShift(key, control, win.GetKeyState(win.VK_SHIFT) < 0);
                 },
                 win.WM_CHAR => {
                     const unit: u16 = @truncate(wparam);
@@ -460,4 +543,27 @@ pub fn run(app: anytype, smoke: bool) !void {
         _ = win.TranslateMessage(&message);
         _ = win.DispatchMessageW(&message);
     }
+}
+
+test "Windows image formats keep transparent pixels and tolerate clipboard padding" {
+    const core = @import("paintz");
+    const heap = std.testing.allocator;
+    var source = try core.Surface.init(heap, 3, 2);
+    defer source.deinit();
+    const pixel = core.Color.rgba(17, 91, 201, 105);
+    try source.set(1, 1, pixel);
+    const original = try codec.encodeBmp(heap, source);
+    defer heap.free(original);
+    const rebuilt = try bitmapFile(original[14..]);
+    defer clipboard_allocator.free(rebuilt);
+    var decoded = try codec.decodeBmp(heap, rebuilt);
+    defer decoded.deinit();
+    try std.testing.expectEqual(pixel, decoded.get(1, 1));
+    try std.testing.expectEqual(core.Color.transparent, decoded.get(0, 0));
+    try std.testing.expectError(error.InvalidBmp, bitmapFile(original[14..35]));
+    const png = try codec.encodePng(heap, source);
+    defer heap.free(png);
+    const padded = try std.mem.concat(heap, u8, &.{ png, &.{ 0, 0, 0 } });
+    defer heap.free(padded);
+    try std.testing.expectEqualSlices(u8, png, pngStream(padded));
 }

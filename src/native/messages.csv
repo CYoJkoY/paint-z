@@ -52,6 +52,17 @@ layer,Layer,图层,圖層,レイヤー,레이어,Calque,Ebene,Capa,Livello,Camad
 action_new,New,新建,新增,新規,새로 만들기,Nouveau,Neu,Nuevo,Nuovo,Novo,Новый,Nowy,Nieuw
 action_open,Open,打开,開啟,開く,열기,Ouvrir,Öffnen,Abrir,Apri,Abrir,Открыть,Otwórz,Openen
 action_save,Save,保存,儲存,保存,저장,Enregistrer,Speichern,Guardar,Salva,Salvar,Сохранить,Zapisz,Opslaan
+confirm_replace,File exists. Save again to replace.,文件已存在。再次保存以替换。,檔案已存在。再次儲存以取代。,再度保存して上書き,다시 저장하면 덮어씁니다,Enregistrer à nouveau pour écraser,Erneut speichern zum Ersetzen,Guarda otra vez para reemplazar,Salva di nuovo per sostituire,Salve de novo para substituir,Сохраните ещё раз для замены,Zapisz ponownie aby zastąpić,Nogmaals opslaan om te vervangen
+action_save_as,Save as,另存为,另存新檔,名前を付けて保存,다른 이름으로 저장,Enregistrer sous,Speichern unter,Guardar como,Salva con nome,Salvar como,Сохранить как,Zapisz jako,Opslaan als
+save_project,Save project (.pzdoc),保存项目 (.pzdoc),儲存專案 (.pzdoc),プロジェクト保存 (.pzdoc),프로젝트 저장 (.pzdoc),Projet (.pzdoc),Projekt speichern (.pzdoc),Guardar proyecto (.pzdoc),Salva progetto (.pzdoc),Salvar projeto (.pzdoc),Проект (.pzdoc),Zapisz projekt (.pzdoc),Project opslaan (.pzdoc)
+save_canvas,Whole project,整个项目,整個專案,プロジェクト全体,전체 프로젝트,Projet entier,Ganzes Projekt,Todo el proyecto,Intero progetto,Projeto inteiro,Весь проект,Cały projekt,Heel project
+save_layer,Current layer,当前图层,目前圖層,現在のレイヤー,현재 레이어,Calque actif,Aktive Ebene,Capa actual,Livello attivo,Camada atual,Текущий слой,Bieżąca warstwa,Huidige laag
+set_default,Set default,设为默认,設為預設,既定にする,기본으로 설정,Par défaut,Als Standard,Predeterminar,Imposta predef.,Usar padrão,По умолчанию,Ustaw domyślny,Als standaard
+format_default,Default,默认格式,預設格式,既定,기본값,Par défaut,Standard,Por defecto,Predefinito,Padrão,Основной,Domyślny,Standaard
+protected_source,Choose a different file,请另选文件以保护原件,請另選檔案以保護原檔,別のファイルを指定,다른 파일을 선택하세요,Choisir un autre fichier,Andere Datei wählen,Elige otro archivo,Scegli un altro file,Escolha outro arquivo,Выберите другой файл,Wybierz inny plik,Kies een ander bestand
+clipboard_failed,Image clipboard unavailable,无法交换剪贴板图像,無法交換剪貼簿影像,画像を転送できません,이미지를 전송할 수 없습니다,Image indisponible,Bild nicht verfügbar,Imagen no disponible,Immagine non disponibile,Imagem indisponível,Изображение недоступно,Obraz niedostępny,Afbeelding niet beschikbaar
+status_copied,Layer copied,已复制图层,已複製圖層,レイヤーをコピーしました,레이어 복사됨,Calque copié,Ebene kopiert,Capa copiada,Livello copiato,Camada copiada,Слой скопирован,Skopiowano warstwę,Laag gekopieerd
+status_pasted,Pasted into current layer,已粘贴到当前图层,已貼上至目前圖層,現在のレイヤーに貼り付けました,현재 레이어에 붙여넣음,Collé dans le calque actif,In aktive Ebene eingefügt,Pegado en la capa actual,Incollato nel livello attivo,Colado na camada atual,Вставлено в текущий слой,Wklejono do bieżącej warstwy,In huidige laag geplakt
 action_undo,Undo,撤销,復原,元に戻す,실행 취소,Annuler,Rückgängig,Deshacer,Annulla,Desfazer,Отменить,Cofnij,Ongedaan
 action_redo,Redo,重做,重做,やり直す,다시 실행,Rétablir,Wiederholen,Rehacer,Ripeti,Refazer,Повторить,Ponów,Opnieuw
 action_add_layer,Add layer,添加图层,新增圖層,レイヤー追加,레이어 추가,Ajouter un calque,Ebene hinzufügen,Añadir capa,Aggiungi livello,Adicionar camada,Добавить слой,Dodaj warstwę,Laag toevoegen

@@ -15,6 +15,9 @@ const Rect = ui.Rect;
 const Catalog = @import("localization.zig");
 const Key = Catalog.Key;
 const platform = if (builtin.os.tag == .windows) @import("windows.zig") else @import("linux.zig");
+test {
+    _ = platform;
+}
 const allocator = std.heap.page_allocator;
 const Tool = enum {
     brush,
@@ -95,8 +98,34 @@ const tool_columns = 6;
 const tool_grid_height: i32 = ((tool_entries.len + 2 + tool_columns - 1) / tool_columns) * tool_row_step;
 const tool_header_height = 44;
 const Dialog = enum { none, market, open, save, export_gif, export_mp4, frame_duration, confirm_new, confirm_open, confirm_quit, import_palette, export_palette, import_settings, export_settings, unlock, encrypt, import_brushes };
+const SaveFormat = enum {
+    png,
+    pzdoc,
+    svg,
+    webp,
+    jpg,
+    bmp,
+    tiff,
+    gif,
+    ora,
+    psd,
+    pdn,
+    tga,
+    dds,
+    ppm,
+
+    fn fromPath(path: []const u8) ?SaveFormat {
+        const extension = std.fs.path.extension(path);
+        if (extension.len < 2) return null;
+        if (std.ascii.eqlIgnoreCase(extension, ".jpeg")) return .jpg;
+        if (std.ascii.eqlIgnoreCase(extension, ".tif")) return .tiff;
+        for (std.enums.values(SaveFormat)) |format| if (std.ascii.eqlIgnoreCase(extension[1..], @tagName(format))) return format;
+        return null;
+    }
+};
 const Settings = struct {
     version: u8,
+    default_format: SaveFormat = .png,
     tool: Tool,
     color: u32,
     secondary_color: u32 = palette[1],
@@ -278,6 +307,7 @@ const Action = union(enum) {
     new,
     open,
     save,
+    save_as,
     undo,
     redo,
     add_layer,
@@ -348,6 +378,7 @@ const studio_actions = [_]struct { action: Action, label: Key, icon: icons.Icon 
     .{ .action = .new, .label = .action_new, .icon = .new_document },
     .{ .action = .open, .label = .action_open, .icon = .open },
     .{ .action = .save, .label = .action_save, .icon = .save },
+    .{ .action = .save_as, .label = .action_save_as, .icon = .save_as },
     .{ .action = .undo, .label = .action_undo, .icon = .undo },
     .{ .action = .redo, .label = .action_redo, .icon = .redo },
     .{ .action = .add_layer, .label = .action_add_layer, .icon = .add_layer },
@@ -416,6 +447,11 @@ pub const App = struct {
     dialog_error: ?Key = null,
     path: std.ArrayList(u8) = .empty,
     save_path: std.ArrayList(u8) = .empty,
+    source_path: std.ArrayList(u8) = .empty,
+    default_format: SaveFormat = .png,
+    save_as: bool = false,
+    layer_only: bool = false,
+    paste_generation: usize = 0,
     image: []u32 = &.{},
     image_width: u32 = 0,
     image_height: u32 = 0,
@@ -508,6 +544,7 @@ pub const App = struct {
         allocator.free(self.onion_background);
         self.path.deinit(allocator);
         self.save_path.deinit(allocator);
+        self.source_path.deinit(allocator);
     }
 
     fn tell(self: *App, message: []const u8) void {
@@ -540,6 +577,7 @@ pub const App = struct {
     }
 
     fn refresh(self: *App) void {
+        self.paste_generation +%= 1;
         self.refreshWorkspace();
         self.refreshOnion();
         if (!self.check(api.pz_render(self.context))) return;
@@ -1134,7 +1172,7 @@ pub const App = struct {
     fn dialogMessage(self: *const App) Key {
         return switch (self.dialog) {
             .open => .dialog_open,
-            .save => .dialog_save,
+            .save => if (self.save_as) .action_save_as else .save_project,
             .export_gif => .dialog_export_gif,
             .export_mp4 => .dialog_export_mp4,
             .frame_duration => .dialog_frame_duration,
@@ -1148,15 +1186,38 @@ pub const App = struct {
         };
     }
 
-    const DialogLayout = struct { bounds: Rect, message: Rect, field: Rect, failure: Rect, cancel: Rect, accept: Rect };
+    const DialogLayout = struct {
+        bounds: Rect,
+        message: Rect,
+        field: Rect,
+        failure: Rect,
+        cancel: Rect,
+        accept: Rect,
+
+        fn options(self: DialogLayout) [6]Rect {
+            const left = self.field.left;
+            const top = self.field.bottom() + 5;
+            const half = @divTrunc(self.field.width - 4, 2);
+            const middle = left + half + 4;
+            return .{
+                .{ .left = left, .top = top, .width = half, .height = 34 },
+                .{ .left = middle, .top = top, .width = half, .height = 34 },
+                .{ .left = left, .top = top + 38, .width = 22, .height = 34 },
+                .{ .left = left + 22, .top = top + 38, .width = half - 44, .height = 34 },
+                .{ .left = middle - 26, .top = top + 38, .width = 22, .height = 34 },
+                .{ .left = middle, .top = top + 38, .width = half, .height = 34 },
+            };
+        }
+    };
 
     fn dialogLayout(self: *const App, canvas: anytype, message: []const u8) DialogLayout {
         const width = @max(0, @min(500, canvas.width - 24));
         const text_width = @max(0, width - 32);
-        const path_height: i32 = if (self.dialogHasPath()) 36 else 0;
+        const options = self.dialog == .save and self.save_as;
+        const path_height: i32 = if (options) 113 else if (self.dialogHasPath()) 36 else 0;
         const failure_height: i32 = if (self.dialogHasPath()) 2 * status_line_height else 0;
         const chrome_height = 74;
-        const canvas_top = self.canvasTop();
+        const canvas_top = if (options) @min(self.canvasTop(), self.statusTop() - 268) else self.canvasTop();
         const canvas_height = self.statusTop() - canvas_top - 5;
         const max_lines = @max(0, @divTrunc(canvas_height - chrome_height - path_height - failure_height, dialog_line_height));
         var remaining = message;
@@ -1208,6 +1269,21 @@ pub const App = struct {
             canvas.fill(text_bounds.left + canvas.textWidth(visible) + 1, baseline - 11, 1, 13, theme.accent);
         }
         if (self.dialog_error) |failure| ui.centerWrapped(canvas, layout.failure, status_line_height, canvas.labelText(self.text(failure), Catalog.english(failure)), theme.warning);
+        if (self.dialog == .save and self.save_as) {
+            const format = SaveFormat.fromPath(self.path.items);
+            const labels = [_]?Key{ .save_canvas, .save_layer, null, null, null, if (format == self.default_format) .format_default else .set_default };
+            for (layout.options(), labels, 0..) |area, label, index| {
+                const active = (index == 0 and !self.layer_only) or (index == 1 and self.layer_only) or (index == 5 and format == self.default_format);
+                const hovered = area.contains(self.pointer_x, self.pointer_y);
+                const ink = if (active) theme.accent else theme.text;
+                if (index != 3) ui.card(canvas, area, 7, if (active) theme.active else if (hovered) theme.hover else theme.rail, if (active) theme.active_outline else theme.outline);
+                if (label) |key_id| {
+                    ui.centerWrapped(canvas, area, status_line_height, canvas.labelText(self.text(key_id), Catalog.english(key_id)), ink);
+                } else if (index == 3) {
+                    ui.centerText(canvas, area, if (format) |chosen| @tagName(chosen) else "?", ink);
+                } else icons.draw(canvas, if (index == 2) .previous else .next, area.left + 3, area.top + 9, 16, ink);
+            }
+        }
         const buttons = [_]struct { bounds: Rect, label: Key, primary: bool }{
             .{ .bounds = layout.cancel, .label = .dialog_cancel, .primary = false },
             .{ .bounds = layout.accept, .label = switch (self.dialog) {
@@ -1297,11 +1373,14 @@ pub const App = struct {
                     controls.add(.{ .left = bounds.right() - 138, .top = bounds.top + 8, .width = 29, .height = 28 }, .{ .backup = .import_settings }, .import_settings, .open);
                     controls.add(.{ .left = bounds.right() - 104, .top = bounds.top + 8, .width = 29, .height = 28 }, .{ .backup = .export_settings }, .export_settings, .save);
                 }
-                const actions = if (panel == .history) studio_actions[3..5] else studio_actions[0..3];
+                const actions = if (panel == .history) studio_actions[4..6] else studio_actions[0..4];
                 const row_step: i32 = if (panel == .document) 34 else 37;
                 for (actions, 0..) |entry, index| {
                     const row = @as(i32, @intCast(index)) * row_step;
-                    if (row + 31 <= body.height) controls.add(.{ .left = body.left, .top = body.top + row, .width = body.width, .height = 31 }, entry.action, entry.label, entry.icon);
+                    if (panel == .document and index >= 2) {
+                        const half = @divTrunc(body.width - 4, 2);
+                        controls.add(.{ .left = body.left + (if (index == 2) @as(i32, 0) else half + 4), .top = body.top + 68, .width = half, .height = 31 }, entry.action, entry.label, entry.icon);
+                    } else if (row + 31 <= body.height) controls.add(.{ .left = body.left, .top = body.top + row, .width = body.width, .height = 31 }, entry.action, entry.label, entry.icon);
                 }
             },
             .tools => {
@@ -2104,7 +2183,8 @@ pub const App = struct {
             .hex_apply => self.applyHex(),
             .new => self.newDocument(),
             .open => self.openDialog(),
-            .save => self.saveDialog(),
+            .save => self.saveProject(),
+            .save_as => self.saveDialog(true),
             .undo => self.command("{\"op\":\"undo\"}"),
             .redo => self.command("{\"op\":\"redo\"}"),
             .add_layer => self.command("{\"op\":\"add_layer\"}"),
@@ -2452,6 +2532,22 @@ pub const App = struct {
         const message = self.dialogMessage();
         const layout = self.dialogLayout(canvas, canvas.labelText(self.text(message), Catalog.english(message)));
         if (!self.dialogVisible(layout)) return;
+        if (self.dialog == .save and self.save_as) {
+            for (layout.options(), 0..) |area, index| {
+                if (!area.contains(horizontal, vertical)) continue;
+                self.dialog_error = null;
+                switch (index) {
+                    0, 1 => self.layer_only = index == 1,
+                    2, 3, 4 => self.cycleFormat(index != 2),
+                    5 => self.default_format = SaveFormat.fromPath(self.path.items) orelse {
+                        self.dialog_error = .dialog_extension_required;
+                        return;
+                    },
+                    else => unreachable,
+                }
+                return;
+            }
+        }
         if (layout.cancel.contains(horizontal, vertical)) self.cancelDialog() else if (layout.accept.contains(horizontal, vertical)) self.acceptDialog();
     }
 
@@ -2562,6 +2658,7 @@ pub const App = struct {
         self.command("{\"op\":\"new\",\"width\":800,\"height\":600}");
         self.dirty = false;
         self.save_path.clearRetainingCapacity();
+        self.source_path.clearRetainingCapacity();
         self.pan_x = 0;
         self.pan_y = 0;
     }
@@ -2574,20 +2671,43 @@ pub const App = struct {
         self.path.clearRetainingCapacity();
     }
 
-    fn saveDialog(self: *App) void {
+    fn saveProject(self: *App) void {
+        self.saveDialog(false);
+        if (self.save_path.items.len != 0 and self.dialog_error == null) self.acceptDialog();
+    }
+
+    fn saveDialog(self: *App, as_copy: bool) void {
         self.stopPlayback();
         self.cancelStroke();
         self.dialog_error = null;
         self.dialog = .save;
+        self.save_as = as_copy;
+        self.layer_only = false;
         self.path.clearRetainingCapacity();
-        const saved = self.save_path.items;
-        const extension = std.fs.path.extension(saved);
-        if (saved.len == 0) {
-            self.path.appendSlice(allocator, "untitled.pzdoc") catch {};
-        } else if (self.frame_count > 1 and !std.ascii.eqlIgnoreCase(extension, ".pzdoc")) {
-            self.path.appendSlice(allocator, saved[0 .. saved.len - extension.len]) catch return;
-            self.path.appendSlice(allocator, ".pzdoc") catch {};
-        } else self.path.appendSlice(allocator, saved) catch {};
+        const saved = if (self.save_path.items.len > 0) self.save_path.items else self.source_path.items;
+        if (!as_copy and self.save_path.items.len > 0) {
+            self.path.appendSlice(allocator, saved) catch {
+                self.dialog_error = .dialog_save_failed;
+            };
+            return;
+        }
+        const stem = if (saved.len == 0) "untitled" else saved[0 .. saved.len - std.fs.path.extension(saved).len];
+        const format: SaveFormat = if (as_copy) self.default_format else .pzdoc;
+        self.path.print(allocator, "{s}{s}.{s}", .{ stem, if (as_copy and saved.len != 0) "-copy" else "", @tagName(format) }) catch {
+            self.dialog_error = .dialog_save_failed;
+        };
+    }
+
+    fn cycleFormat(self: *App, forward: bool) void {
+        const formats = std.enums.values(SaveFormat);
+        const index: usize = @backingInt(SaveFormat.fromPath(self.path.items) orelse self.default_format);
+        const next = formats[(index + (if (forward) @as(usize, 1) else formats.len - 1)) % formats.len];
+        const length = self.path.items.len - std.fs.path.extension(self.path.items).len;
+        self.path.ensureTotalCapacity(allocator, length + 1 + @tagName(next).len) catch return;
+        self.path.shrinkRetainingCapacity(length);
+        self.path.appendAssumeCapacity('.');
+        self.path.appendSliceAssumeCapacity(@tagName(next));
+        self.dialog_error = null;
     }
 
     fn exportDialog(self: *App, mp4: bool) void {
@@ -2604,9 +2724,13 @@ pub const App = struct {
     fn load(self: *App, path: []const u8) !void {
         const data = try std.Io.Dir.cwd().readFileAlloc(self.io, path, allocator, .limited(512 * 1024 * 1024));
         defer allocator.free(data);
+        const project = std.mem.startsWith(u8, data, "PZDOC") and SaveFormat.fromPath(path) == .pzdoc;
+        const target = if (project) &self.save_path else &self.source_path;
+        try target.ensureTotalCapacity(allocator, path.len);
         if (api.pz_open(self.context, data.ptr, data.len, 0) == 0) return error.OpenFailed;
         self.save_path.clearRetainingCapacity();
-        try self.save_path.appendSlice(allocator, path);
+        self.source_path.clearRetainingCapacity();
+        target.appendSliceAssumeCapacity(path);
         self.dirty = false;
         self.pan_x = 0;
         self.pan_y = 0;
@@ -2615,27 +2739,43 @@ pub const App = struct {
         self.status_key = .status_opened;
     }
 
-    fn save(self: *App) !void {
+    fn matchesFile(self: *App, other: []const u8) !bool {
+        if (other.len == 0) return false;
+        if (std.mem.eql(u8, self.path.items, other)) return true;
+        const folder = std.Io.Dir.cwd();
+        const destination = folder.statFile(self.io, self.path.items, .{}) catch |err| return if (err == error.FileNotFound) false else err;
+        const original = folder.statFile(self.io, other, .{}) catch |err| return if (err == error.FileNotFound) false else err;
+        return destination.inode == original.inode;
+    }
+
+    fn save(self: *App, overwrite: bool) !void {
         const extension = std.fs.path.extension(self.path.items);
         if (extension.len < 2) return error.MissingExtension;
+        const layer = self.dialog == .save and self.save_as and self.layer_only;
+        const project = !layer and SaveFormat.fromPath(self.path.items) == .pzdoc;
+        if (self.dialog == .save and !self.save_as and !project) return error.ProjectOnly;
+        if (try self.matchesFile(self.source_path.items) or (!project and try self.matchesFile(self.save_path.items))) return error.ProtectedSource;
+        if (project) try self.save_path.ensureTotalCapacity(allocator, self.path.items.len);
         if (self.dialog == .export_gif and !std.ascii.eqlIgnoreCase(extension, ".gif")) return error.MissingExtension;
         if (self.dialog == .export_mp4 and !std.ascii.eqlIgnoreCase(extension, ".mp4")) return error.MissingExtension;
-        if (self.extensions.video_encoder != null and std.ascii.eqlIgnoreCase(extension[1..], self.video_extension)) {
-            try motion.exportWithPlugin(self.io, allocator, self.context, self.path.items, self.frame_delays[0..self.frame_count], self.video_extension, self.extensions.video_encoder.?);
-        } else if (std.ascii.eqlIgnoreCase(extension, ".mp4")) {
-            try motion.exportMp4(self.io, allocator, self.context, self.path.items, self.frame_delays[0..self.frame_count]);
-        } else {
-            if (api.pz_encode(self.context, extension.ptr + 1, extension.len - 1) == 0) return error.EncodeFailed;
-            var length: usize = 0;
-            const data = api.pz_result(self.context, &length);
-            var atomic = try std.Io.Dir.cwd().createFileAtomic(self.io, self.path.items, .{ .replace = true });
-            defer atomic.deinit(self.io);
-            try atomic.file.writeStreamingAll(self.io, data[0..length]);
-            try atomic.replace(self.io);
+        const replace = overwrite or (self.dialog == .save and !self.save_as and std.mem.eql(u8, self.path.items, self.save_path.items));
+        if (!replace) {
+            if (std.Io.Dir.cwd().statFile(self.io, self.path.items, .{})) |_| return error.ConfirmReplace else |err| if (err != error.FileNotFound) return err;
         }
-        if (std.ascii.eqlIgnoreCase(extension, ".pzdoc")) {
+        if (!project and !layer and self.extensions.video_encoder != null and std.ascii.eqlIgnoreCase(extension[1..], self.video_extension)) {
+            motion.exportWithPlugin(self.io, allocator, self.context, self.path.items, self.frame_delays[0..self.frame_count], self.video_extension, self.extensions.video_encoder.?, replace) catch |err| return if (err == error.PathAlreadyExists) error.ConfirmReplace else err;
+        } else if (!layer and std.ascii.eqlIgnoreCase(extension, ".mp4")) {
+            motion.exportMp4(self.io, allocator, self.context, self.path.items, self.frame_delays[0..self.frame_count], replace) catch |err| return if (err == error.PathAlreadyExists) error.ConfirmReplace else err;
+        } else {
+            const encode = if (layer) &api.pz_encode_layer else &api.pz_encode;
+            if (encode(self.context, extension.ptr + 1, extension.len - 1) == 0) return error.EncodeFailed;
+            var length: usize = 0;
+            const data = api.pz_result(self.context, &length) orelse return error.EncodeFailed;
+            preferences.writeAtomic(self.io, self.path.items, data[0..length], replace) catch |err| return if (err == error.PathAlreadyExists) error.ConfirmReplace else err;
+        }
+        if (project) {
             self.save_path.clearRetainingCapacity();
-            try self.save_path.appendSlice(allocator, self.path.items);
+            self.save_path.appendSliceAssumeCapacity(self.path.items);
             self.dirty = false;
             self.status_key = .status_saved;
         } else self.status_key = .status_exported;
@@ -2657,6 +2797,7 @@ pub const App = struct {
         }
         return std.json.Stringify.valueAlloc(allocator, Settings{
             .version = 1,
+            .default_format = self.default_format,
             .tool = self.tool,
             .color = self.mouseColor(false),
             .secondary_color = self.mouseColor(true),
@@ -2688,6 +2829,7 @@ pub const App = struct {
         var favorites: preferences.Swatches = .{};
         for (value.favorites.colors[0..value.favorites.len]) |color| _ = try favorites.add(color);
         self.tool = value.tool;
+        self.default_format = value.default_format;
         self.editing_right = false;
         self.hsv = .{};
         self.setColor(value.color);
@@ -2775,6 +2917,7 @@ pub const App = struct {
     }
 
     fn acceptDialog(self: *App) void {
+        const overwrite = self.dialog_error == .confirm_replace;
         self.dialog_error = null;
         switch (self.dialog) {
             .import_brushes => {
@@ -2828,11 +2971,14 @@ pub const App = struct {
                 self.cancelDialog();
             },
             .save, .export_gif, .export_mp4 => {
-                self.save() catch |err| {
+                self.save(overwrite) catch |err| {
                     self.dialog_error = switch (err) {
+                        error.ConfirmReplace => .confirm_replace,
                         error.MissingFfmpeg => .dialog_missing_ffmpeg,
                         error.Mp4EncodeFailed => .dialog_mp4_failed,
                         error.MissingExtension => .dialog_extension_required,
+                        error.ProjectOnly => .save_project,
+                        error.ProtectedSource => .protected_source,
                         else => .dialog_save_failed,
                     };
                     return;
@@ -2854,7 +3000,32 @@ pub const App = struct {
         }
     }
 
+    pub fn clipboardReady(self: *const App) bool {
+        return self.dialog == .none and !self.hex_editing and !self.dragging and !self.radial_open and !self.panning and self.color_drag == null;
+    }
+
+    pub fn copyImage(self: *App) ?[]const u8 {
+        if (!self.clipboardReady() or !self.check(api.pz_copy_png(self.context))) return null;
+        var length: usize = 0;
+        const data = api.pz_result(self.context, &length) orelse return null;
+        return data[0..length];
+    }
+
+    pub fn pasteImage(self: *App, data: []const u8) bool {
+        if (!self.clipboardReady()) return false;
+        self.stopPlayback();
+        if (!self.check(api.pz_paste_image(self.context, data.ptr, data.len))) return false;
+        self.dirty = true;
+        self.refresh();
+        self.status_key = .status_pasted;
+        return true;
+    }
+
     pub fn key(self: *App, key_code: u32, control: bool) void {
+        self.keyWithShift(key_code, control, false);
+    }
+
+    pub fn keyWithShift(self: *App, key_code: u32, control: bool, shift: bool) void {
         if (self.panning and key_code != 27) return;
         if (self.dialog == .market) {
             if (key_code == 27) {
@@ -2887,7 +3058,10 @@ pub const App = struct {
                 if (key_code == 13) self.acceptDialog();
                 return;
             }
-            if (control and key_code == 'A' and self.dialogHasPath()) self.path.clearRetainingCapacity();
+            if (control and key_code == 'A' and self.dialogHasPath()) {
+                self.path.clearRetainingCapacity();
+                self.dialog_error = null;
+            }
             if (key_code == 8 and self.dialogHasPath() and self.path.items.len != 0) {
                 var start = self.path.items.len - 1;
                 while (start > 0 and self.path.items[start] & 0xc0 == 0x80) start -= 1;
@@ -2945,7 +3119,7 @@ pub const App = struct {
             switch (key_code) {
                 'N' => self.newDocument(),
                 'O' => self.openDialog(),
-                'S' => self.saveDialog(),
+                'S' => if (shift) self.saveDialog(true) else self.saveProject(),
                 'Z' => self.command("{\"op\":\"undo\"}"),
                 'Y' => self.command("{\"op\":\"redo\"}"),
                 'D' => self.activate(.deselect),
@@ -3122,7 +3296,7 @@ fn smokeExtensions(app: *App, path: []const u8, output: []const u8) !void {
     if (!app.dirty or testPixel(app, 20, 20) == testPixel(app, 0, 0) or testPixel(app, 23, 20) != testPixel(app, 0, 0)) return error.SmokePluginBrushFailed;
     app.video_extension = "y4m";
     try app.path.appendSlice(allocator, output);
-    try app.save();
+    try app.save(false);
     const folder = std.Io.Dir.cwd();
     const encoded = try folder.readFileAlloc(app.io, output, allocator, .limited(500_000));
     defer allocator.free(encoded);
@@ -3131,7 +3305,7 @@ fn smokeExtensions(app: *App, path: []const u8, output: []const u8) !void {
     app.command("{\"op\":\"add_frame\"}");
     if (app.frame_count != 2) return error.SmokeVideoMissingFrame;
     app.frame_delays[1] = 12;
-    if (app.save()) |_| return error.SmokeVideoAcceptedUnevenTiming else |err| {
+    if (app.save(true)) |_| return error.SmokeVideoAcceptedUnevenTiming else |err| {
         if (err != error.PluginCallFailed) return err;
     }
     const preserved = try folder.readFileAlloc(app.io, output, allocator, .limited(500_000));
@@ -3364,6 +3538,7 @@ test "settings dialog protects backups and restores workspace across starts" {
     app.setColor(0x131415ff);
     app.editColor(true);
     app.color_mode = .hsv;
+    app.default_format = .webp;
     app.setColor(0x891234aa);
     _ = try app.favorites.add(app.color);
     app.zoom = 2;
@@ -3382,6 +3557,7 @@ test "settings dialog protects backups and restores workspace across starts" {
     try std.testing.expectEqual(app.color, reopened.color);
     try std.testing.expectEqual(0x131415ff, reopened.mouseColor(false));
     try std.testing.expect(reopened.editing_right and reopened.color_mode == .hsv);
+    try std.testing.expectEqual(SaveFormat.webp, reopened.default_format);
     try std.testing.expectEqual(app.tool, reopened.tool);
     try std.testing.expect(reopened.timeline_open and reopened.parked.contains(.colors));
     try std.testing.expectEqual(0, reopened.market.token.len);
@@ -3423,6 +3599,100 @@ test "settings dialog protects backups and restores workspace across starts" {
     try std.testing.expectEqualSlices(u8, &@as([128]u8, @splat(0)), &app.password);
 }
 
+test "project saves and single layer exports have independent destinations and dirty state" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    var directory = std.testing.tmpDir(.{});
+    defer directory.cleanup();
+    var absolute: [std.fs.max_path_bytes]u8 = undefined;
+    const length = try directory.dir.realPath(app.io, &absolute);
+    const project = try std.fs.path.join(allocator, &.{ absolute[0..length], "my art.pzdoc" });
+    defer allocator.free(project);
+    app.command("{\"op\":\"new\",\"width\":16,\"height\":16}");
+    app.command("{\"op\":\"rectangle\",\"right\":16,\"bottom\":16,\"filled\":true,\"color\":\"#ff0000\"}");
+    app.key('S', true);
+    try std.testing.expect(!app.save_as and app.dialog == .save);
+    app.key('A', true);
+    try app.path.appendSlice(allocator, project);
+    app.key(13, false);
+    try std.testing.expect(!app.dirty and app.dialog == .none);
+    try std.testing.expectEqualStrings(project, app.save_path.items);
+    app.activate(.add_layer);
+    app.command("{\"op\":\"rectangle\",\"right\":4,\"bottom\":4,\"filled\":true,\"color\":\"#3366cc80\"}");
+    app.keyWithShift('S', true, true);
+    try std.testing.expect(app.save_as and !app.layer_only and !app.clipboardReady());
+    const canvas: DialogTestCanvas = .{};
+    app.resize(canvas.width, canvas.height);
+    app.mode = .studio;
+    const layout = app.dialogLayout(canvas, app.text(app.dialogMessage()));
+    const options = layout.options();
+    try std.testing.expect(app.dialogVisible(layout) and layout.bounds.top >= 0);
+    for (options, 0..) |item, index| {
+        try std.testing.expect(item.top >= layout.field.bottom() and item.bottom() <= layout.failure.top);
+        for (options[0..index]) |previous| try std.testing.expect(!previous.overlaps(item));
+    }
+    app.dialogClick(canvas, options[1].left, options[1].top);
+    app.dialogClick(canvas, options[4].left, options[4].top);
+    try std.testing.expect(app.layer_only and SaveFormat.fromPath(app.path.items) == .pzdoc and app.default_format == .png);
+    app.dialogClick(canvas, options[5].left, options[5].top);
+    try std.testing.expectEqual(SaveFormat.pzdoc, app.default_format);
+    const layer = try allocator.dupe(u8, app.path.items);
+    defer allocator.free(layer);
+    app.dialogClick(canvas, layout.accept.left, layout.accept.top);
+    try std.testing.expect(app.dirty and app.dialog == .none);
+    var opened = try App.init(std.testing.io);
+    defer opened.deinit();
+    try opened.load(layer);
+    try std.testing.expectEqual(1, opened.layer_count);
+    var sample: u32 = undefined;
+    try std.testing.expectEqual(1, api.pz_sample_active_rgba(opened.context, 8, 8, &sample));
+    try std.testing.expectEqual(0, sample);
+    try std.testing.expectEqual(1, api.pz_sample_active_rgba(opened.context, 2, 2, &sample));
+    try std.testing.expectEqual(0x3366cc80, sample);
+    app.activate(.save_as);
+    try std.testing.expectEqualStrings(layer, app.path.items);
+    app.layer_only = true;
+    app.key('A', true);
+    try app.path.appendSlice(allocator, project);
+    app.key(13, false);
+    try std.testing.expect(app.dialog_error == .protected_source and app.dirty);
+    try opened.load(project);
+    try std.testing.expectEqual(1, opened.layer_count);
+    app.key(27, false);
+    app.key('S', true);
+    try std.testing.expect(!app.dirty and app.dialog == .none);
+    try opened.load(project);
+    try std.testing.expectEqual(2, opened.layer_count);
+    try std.testing.expectEqualStrings(project, opened.save_path.items);
+}
+
+test "system PNG clipboard targets only the active layer and undo restores it" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.command("{\"op\":\"new\",\"width\":16,\"height\":16}");
+    app.command("{\"op\":\"rectangle\",\"right\":16,\"bottom\":16,\"filled\":true,\"color\":\"#ff0000\"}");
+    app.activate(.add_layer);
+    app.command("{\"op\":\"rectangle\",\"right\":4,\"bottom\":4,\"filled\":true,\"color\":\"#3366cc80\"}");
+    const png = try allocator.dupe(u8, app.copyImage() orelse return error.CopyFailed);
+    defer allocator.free(png);
+    app.activate(.add_layer);
+    app.dirty = false;
+    try std.testing.expect(!app.pasteImage(png[0..10]) and !app.dirty);
+    try std.testing.expect(app.pasteImage(png) and app.dirty);
+    try std.testing.expectEqual(3, app.layer_count);
+    var sample: u32 = undefined;
+    try std.testing.expectEqual(1, api.pz_sample_active_rgba(app.context, 8, 8, &sample));
+    try std.testing.expectEqual(0, sample);
+    try std.testing.expectEqual(1, api.pz_sample_active_rgba(app.context, 2, 2, &sample));
+    try std.testing.expectEqual(0x3366cc80, sample);
+    app.key('Z', true);
+    try std.testing.expectEqual(1, api.pz_sample_active_rgba(app.context, 2, 2, &sample));
+    try std.testing.expectEqual(0, sample);
+    app.selectLayerIndex(0);
+    try std.testing.expectEqual(1, api.pz_sample_active_rgba(app.context, 2, 2, &sample));
+    try std.testing.expectEqual(0xff0000ff, sample);
+}
+
 test "native SVG open, vector fill, export and undo retain source markup" {
     const source = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 40\"><path id=\"sample\" d=\"M4 4H30V30H4Z\"/><text>Keep me</text></svg>";
     var app = try App.init(std.testing.io);
@@ -3441,18 +3711,36 @@ test "native SVG open, vector fill, export and undo retain source markup" {
     app.setColor(0x3366ccff);
     app.down(app.imageLeft() + 10, app.imageTop() + 10);
     app.up(app.imageLeft() + 10, app.imageTop() + 10);
-    app.saveDialog();
+    app.default_format = .svg;
+    app.keyWithShift('S', true, true);
+    const copy_path = try allocator.dupe(u8, app.path.items);
+    defer allocator.free(copy_path);
     app.key(13, false);
     try std.testing.expectEqual(Dialog.none, app.dialog);
-    const exported = try preferences.read(app.io, path);
+    const exported = try preferences.read(app.io, copy_path);
     defer allocator.free(exported);
     try std.testing.expectEqualStrings("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 40\"><path fill=\"#3366CC\" id=\"sample\" d=\"M4 4H30V30H4Z\"/><text>Keep me</text></svg>", exported);
     app.key('Z', true);
-    app.saveDialog();
+    app.activate(.save_as);
     app.key(13, false);
-    const undone = try preferences.read(app.io, path);
+    try std.testing.expect(app.dialog_error == .confirm_replace);
+    app.key(13, false);
+    const undone = try preferences.read(app.io, copy_path);
     defer allocator.free(undone);
     try std.testing.expectEqualStrings(source, undone);
+    app.selectLayerIndex(0);
+    try std.testing.expectEqual(1, api.pz_encode_layer(app.context, "svg", 3));
+    var svg_length: usize = 0;
+    const vector_only = api.pz_result(app.context, &svg_length) orelse return error.EncodeFailed;
+    try std.testing.expectEqualStrings(source, vector_only[0..svg_length]);
+    app.activate(.save_as);
+    app.key('A', true);
+    try app.path.appendSlice(allocator, path);
+    app.key(13, false);
+    try std.testing.expect(app.dialog_error == .protected_source);
+    const original = try preferences.read(app.io, path);
+    defer allocator.free(original);
+    try std.testing.expectEqualStrings(source, original);
 }
 
 test "timeline export buttons accept paths with spaces and write real animated files" {
@@ -4235,7 +4523,7 @@ test "window layout keeps all controls and hints apart at supported boundary siz
                     const controls = app.panelControls(bounds);
                     const count: usize = switch (panel) {
                         .layers => 19,
-                        .document => 7,
+                        .document => 8,
                         .history => 4,
                         .tools => 23,
                         .colors => if (bounds.height < full_palette_height) 20 else 23,
