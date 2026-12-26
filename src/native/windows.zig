@@ -2,6 +2,7 @@ const std = @import("std");
 const win = @import("win32");
 const ui = @import("ui.zig");
 const input = @import("input.zig");
+const access = @import("windows_access.zig");
 var window_dpi: u32 = 96;
 const codec = @import("paintz").codec;
 const clipboard_allocator = std.heap.page_allocator;
@@ -216,6 +217,9 @@ pub fn preferredLocale(_: *const std.process.Environ.Map, buffer: []u8) []const 
 }
 
 pub fn run(app: anytype, smoke: bool) !void {
+    const Access = access.Provider(@TypeOf(app), Canvas);
+    const initialized = win.CoInitialize(null) >= 0;
+    defer if (initialized) win.CoUninitialize();
     _ = win.SetProcessDpiAwarenessContext(@ptrFromInt(@as(usize, @bitCast(@as(isize, -4)))));
     const Handler = struct {
         var instance: @TypeOf(app) = undefined;
@@ -331,12 +335,18 @@ pub fn run(app: anytype, smoke: bool) !void {
         fn procedure(window: win.HWND, message: win.UINT, wparam: win.WPARAM, lparam: win.LPARAM) callconv(.winapi) win.LRESULT {
             var present_stroke_start = false;
             switch (message) {
+                win.WM_GETOBJECT => {
+                    if (@as(i32, @truncate(lparam)) == win.OBJID_CLIENT) return Access.getObject(wparam);
+                    return win.DefWindowProcW(window, message, wparam, lparam);
+                },
+                win.WM_SETFOCUS => Access.notify(true),
                 win.WM_CLOSE => {
                     instance.close();
                     if (instance.quit) _ = win.DestroyWindow(window) else _ = win.InvalidateRect(window, null, 0);
                     return 0;
                 },
                 win.WM_DESTROY => {
+                    Access.detach();
                     releaseBackbuffer();
                     win.PostQuitMessage(0);
                     return 0;
@@ -508,6 +518,10 @@ pub fn run(app: anytype, smoke: bool) !void {
                 if (win.GetCapture() != window) _ = win.SetCapture(window);
             } else if (win.GetCapture() == window) _ = win.ReleaseCapture();
             updatePanelTimer(window);
+            switch (message) {
+                win.WM_KEYDOWN, win.WM_LBUTTONDOWN, win.WM_LBUTTONUP, win.WM_RBUTTONDOWN, win.WM_POINTERDOWN, win.WM_POINTERUP => Access.notify(false),
+                else => {},
+            }
             if (instance.quit) {
                 _ = win.DestroyWindow(window);
             } else {
@@ -547,6 +561,8 @@ pub fn run(app: anytype, smoke: bool) !void {
     title_buffer[title_length] = 0;
     const window = win.CreateWindowExW(0, name, @ptrCast(&title_buffer), win.WS_OVERLAPPEDWINDOW, win.CW_USEDEFAULT, win.CW_USEDEFAULT, 1100, 820, null, null, module, null) orelse return error.CreateWindowFailed;
     window_dpi = if (smoke) 96 else @max(96, win.GetDpiForWindow(window));
+    if (initialized) Access.attach(window, app, Handler.font, &window_dpi);
+    defer Access.detach();
     const dark: win.BOOL = 1;
     if (win.DwmSetWindowAttribute(window, 20, &dark, @sizeOf(win.BOOL)) != 0) _ = win.DwmSetWindowAttribute(window, 19, &dark, @sizeOf(win.BOOL));
     const caption = Canvas.nativeColor(ui.color.rail);
@@ -559,6 +575,8 @@ pub fn run(app: anytype, smoke: bool) !void {
         if (!Handler.painted) return error.PaintSmokeFailed;
         if (app.dialog != .market) return error.MarketSmokeFailed;
         _ = win.SendMessageW(window, win.WM_KEYDOWN, win.VK_ESCAPE, 0);
+        _ = win.SendMessageW(window, win.WM_KEYDOWN, win.VK_TAB, 0);
+        try access.checkFocus(window);
         const button_point = (20 << 16) | 24;
         Handler.painted = false;
         _ = win.SendMessageW(window, win.WM_LBUTTONDOWN, win.MK_LBUTTON, button_point);

@@ -2,6 +2,7 @@ const std = @import("std");
 const abi = @import("plugin_abi");
 const host = @import("plugin_host");
 const ui = @import("ui.zig");
+const motion = @import("motion.zig");
 
 pub const default_theme: abi.ThemePalette = .{
     .backdrop = ui.color.backdrop,
@@ -21,7 +22,7 @@ pub const default_theme: abi.ThemePalette = .{
 pub const Runtime = struct {
     brush: ?host.LoadedExtension = null,
     layout: ?host.LoadedExtension = null,
-    video_encoder: ?host.LoadedExtension = null,
+    video_encoder: ?motion.Encoder = null,
     controls: ?host.LoadedExtension = null,
     stroke_filter: ?host.LoadedExtension = null,
     command: ?host.LoadedExtension = null,
@@ -44,6 +45,12 @@ pub const Runtime = struct {
     }
 
     pub fn load(self: *Runtime, io: std.Io, allocator: std.mem.Allocator, path: []const u8, kind: abi.ExtensionKind) !void {
+        if (kind == .video_encoder) {
+            const encoder = try motion.Encoder.init(io, path);
+            if (self.video_encoder) |*previous| previous.deinit();
+            self.video_encoder = encoder;
+            return;
+        }
         var loaded = try host.loadExtension(io, allocator, path, kind);
         errdefer loaded.deinit();
         switch (kind) {
@@ -58,11 +65,11 @@ pub const Runtime = struct {
                 if (self.image_format) |*previous| previous.deinit();
                 self.image_format = loaded;
             },
-            .brush, .layout, .video_encoder, .controls, .stroke_filter => {
+            .video_encoder => unreachable,
+            .brush, .layout, .controls, .stroke_filter => {
                 const slot = switch (kind) {
                     .brush => &self.brush,
                     .layout => &self.layout,
-                    .video_encoder => &self.video_encoder,
                     .controls => &self.controls,
                     .stroke_filter => &self.stroke_filter,
                     else => unreachable,

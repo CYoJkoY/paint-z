@@ -3,3 +3,4 @@
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <wincred.h>
+#include <oleacc.h>

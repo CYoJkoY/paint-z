@@ -50,9 +50,10 @@ name. It refreshes devices on hierarchy changes and selects core mouse events
 only as a fallback. Windows follows per-window DPI. X11 uses optional XRender
 to scale the backing pixmap to the startup Xft.dpi setting and maps pointer
 positions back to logical units. X11 labels use an optional fontset with an English fallback;
-Windows uses UTF-16 GDI text. Focused controls show an outline and keyboard
-navigation is available, but a complete assistive-technology accessibility tree
-remains unsupported. New UI tools should call core APIs rather than
+Windows uses UTF-16 GDI text. Keyboard navigation and the Windows MSAA provider
+share focus targets identified by action and owning panel. The provider exposes
+names, roles, state and screen bounds, not input values. X11 supports keyboard
+navigation but not AT-SPI. New UI tools should call core APIs rather than
 reimplement editing behavior in a platform adapter.
 
 ## Build targets
@@ -149,13 +150,19 @@ stroke input, numeric commands and image codecs. `src/plugin_host.zig`
 validates category/version/size and copies bounded responses into host-owned
 values. `src/native/extensions.zig` binds explicit local library paths to
 workspace extension slots. It copies theme, font and wheel data at startup,
-keeping brush, layout, encoder, control, command, image and stroke filter instances live for
+keeping brush, layout, control, command, image and stroke filter instances live for
 later callbacks. The optional filter adjusts ordinary brush input before
 path smoothing; failure passes the original point through. Brush
 responses modulate the pressure of smoothed stroke samples, layout responses
 set bounded canvas insets, and wheel IDs map to existing editor actions.
-Animation export streams encoder responses to an atomic output file; the
-existing FFmpeg route handles MP4 when no encoder overrides it. The reference
+The video slot stores an absolute library path and SHA-256 digest instead of a
+live instance. Each export starts a fresh `--encoder-worker` process that
+checks the digest before loading the existing encoder ABI. The parent streams
+frame delays and RGBA pixels to stdin and directs stdout to an atomic file.
+It publishes only nonempty output after success, sync and a cancellation check.
+Cancellation requests worker termination. This isolates faults, not permissions;
+other extension slots may still load the same library in the editor.
+The existing FFmpeg route handles MP4 when no encoder overrides it. The reference
 library implements a grayscale Y4M encoder and needs no external encoder.
 See [Native Zig plugins](PLUGINS.md) for payloads, ownership, lifecycle and
 build and activation steps.
