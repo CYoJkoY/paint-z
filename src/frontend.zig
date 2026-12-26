@@ -376,7 +376,11 @@ pub const Session = struct {
                 switch (command.op) {
                     .select_rectangle, .select_ellipse => try selection.rectangle(bounds, command.op == .select_ellipse),
                     .select_lasso => try selection.polygon(command.points),
-                    .select_wand => try selection.wand(document.activePixels().*, command.horizontal, command.vertical, command.tolerance, command.contiguous),
+                    .select_wand => {
+                        var merged = if (command.sample_merged) try document.composite() else null;
+                        defer if (merged) |*pixels| pixels.deinit();
+                        try selection.wand(merged orelse document.activePixels().*, command.horizontal, command.vertical, command.tolerance, command.contiguous);
+                    },
                     .select_all => try selection.mask.fill(.white),
                     else => unreachable,
                 }
