@@ -1,4 +1,5 @@
 const std = @import("std");
+const windows = @import("builtin").os.tag == .windows;
 const api = @import("paint_z_api");
 const abi = @import("plugin_abi");
 const host = @import("plugin_host");
@@ -72,7 +73,7 @@ pub fn exportMp4(io: std.Io, allocator: std.mem.Allocator, context: *api.pz_cont
     var output = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
     defer output.deinit(io);
     var encoder = std.process.spawn(io, .{
-        .argv = &.{ "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", size, "-framerate", "100", "-i", "pipe:0", "-vf", filter, "-fps_mode", "passthrough", "-enc_time_base", "1:100", "-c:v", "libx264", "-bf", "0", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1" },
+        .argv = &.{ if (windows) "ffmpeg.exe" else "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", size, "-framerate", "100", "-i", "pipe:0", "-vf", filter, "-fps_mode", "passthrough", "-enc_time_base", "1:100", "-c:v", "libx264", "-bf", "0", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1" },
         .stdin = .pipe,
         .stdout = .{ .file = output.file },
         .stderr = .ignore,
@@ -87,7 +88,9 @@ pub fn exportMp4(io: std.Io, allocator: std.mem.Allocator, context: *api.pz_cont
     for (delays, 0..) |delay, frame| {
         if (api.pz_render_frame(context, frame) == 0) return error.FrameRenderFailed;
         var length: usize = 0;
-        const data = api.pz_result(context, &length)[0..length];
+        const pixels = api.pz_result(context, &length) orelse return error.FrameRenderFailed;
+        if (length != row.len * api.pz_height(context)) return error.FrameRenderFailed;
+        const data = pixels[0..length];
         const repeat: usize = if (frame == delays.len - 1 and delay > 1) 2 else 1;
         for (0..repeat) |_| {
             var offset: usize = 0;
@@ -134,7 +137,7 @@ test "MP4 exports variable frame timing and pads odd canvas dimensions when FFmp
         error.MissingFfmpeg => return error.SkipZigTest,
         else => return err,
     };
-    const probe = std.process.run(allocator, io, .{ .argv = &.{ "ffprobe", "-v", "error", "-show_entries", "stream=codec_name,width,height,duration", "-of", "default=nw=1", path } }) catch |err| switch (err) {
+    const probe = std.process.run(allocator, io, .{ .argv = &.{ if (windows) "ffprobe.exe" else "ffprobe", "-v", "error", "-show_entries", "stream=codec_name,width,height,duration", "-of", "default=nw=1", path } }) catch |err| switch (err) {
         error.FileNotFound => return error.SkipZigTest,
         else => return err,
     };

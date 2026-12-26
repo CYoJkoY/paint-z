@@ -266,7 +266,7 @@ pub fn run(app: anytype, smoke: bool) !void {
                 win.WM_LBUTTONDOWN => {
                     if (instance.dialog == .none) {
                         const was_dragging = instance.dragging;
-                        instance.down(coordinate(lparam, 0), coordinate(lparam, 16));
+                        instance.pointerDown(wparam & win.MK_CONTROL != 0, coordinate(lparam, 0), coordinate(lparam, 16));
                         present_stroke_start = !was_dragging and instance.dragging and instance.tool.freehand();
                     } else {
                         const dc = win.GetDC(window);
@@ -405,6 +405,16 @@ pub fn run(app: anytype, smoke: bool) !void {
         _ = win.SendMessageW(window, win.WM_KEYDOWN, win.VK_ESCAPE, 0);
         try Handler.checkMouse(window);
         try Handler.checkStroke(window);
+        _ = win.SendMessageW(window, win.WM_KEYDOWN, 'T', 0);
+        for ([_]i32{ 6, 7 }) |column| {
+            const point = ((app.viewport_height - 26 - 116 + 60) << 16) | (12 + @divTrunc(app.viewport_width - 12, 8) * column);
+            _ = win.SendMessageW(window, win.WM_LBUTTONDOWN, win.MK_LBUTTON, point);
+            _ = win.SendMessageW(window, win.WM_LBUTTONUP, 0, point);
+            _ = win.UpdateWindow(window);
+            if (app.dialog != .export_gif and app.dialog != .export_mp4) return error.ExportSmokeFailed;
+            _ = win.SendMessageW(window, win.WM_KEYDOWN, win.VK_ESCAPE, 0);
+        }
+        _ = win.SendMessageW(window, win.WM_KEYDOWN, 'T', 0);
         var minimum: win.RECT = .{ .left = 0, .top = 0, .right = ui.min_window_width, .bottom = ui.min_window_height };
         _ = win.AdjustWindowRectEx(&minimum, win.WS_OVERLAPPEDWINDOW, 0, 0);
         if (win.SetWindowPos(window, null, 0, 0, minimum.right - minimum.left, minimum.bottom - minimum.top, win.SWP_NOMOVE | win.SWP_NOZORDER | win.SWP_NOACTIVATE) == 0) return error.ResizeSmokeFailed;

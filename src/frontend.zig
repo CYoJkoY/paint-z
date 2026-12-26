@@ -332,7 +332,12 @@ pub const Session = struct {
             .new, .undo, .redo, .copy, .select_frame => unreachable,
             .stroke, .pencil, .erase, .line => try core.tools.stroke(try document.editablePixels(), command.points, brush),
             .rectangle, .ellipse => try core.tools.shape(try document.editablePixels(), bounds, if (command.op == .rectangle) .rectangle else .ellipse, command.filled, brush),
-            .flood => _ = try core.tools.floodFill(try document.editablePixels(), command.horizontal, command.vertical, brush, command.tolerance),
+            .flood => {
+                if (document.vector != null and document.layers.items[document.active].id == document.vector.?.layer_id) {
+                    if (mask != null) return error.VectorSelectionUnsupported;
+                    try core.formats.vector.recolor(document, command.horizontal, command.vertical, brush.color);
+                } else _ = try core.tools.floodFill(try document.editablePixels(), command.horizontal, command.vertical, brush, command.tolerance);
+            },
             .gradient => {
                 const stops: []const core.tools.GradientStop = if (command.gradient_stops.len != 0) command.gradient_stops else &.{
                     .{ .position = 0, .color = brush.color },
@@ -377,9 +382,9 @@ pub const Session = struct {
                     .select_rectangle, .select_ellipse => try selection.rectangle(bounds, command.op == .select_ellipse),
                     .select_lasso => try selection.polygon(command.points),
                     .select_wand => {
-                        var merged = if (command.sample_merged) try document.composite() else null;
-                        defer if (merged) |*pixels| pixels.deinit();
-                        try selection.wand(merged orelse document.activePixels().*, command.horizontal, command.vertical, command.tolerance, command.contiguous);
+                        var source = try document.samplingSurface(command.sample_merged);
+                        defer source.deinit();
+                        try selection.wand(source, command.horizontal, command.vertical, command.tolerance, command.contiguous);
                     },
                     .select_all => try selection.mask.fill(.white),
                     else => unreachable,

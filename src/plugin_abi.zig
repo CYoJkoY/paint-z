@@ -80,6 +80,8 @@ pub const RadialAction = enum(u32) {
     undo = 7,
     colors = 8,
     pencil = 9,
+    wand = 10,
+    eyedropper = 11,
 };
 pub const RadialItem = extern struct { action_id: u32, icon_id: u32, label_length: u8, label: [radial_label_capacity]u8 };
 pub const RadialMenu = extern struct { count: u8, items: [radial_menu_max_items]RadialItem };

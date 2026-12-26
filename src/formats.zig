@@ -6,6 +6,7 @@ const codec = @import("codec.zig");
 const pdn = @import("pdn_format.zig");
 const psd = @import("psd_format.zig");
 const gif = @import("gif.zig");
+pub const vector = @import("svg.zig");
 
 fn gifDocument(allocator: std.mem.Allocator, animation: *const gif.Animation) !Document {
     const frames = animation.frames.items;
@@ -29,6 +30,7 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) !Document {
     if (std.mem.startsWith(u8, bytes, "PDN3")) return pdn.decode(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, "8BPS")) return psd.decode(allocator, bytes);
     if (std.mem.startsWith(u8, bytes, "PK")) return ora.decode(allocator, bytes);
+    if (std.mem.startsWith(u8, vector.trimmed(bytes), "<") and std.mem.indexOf(u8, bytes, "<svg") != null) return vector.decode(allocator, bytes);
     if (gif.isGif(bytes)) {
         var animation = try gif.decodeAnimation(allocator, bytes);
         defer animation.deinit(allocator);
@@ -44,6 +46,7 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) !Document {
 
 pub fn encode(allocator: std.mem.Allocator, document: Document, path: []const u8) ![]u8 {
     const extension = std.fs.path.extension(path);
+    if (std.ascii.eqlIgnoreCase(extension, ".svg")) return vector.encode(allocator, document);
     if (std.ascii.eqlIgnoreCase(extension, ".pzdoc")) return project.encode(allocator, document);
     const is_psd = std.ascii.eqlIgnoreCase(extension, ".psd");
     const is_pdn = std.ascii.eqlIgnoreCase(extension, ".pdn");
@@ -84,7 +87,7 @@ test "document format dispatch preserves layers and rejects unknown outputs" {
     try std.testing.expectError(error.UnsupportedOutput, encode(std.testing.allocator, document, "test.unknown"));
 }
 
-test "SVG cannot silently round-trip through the raster document dispatcher" {
+test "SVG retains source nodes, edits fills and reopens its paint across project saves" {
     const svg =
         \\<?xml version="1.0" encoding="UTF-8"?>
         \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12">
@@ -95,11 +98,77 @@ test "SVG cannot silently round-trip through the raster document dispatcher" {
     ;
     const root = svg[std.mem.indexOfScalarPos(u8, svg, 1, '<').?..];
     for ([_][]const u8{ svg, root, "\xef\xbb\xbf \n" ++ svg }) |bytes| {
-        try std.testing.expectError(error.UnsupportedXml, decode(std.testing.allocator, bytes));
+        const allocator = std.testing.allocator;
+        var original = try decode(allocator, bytes);
+        defer original.deinit();
+        const unchanged = try encode(allocator, original, "vector.svg");
+        defer allocator.free(unchanged);
+        try std.testing.expectEqualSlices(u8, bytes, unchanged);
+        var document = try original.clone();
+        defer document.deinit();
+        try vector.recolor(&document, 2, 2, .white);
+        try std.testing.expectEqual(255, document.layers.items[0].pixels.get(2, 2).red);
+        try std.testing.expectEqualSlices(u8, bytes, original.vector.?.bytes);
+        try document.activePixels().set(11, 11, .black);
+        const project_bytes = try encode(allocator, document, "vector.pzdoc");
+        defer allocator.free(project_bytes);
+        var restored = try decode(allocator, project_bytes);
+        defer restored.deinit();
+        const output = try encode(allocator, restored, "vector.SVG");
+        defer allocator.free(output);
+        for ([_][]const u8{ "<linearGradient", "<text", "translate(1 1)", "fill=\"#FFFFFF\"", "data:image/png;base64," }) |part| try std.testing.expect(std.mem.indexOf(u8, output, part) != null);
+        var reopened = try decode(allocator, output);
+        defer reopened.deinit();
+        try std.testing.expect(reopened.activePixels().get(11, 11).eql(.black));
+        try std.testing.expectEqualSlices(u8, document.vector.?.bytes, reopened.vector.?.bytes);
+        reopened.layers.items[0].visible = false;
+        try std.testing.expectError(error.ModifiedSvgBase, encode(allocator, reopened, "bad.svg"));
     }
     var document = try Document.init(std.testing.allocator, 12, 12);
     defer document.deinit();
-    try std.testing.expectError(error.UnsupportedOutput, encode(std.testing.allocator, document, "vector.SVG"));
+    const embedded = try encode(std.testing.allocator, document, "vector.SVG");
+    defer std.testing.allocator.free(embedded);
+    var reopened = try decode(std.testing.allocator, embedded);
+    defer reopened.deinit();
+    try std.testing.expectEqual(12, reopened.width);
+    try std.testing.expectError(error.UnsafeSvg, decode(std.testing.allocator, "<svg><script/></svg>"));
+    try std.testing.expectError(error.UnsafeSvg, decode(std.testing.allocator, "<svg><image href='file:///tmp/picture'/></svg>"));
+}
+
+test "painting a self-closing SVG keeps trailing comments and only one overlay" {
+    const allocator = std.testing.allocator;
+    const trailer = "\n<!-- attribution -->\n";
+    var document = try decode(allocator, "<svg width='17' height='13' viewBox='0 0 7 5'/>" ++ trailer);
+    defer document.deinit();
+    try document.activePixels().set(4, 5, .black);
+    const first = try encode(allocator, document, "paint.svg");
+    defer allocator.free(first);
+    try std.testing.expect(std.mem.endsWith(u8, first, "</svg>" ++ trailer));
+    var reopened = try decode(allocator, first);
+    defer reopened.deinit();
+    try std.testing.expect(reopened.activePixels().get(4, 5).eql(.black));
+    const second = try encode(allocator, reopened, "paint.svg");
+    defer allocator.free(second);
+    try std.testing.expectEqualSlices(u8, first, second);
+}
+
+test "SVG arcs and fill rules render in viewBox coordinates" {
+    const source =
+        \\<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24">
+        \\  <g transform="translate(2 2)">
+        \\    <path fill="#ff0000" d="M1 8 A7 7 0 0115 8 a7 7 0 01-14 0 Z M5 5 H11 V11 H5 Z M18 18"/>
+        \\    <path fill="#0000ff" fill-rule="evenodd" d="M12 12 H20 V20 H12 Z M14 14 H18 V18 H14 Z"/>
+        \\  </g>
+        \\</svg>
+    ;
+    var document = try decode(std.testing.allocator, source);
+    defer document.deinit();
+    const pixels = document.layers.items[0].pixels;
+    try std.testing.expectEqual(255, pixels.get(20, 8).red);
+    try std.testing.expectEqual(255, pixels.get(20, 20).red);
+    try std.testing.expectEqual(255, pixels.get(29, 36).blue);
+    try std.testing.expectEqual(0, pixels.get(36, 36).alpha);
+    try std.testing.expectEqual(0, pixels.get(1, 1).alpha);
 }
 
 test "animated GIF imports frames and preserves their timing on export" {

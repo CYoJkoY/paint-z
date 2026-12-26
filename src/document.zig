@@ -48,6 +48,20 @@ pub const Offset = struct { horizontal: i32, vertical: i32 };
 pub const max_frames = 256;
 pub const default_delay = 10;
 
+pub const VectorSource = struct {
+    bytes: []const u8,
+    layer_id: u32,
+    references: usize = 1,
+
+    fn release(self: *VectorSource, allocator: Allocator) void {
+        self.references -= 1;
+        if (self.references == 0) {
+            allocator.free(self.bytes);
+            allocator.destroy(self);
+        }
+    }
+};
+
 pub const Document = struct {
     allocator: Allocator,
     width: u32,
@@ -58,6 +72,7 @@ pub const Document = struct {
     next_layer_id: u32 = 1,
     profile: @import("profile.zig").Profile = .srgb,
     icc: ?[]u8 = null,
+    vector: ?*VectorSource = null,
     frame_count: u16 = 1,
     frame_delays: [max_frames]u16 = @splat(default_delay),
 
@@ -70,6 +85,7 @@ pub const Document = struct {
     }
 
     pub fn deinit(self: *Document) void {
+        if (self.vector) |source| source.release(self.allocator);
         if (self.icc) |bytes| self.allocator.free(bytes);
         if (self.selection) |*selection| selection.deinit();
         for (self.layers.items) |*layer| layer.deinit(self.allocator);
@@ -80,11 +96,23 @@ pub const Document = struct {
     pub fn clone(self: Document) !Document {
         var result: Document = .{ .allocator = self.allocator, .width = self.width, .height = self.height, .active = self.active, .next_layer_id = self.next_layer_id, .profile = self.profile, .frame_count = self.frame_count, .frame_delays = self.frame_delays };
         errdefer result.deinit();
+        if (self.vector) |source| {
+            source.references += 1;
+            result.vector = source;
+        }
         if (self.icc) |bytes| result.icc = try self.allocator.dupe(u8, bytes);
         if (self.selection) |selection| result.selection = try selection.clone();
         try result.layers.ensureTotalCapacity(self.allocator, self.layers.items.len);
         for (self.layers.items) |layer| result.layers.appendAssumeCapacity(try layer.clone(self.allocator));
         return result;
+    }
+
+    pub fn setVector(self: *Document, layer_id: u32, bytes: []const u8) !void {
+        const source = try self.allocator.create(VectorSource);
+        errdefer self.allocator.destroy(source);
+        source.* = .{ .layer_id = layer_id, .bytes = try self.allocator.dupe(u8, bytes) };
+        if (self.vector) |previous| previous.release(self.allocator);
+        self.vector = source;
     }
 
     pub fn activePixels(self: *Document) *Surface {
@@ -472,6 +500,18 @@ pub const Document = struct {
 
     pub fn composite(self: Document) !Surface {
         return self.compositeRegion(.{ .left = 0, .top = 0, .right = @intCast(self.width), .bottom = @intCast(self.height) });
+    }
+
+    pub fn samplingSurface(self: Document, merged: bool) !Surface {
+        if (merged) return self.composite();
+        const layer = self.layers.items[self.active];
+        if (layer.group) return self.compositeGroupContents(self.active);
+        const origin = self.offset(self.active);
+        if (origin.horizontal == 0 and origin.vertical == 0) return layer.pixels.clone();
+        var pixels = try Surface.init(self.allocator, self.width, self.height);
+        errdefer pixels.deinit();
+        try compositeSurface(&pixels, layer.pixels, origin.horizontal, origin.vertical, .normal, 255, null, self.fullRegion());
+        return pixels;
     }
 
     pub fn compositeFrame(self: Document, frame: usize) !Surface {
