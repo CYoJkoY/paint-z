@@ -510,6 +510,7 @@ pub const App = struct {
     background_exports: bool = false,
     safe_mode: bool = false,
     selected_layers: std.ArrayList(usize) = .empty,
+    layer_order: u64 = 0,
     layer_drag: ?struct { index: usize, x: i32, y: i32 } = null,
     layer_locked: bool = false,
     layer_clipping: bool = false,
@@ -781,6 +782,15 @@ pub const App = struct {
         if (history_only) return;
         const indices = allocator.alloc(usize, state.layers.len) catch return;
         defer allocator.free(indices);
+        var order = std.hash.Wyhash.init(0);
+        for (state.layers) |item| order.update(std.mem.asBytes(&item.id));
+        const identity = order.final();
+        if (self.layer_order != identity or self.active_frame != state.frame or
+            std.mem.findScalar(usize, self.selected_layers.items, state.active) == null)
+        {
+            self.selected_layers.clearRetainingCapacity();
+        }
+        self.layer_order = identity;
         self.active_layer = state.active;
         self.has_selection = state.selection;
         self.active_frame = state.frame;
@@ -3006,12 +3016,21 @@ pub const App = struct {
                 if (action == .layer_row) {
                     const index = self.rows[action.layer_row].index;
                     if (control) {
+                        if (self.selected_layers.items.len == 0) {
+                            if (index == self.active_layer) return;
+                            self.selected_layers.appendSlice(allocator, &.{ self.active_layer, index }) catch return;
+                            return;
+                        }
                         if (std.mem.findScalar(usize, self.selected_layers.items, index)) |selected_index| {
                             _ = self.selected_layers.orderedRemove(selected_index);
+                            if (index == self.active_layer and self.selected_layers.items.len > 0) {
+                                const next = self.selected_layers.items[0];
+                                self.setActiveLayer(next);
+                                if (self.active_layer != next) self.selected_layers.clearRetainingCapacity();
+                            }
                         } else self.selected_layers.append(allocator, index) catch {};
                         return;
                     }
-                    self.selected_layers.clearRetainingCapacity();
                     _ = self.pressControl(controls, horizontal, vertical);
                     self.layer_drag = .{ .index = index, .x = horizontal, .y = vertical };
                     return;
@@ -3224,6 +3243,11 @@ pub const App = struct {
     }
 
     fn selectLayerIndex(self: *App, index: usize) void {
+        self.selected_layers.clearRetainingCapacity();
+        self.setActiveLayer(index);
+    }
+
+    fn setActiveLayer(self: *App, index: usize) void {
         self.stopPlayback();
         self.cancelStroke();
         var buffer: [80]u8 = undefined;
@@ -4224,6 +4248,91 @@ test "pressed control highlights only during the primary press and leaves canvas
     app.down(500, 500);
     try std.testing.expect(app.dragging and app.pressed_control == null);
     app.cancelStroke();
+}
+
+test "large canvas updates the visible stroke and only the edited layer revision" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.resize(640, 520);
+    app.command("{\"op\":\"new\",\"width\":3072,\"height\":2048}");
+    app.activate(.add_layer);
+    const ink = app.rows[0].revision;
+    const base = app.rows[1].revision;
+    app.pan_x = -800;
+    app.pan_y = -500;
+    app.zoom = 1;
+    app.refreshImage();
+    const view = app.view orelse return error.ExpectedViewport;
+    try std.testing.expect(view.left > 0 and view.top > 0);
+    try std.testing.expect(app.cache_width <= 641 and app.cache_height <= 521);
+    try std.testing.expectEqual(app.cache_width * app.cache_height, app.image.len);
+    const point = app.position(320, 260);
+    const column: usize = @intCast(point.x - view.left);
+    const row: usize = @intCast(point.y - view.top);
+    const offset = row * app.cache_width + column;
+    app.tool = .pencil;
+    app.setColor(0xff3311ff);
+    app.down(320, 260);
+    try std.testing.expectEqual(0xff3311, app.image[offset]);
+    app.up(320, 260);
+    try std.testing.expectEqual(0xff3311, app.image[offset]);
+    try std.testing.expect(ink != app.rows[0].revision);
+    try std.testing.expectEqual(base, app.rows[1].revision);
+    app.zoom = 0.5;
+    app.refreshImage();
+    try std.testing.expectEqual(2, app.view_step);
+    try std.testing.expect(app.image.len > 0 and app.image.len <= 642 * 522);
+}
+
+test "layer selection matches batch visibility and locking and clears on drag" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.resize(1100, 900);
+    app.command("{\"op\":\"new\",\"width\":32,\"height\":32}");
+    app.activate(.add_layer);
+    app.activate(.add_layer);
+    app.command("{\"op\":\"layer\",\"name\":\"Ink\"}");
+    app.showPersistentPanel(.layers);
+    const controls = app.panelControls(app.panelBounds());
+    var cards: [3]Control = undefined;
+    var found: usize = 0;
+    for (controls.items()) |control| {
+        if (control.action != .layer_row) continue;
+        cards[control.action.layer_row] = control;
+        found += 1;
+    }
+    try std.testing.expectEqual(3, found);
+    const left = cards[0].bounds.left + 10;
+    const middle = cards[1].bounds.top + 10;
+    app.pointerDown(true, left, middle);
+    app.up(left, middle);
+    try std.testing.expectEqual(2, app.selected_layers.items.len);
+    try std.testing.expect(app.focusSelected(cards[0]) and app.focusSelected(cards[1]) and !app.focusSelected(cards[2]));
+    app.activate(.layer_visibility);
+    try std.testing.expect(!app.rows[0].visible and !app.rows[1].visible and app.rows[2].visible);
+    app.activate(.layer_visibility);
+    app.activate(.layer_lock);
+    try std.testing.expect(app.layer_locked);
+    app.down(left, cards[0].bounds.top + 10);
+    app.up(left, cards[2].bounds.top + 10);
+    try std.testing.expectEqual(0, app.selected_layers.items.len);
+    try std.testing.expectEqual(0, app.active_layer);
+    try std.testing.expectEqualStrings("Ink", app.rows[2].name[0..app.rows[2].length]);
+    app.activate(.next_layer);
+    try std.testing.expect(!app.layer_locked);
+    app.activate(.next_layer);
+    try std.testing.expect(app.layer_locked);
+    for ([_]usize{ 1, 2, 0 }) |slot| {
+        const top = cards[slot].bounds.top + 10;
+        app.pointerDown(true, left, top);
+        app.up(left, top);
+    }
+    try std.testing.expectEqual(1, app.active_layer);
+    try std.testing.expectEqualSlices(usize, &.{ 1, 0 }, app.selected_layers.items);
+    try std.testing.expect(!app.focusSelected(cards[0]) and app.focusSelected(cards[1]) and app.focusSelected(cards[2]));
+    app.activate(.previous_layer);
+    try std.testing.expectEqual(0, app.selected_layers.items.len);
+    try std.testing.expectEqual(0, app.active_layer);
 }
 
 test "visible layer cards switch actual indices and delete only the selected layer" {
