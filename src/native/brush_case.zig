@@ -323,6 +323,8 @@ const Cursor = struct {
 pub const Library = struct {
     pens: std.ArrayList(Pen) = .empty,
     cache: ?[]const u8 = null,
+    skipped: usize = 0,
+    sampled_only: bool = false,
 
     pub fn deinit(self: *Library) void {
         self.pens.deinit(allocator);
@@ -418,11 +420,14 @@ pub const Library = struct {
             },
             .abr => try self.abr(data, label),
         }
+        if (format == .abr or format == .gbr or format == .gih) self.sampled_only = true;
     }
 
     pub fn importPath(self: *Library, io: std.Io, path: []const u8) !usize {
         if (path.len == 0) return error.EmptyPath;
         const first = self.pens.items.len;
+        self.skipped = 0;
+        self.sampled_only = false;
         errdefer self.pens.shrinkRetainingCapacity(first);
         const cwd = std.Io.Dir.cwd();
         if ((try cwd.statFile(io, path, .{})).kind == .directory) {
@@ -431,7 +436,13 @@ pub const Library = struct {
             var entries = dir.iterate();
             while (try entries.next(io)) |entry| {
                 if (self.pens.items.len == Limit) break;
-                if (entry.kind == .file) self.file(io, dir, entry.name) catch continue;
+                if (entry.kind == .file) {
+                    const before = self.pens.items.len;
+                    self.file(io, dir, entry.name) catch {
+                        self.pens.shrinkRetainingCapacity(before);
+                        self.skipped += 1;
+                    };
+                }
             }
         } else {
             var dir = try cwd.openDir(io, std.fs.path.dirname(path) orelse ".", .{});

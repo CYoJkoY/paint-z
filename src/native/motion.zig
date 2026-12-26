@@ -66,6 +66,11 @@ fn timestamps(allocator: std.mem.Allocator, delays: []const u16) ![]u8 {
 }
 
 pub fn exportMp4(io: std.Io, allocator: std.mem.Allocator, context: *api.pz_context, path: []const u8, delays: []const u16, replace: bool) !void {
+    return exportMp4Cancellable(io, allocator, context, path, delays, replace, null);
+}
+
+pub fn exportMp4Cancellable(io: std.Io, allocator: std.mem.Allocator, context: *api.pz_context, path: []const u8, delays: []const u16, replace: bool, cancelled: ?*const std.atomic.Value(bool)) !void {
+    try checkCancellation(io, cancelled);
     if (delays.len == 0 or std.mem.findScalar(u16, delays, 0) != null) return error.InvalidFrameDelay;
     const filter = try timestamps(allocator, delays);
     defer allocator.free(filter);
@@ -87,6 +92,7 @@ pub fn exportMp4(io: std.Io, allocator: std.mem.Allocator, context: *api.pz_cont
     var buffer: [32768]u8 = undefined;
     var pipe = input.writerStreaming(io, &buffer);
     for (delays, 0..) |delay, frame| {
+        try checkCancellation(io, cancelled);
         if (api.pz_render_frame(context, frame) == 0) return error.FrameRenderFailed;
         var length: usize = 0;
         const pixels = api.pz_result(context, &length) orelse return error.FrameRenderFailed;
@@ -96,6 +102,7 @@ pub fn exportMp4(io: std.Io, allocator: std.mem.Allocator, context: *api.pz_cont
         for (0..repeat) |_| {
             var offset: usize = 0;
             while (offset < data.len) : (offset += row.len) {
+                try checkCancellation(io, cancelled);
                 const source = data[offset..][0..row.len];
                 for (0..row.len / 4) |pixel| {
                     const start = pixel * 4;
@@ -111,8 +118,14 @@ pub fn exportMp4(io: std.Io, allocator: std.mem.Allocator, context: *api.pz_cont
     input.close(io);
     encoder.stdin = null;
     if (!(try encoder.wait(io)).success()) return error.Mp4EncodeFailed;
+    try checkCancellation(io, cancelled);
     try output.file.sync(io);
     if (replace) try output.replace(io) else try output.link(io);
+}
+
+fn checkCancellation(io: std.Io, cancelled: ?*const std.atomic.Value(bool)) !void {
+    if (cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
+    try io.checkCancel();
 }
 
 test "MP4 timestamps account for the final frame hold" {

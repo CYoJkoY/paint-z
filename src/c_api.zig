@@ -79,6 +79,26 @@ pub export fn pz_destroy(context: ?*Context) void {
     allocator.destroy(self);
 }
 
+pub export fn pz_snapshot(context: ?*Context) ?*Context {
+    const self = context orelse return null;
+    const document = self.session.editor.document.clone() catch |err| {
+        _ = self.fail(err);
+        return null;
+    };
+    const editor = core.Editor.initWithDocument(document) catch |err| {
+        _ = self.fail(err);
+        return null;
+    };
+    const copy = allocator.create(Context) catch {
+        var owned = editor;
+        owned.deinit();
+        _ = self.fail(error.OutOfMemory);
+        return null;
+    };
+    copy.* = .{ .session = .{ .editor = editor } };
+    return copy;
+}
+
 pub export fn pz_error(context: ?*Context) [*:0]const u8 {
     return if (context) |self| &self.message else "NullContext";
 }
@@ -119,6 +139,119 @@ pub export fn pz_render(context: ?*Context) c_int {
         return self.result(frontend.surfaceToRgba(allocator, pixels) catch |err| return self.fail(err));
     }
     return self.result(self.session.render(allocator) catch |err| return self.fail(err));
+}
+
+pub export fn pz_render_region(context: ?*Context, region: StrokeRegion) c_int {
+    const self = context orelse return 0;
+    const document = if (self.stroke) |*stroke| &stroke.edit.document else &self.session.editor.document;
+    if (region.right <= region.left or region.bottom <= region.top) return self.fail(error.InvalidRegion);
+    var pixels = document.compositeRegion(.{ .left = region.left, .top = region.top, .right = region.right, .bottom = region.bottom }) catch |err| return self.fail(err);
+    defer pixels.deinit();
+    const width: usize = @intCast(region.right - region.left);
+    const height: usize = @intCast(region.bottom - region.top);
+    const output = allocator.alloc(u8, width * height * 4) catch |err| return self.fail(err);
+    for (0..height) |row| for (0..width) |column| {
+        const color = pixels.get(region.left + @as(i32, @intCast(column)), region.top + @as(i32, @intCast(row)));
+        const offset = (row * width + column) * 4;
+        output[offset..][0..4].* = .{ color.red, color.green, color.blue, color.alpha };
+    };
+    return self.result(output);
+}
+
+pub export fn pz_layer_revision(context: ?*Context, index: usize) u64 {
+    const self = context orelse return 0;
+    const document = &self.session.editor.document;
+    if (index >= document.layers.items.len) return 0;
+    const layer = document.layers.items[index];
+    var hash = std.hash.Wyhash.init(layer.id);
+    const first = if (layer.group) 0 else index;
+    const last = if (layer.group) document.layers.items.len else index + 1;
+    for (document.layers.items[first..last]) |item| {
+        const revision = item.pixels.revision();
+        hash.update(std.mem.asBytes(&revision));
+        hash.update(std.mem.asBytes(&item.id));
+        hash.update(std.mem.asBytes(&item.offset_x));
+        hash.update(std.mem.asBytes(&item.offset_y));
+        hash.update(std.mem.asBytes(&item.visible));
+        hash.update(std.mem.asBytes(&item.opacity));
+        hash.update(std.mem.asBytes(&item.mode));
+        hash.update(std.mem.asBytes(&item.group));
+        hash.update(std.mem.asBytes(&item.clipping));
+        hash.update(std.mem.asBytes(&item.frame));
+        const parent = item.parent orelse std.math.maxInt(u32);
+        hash.update(std.mem.asBytes(&parent));
+    }
+    return hash.final() | 1;
+}
+
+pub export fn pz_selection_region(context: ?*Context, region: StrokeRegion, coverage: ?[*]u8, length: usize) c_int {
+    const self = context orelse return 0;
+    const document = &self.session.editor.document;
+    const selection = document.selection orelse return self.fail(error.NoSelection);
+    if (region.left < 0 or region.top < 0 or region.right <= region.left or region.bottom <= region.top or region.right > document.width or region.bottom > document.height) return self.fail(error.InvalidRegion);
+    const width: usize = @intCast(region.right - region.left);
+    const height: usize = @intCast(region.bottom - region.top);
+    if (coverage == null or length != width * height) return self.fail(error.InvalidLength);
+    for (0..height) |row| for (0..width) |column| {
+        coverage.?[row * width + column] = selection.mask.get(region.left + @as(i32, @intCast(column)), region.top + @as(i32, @intCast(row))).alpha;
+    };
+    return 1;
+}
+
+pub export fn pz_render_view(context: ?*Context, region: StrokeRegion, step: u32, frame: i32) c_int {
+    const self = context orelse return 0;
+    const document = if (self.stroke) |*stroke| &stroke.edit.document else &self.session.editor.document;
+    if (step == 0 or step > 64 or region.left < 0 or region.top < 0 or region.right > document.width or region.bottom > document.height or region.right <= region.left or region.bottom <= region.top or frame < -1) return self.fail(error.InvalidRegion);
+    const source_width: usize = @intCast(region.right - region.left);
+    const source_height: usize = @intCast(region.bottom - region.top);
+    const width = std.math.divCeil(usize, source_width, step) catch unreachable;
+    const height = std.math.divCeil(usize, source_height, step) catch unreachable;
+    if (width * height > 4 * 1024 * 1024) return self.fail(error.ViewTooLarge);
+    const output = allocator.alloc(u8, width * height * 4) catch |err| return self.fail(err);
+    var first: usize = 0;
+    while (first < height) {
+        const last = @min(height, first + @max(1, 64 / step));
+        const strip: core.tools.Rect = .{ .left = region.left, .right = region.right, .top = region.top + @as(i32, @intCast(first * step)), .bottom = region.top + @as(i32, @intCast(@min(source_height, last * step))) };
+        var pixels = (if (frame < 0) document.compositeRegion(strip) else document.compositeFrameRegion(@intCast(frame), strip)) catch |err| {
+            allocator.free(output);
+            return self.fail(err);
+        };
+        defer pixels.deinit();
+        for (first..last) |row| for (0..width) |column| {
+            var sums: [4]u64 = @splat(0);
+            const bottom = @min(source_height, (row + 1) * step);
+            const right = @min(source_width, (column + 1) * step);
+            const count = (bottom - row * step) * (right - column * step);
+            for (row * step..bottom) |vertical| for (column * step..right) |horizontal| {
+                const color = pixels.get(region.left + @as(i32, @intCast(horizontal)), region.top + @as(i32, @intCast(vertical)));
+                sums[0] += @as(u64, color.red) * color.alpha;
+                sums[1] += @as(u64, color.green) * color.alpha;
+                sums[2] += @as(u64, color.blue) * color.alpha;
+                sums[3] += color.alpha;
+            };
+            const offset = (row * width + column) * 4;
+            for (0..3) |channel| output[offset + channel] = if (sums[3] == 0) 0 else @intCast((sums[channel] + sums[3] / 2) / sums[3]);
+            output[offset + 3] = @intCast((sums[3] + count / 2) / count);
+        };
+        first = last;
+    }
+    return self.result(output);
+}
+
+pub export fn pz_selection_view(context: ?*Context, region: StrokeRegion, step: u32, coverage: ?[*]u8, length: usize) c_int {
+    const self = context orelse return 0;
+    const document = &self.session.editor.document;
+    const selection = document.selection orelse return self.fail(error.NoSelection);
+    if (step == 0 or step > 64 or region.left < 0 or region.top < 0 or region.right > document.width or region.bottom > document.height or region.right <= region.left or region.bottom <= region.top) return self.fail(error.InvalidRegion);
+    const width = std.math.divCeil(usize, @intCast(region.right - region.left), step) catch unreachable;
+    const height = std.math.divCeil(usize, @intCast(region.bottom - region.top), step) catch unreachable;
+    if (coverage == null or length != width * height) return self.fail(error.InvalidLength);
+    for (0..height) |row| for (0..width) |column| {
+        const horizontal = @min(region.right - 1, region.left + @as(i32, @intCast(column * step + step / 2)));
+        const vertical = @min(region.bottom - 1, region.top + @as(i32, @intCast(row * step + step / 2)));
+        coverage.?[row * width + column] = selection.mask.get(horizontal, vertical).alpha;
+    };
+    return 1;
 }
 
 pub export fn pz_sample_rgba(context: ?*Context, horizontal: i32, vertical: i32, rgba: ?*u32) c_int {
@@ -287,6 +420,16 @@ pub export fn pz_stroke_begin_tip(context: ?*Context, rgba: u32, diameter: f64, 
     return 1;
 }
 
+pub export fn pz_stroke_parameters(context: ?*Context, hardness: f64, spacing: u16, strength: f64) c_int {
+    const self = context orelse return 0;
+    if (!(hardness >= 0 and hardness <= 1) or spacing == 0 or spacing > 1000 or !(strength >= 0 and strength <= 1)) return self.fail(error.InvalidBrush);
+    const stroke = if (self.stroke) |*value| value else return self.fail(error.NoLiveStroke);
+    stroke.brush.hardness = hardness;
+    stroke.brush.spacing = spacing;
+    if (stroke.brush.tone) |*tone| tone.strength = strength;
+    return 1;
+}
+
 fn beginStroke(self: *Context, rgba: u32, diameter: f64, style: StrokeStyle) c_int {
     self.resetStroke();
     if (!std.math.isFinite(diameter) or diameter <= 0 or diameter > 32768) return self.fail(error.InvalidBrush);
@@ -396,6 +539,15 @@ pub export fn pz_stroke_preview(context: ?*Context, output: ?*StrokeRegion) c_in
     stroke.damaged = null;
     rectangle.* = .{ .left = region.left, .top = region.top, .right = region.right, .bottom = region.bottom };
     return self.result(rgba);
+}
+
+pub export fn pz_stroke_damage(context: ?*Context, output: ?*StrokeRegion) c_int {
+    const self = context orelse return 0;
+    const rectangle = output orelse return self.fail(error.NullPointer);
+    const stroke = if (self.stroke) |*value| value else return self.fail(error.NoLiveStroke);
+    rectangle.* = if (stroke.damaged) |region| .{ .left = region.left, .top = region.top, .right = region.right, .bottom = region.bottom } else .{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
+    stroke.damaged = null;
+    return 1;
 }
 
 pub export fn pz_stroke_end(context: ?*Context, commit: c_int) c_int {

@@ -4,7 +4,8 @@ const Allocator = std.mem.Allocator;
 
 pub const tile_side = 32;
 pub const max_pixels = 64 * 1024 * 1024;
-const Tile = struct { references: usize = 1, pixels: [tile_side * tile_side]Color = @splat(.transparent) };
+var tile_serial: std.atomic.Value(u64) = .init(1);
+const Tile = struct { references: usize = 1, serial: u64 = 0, generation: u64 = 0, pixels: [tile_side * tile_side]Color = @splat(.transparent) };
 const transparent_row: [tile_side]Color = @splat(.transparent);
 
 pub const Patch = struct {
@@ -13,8 +14,7 @@ pub const Patch = struct {
 
     pub fn deinit(self: Patch, allocator: Allocator) void {
         if (self.tile) |tile| {
-            tile.references -= 1;
-            if (tile.references == 0) allocator.destroy(tile);
+            if (@atomicRmw(usize, &tile.references, .Sub, 1, .acq_rel) == 1) allocator.destroy(tile);
         }
     }
 };
@@ -42,18 +42,27 @@ pub const Surface = struct {
     }
 
     fn release(self: *Surface, tile: *Tile) void {
-        tile.references -= 1;
-        if (tile.references == 0) self.allocator.destroy(tile);
+        if (@atomicRmw(usize, &tile.references, .Sub, 1, .acq_rel) == 1) self.allocator.destroy(tile);
     }
 
     pub fn clone(self: Surface) !Surface {
         const tiles = try self.allocator.dupe(?*Tile, self.tiles);
         for (tiles) |tile| if (tile) |present| {
-            present.references += 1;
+            _ = @atomicRmw(usize, &present.references, .Add, 1, .monotonic);
         };
         var result = self;
         result.tiles = tiles;
         return result;
+    }
+
+    pub fn revision(self: Surface) u64 {
+        var hash = std.hash.Wyhash.init(0);
+        for (self.tiles, 0..) |slot, index| if (slot) |tile| {
+            hash.update(std.mem.asBytes(&index));
+            hash.update(std.mem.asBytes(&tile.serial));
+            hash.update(std.mem.asBytes(&tile.generation));
+        };
+        return hash.final();
     }
 
     pub fn changes(self: Surface, previous: ?Surface) ![]Patch {
@@ -67,7 +76,7 @@ pub const Surface = struct {
             if (tile == before) continue;
             if (tile != null and before != null and std.mem.eql(u8, std.mem.asBytes(&tile.?.pixels), std.mem.asBytes(&before.?.pixels))) continue;
             try patches.append(self.allocator, .{ .index = index, .tile = tile });
-            if (tile) |present| present.references += 1;
+            if (tile) |present| _ = @atomicRmw(usize, &present.references, .Add, 1, .monotonic);
         }
         return patches.toOwnedSlice(self.allocator);
     }
@@ -76,7 +85,7 @@ pub const Surface = struct {
         for (patches) |patch| {
             if (self.tiles[patch.index]) |tile| self.release(tile);
             self.tiles[patch.index] = patch.tile;
-            if (patch.tile) |tile| tile.references += 1;
+            if (patch.tile) |tile| _ = @atomicRmw(usize, &tile.references, .Add, 1, .monotonic);
         }
     }
 
@@ -162,18 +171,18 @@ pub const Surface = struct {
     pub fn writableTile(self: *Surface, index: usize) ![]Color {
         const slot = &self.tiles[index];
         if (slot.*) |tile| {
-            if (tile.references > 1) {
+            if (@atomicLoad(usize, &tile.references, .acquire) > 1) {
                 const replacement = try self.allocator.create(Tile);
-                replacement.* = tile.*;
-                replacement.references = 1;
+                replacement.* = .{ .pixels = tile.pixels, .generation = tile.generation, .serial = tile_serial.fetchAdd(1, .monotonic) };
                 self.release(tile);
                 slot.* = replacement;
             }
         } else {
             const replacement = try self.allocator.create(Tile);
-            replacement.* = .{};
+            replacement.* = .{ .serial = tile_serial.fetchAdd(1, .monotonic) };
             slot.* = replacement;
         }
+        slot.*.?.generation +%= 1;
         return &slot.*.?.pixels;
     }
 
@@ -186,12 +195,12 @@ pub const Surface = struct {
         for (0..rows) |tile_row| for (0..self.columns) |tile_column| {
             const index = tile_row * self.columns + tile_column;
             if (self.tiles[index]) |tile| {
-                if (tile.references == 1 and for (tile.pixels) |pixel| {
+                if (@atomicLoad(usize, &tile.references, .acquire) == 1 and for (tile.pixels) |pixel| {
                     if (!pixel.eql(value)) break false;
                 } else true) continue;
             }
             const replacement = try self.allocator.create(Tile);
-            replacement.* = .{ .pixels = @splat(value) };
+            replacement.* = .{ .pixels = @splat(value), .serial = tile_serial.fetchAdd(1, .monotonic) };
             if (self.tiles[index]) |tile| self.release(tile);
             self.tiles[index] = replacement;
         };
@@ -230,7 +239,7 @@ pub const Surface = struct {
     pub fn shareTile(self: *Surface, source: Surface, index: usize) void {
         if (self.tiles[index]) |tile| self.release(tile);
         self.tiles[index] = source.tiles[index];
-        if (self.tiles[index]) |tile| tile.references += 1;
+        if (self.tiles[index]) |tile| _ = @atomicRmw(usize, &tile.references, .Add, 1, .monotonic);
     }
 
     /// Writable pixels for the part of a row inside one tile.

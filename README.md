@@ -28,7 +28,9 @@ Hover over a toolbar module to preview its panel; leaving the module and panel c
 
 History shows operation names, small previews and alternate branches. Click a step to return to it, or scroll to browse older edits. History belongs only to the current editing session and is reset when you open a document. It stores changed tiles rather than full images and retains up to 64 edits plus a root, pruning old branches and promoting the root when needed.
 
-Layers shows up to four previews per page. Thumbnails use a 64-pixel long edge and account for pixel coverage and opacity when shrinking fine strokes. Use the header arrows to browse without changing the active layer. Click a preview or name to select it directly. Click the trash button to delete the active layer and `Ctrl+Z` to undo. You can't delete the last layer of a frame. Split a joined group before deleting its members.
+Layers shows up to four previews per page. Thumbnails use a 64-pixel long edge and account for pixel coverage and opacity when shrinking fine strokes. Use the header arrows to browse without changing the active layer. Click a preview or name to select it directly. Drag a row to reorder it. `Ctrl`-click to multi-select, then use batch controls to hide, lock, group, ungroup or set clipping. Click the trash button to delete the active layer and `Ctrl+Z` to undo. You can't delete the last layer of a frame. Split a joined group before deleting its members.
+
+Open **Tools** for opacity, hardness, wand tolerance, spacing and strength. Bind a tool to another letter by choosing its shortcut and pressing the new key. The same panel maps a tablet barrel button to secondary color, eraser or undo. On Windows, compatible pen devices report pressure, barrel and eraser input; Linux/X11 currently has no pressure input path. Windows scales the native workspace for high-DPI screens. Focused controls show a visible outline and support keyboard navigation; a full screen-reader accessibility tree is not yet available.
 
 Use the timeline to add, duplicate and play frames, or turn on onion skinning. paint-z does not edit video clips or audio tracks.
 
@@ -55,7 +57,7 @@ To change a shape's fill, select the `SVG` layer and click the shape with Fill (
 
 ## Settings and backups
 
-Workspace preferences are saved on normal exit. Use **Export settings** and **Import settings** in Document to back up the layout, brushes, both mouse colors, color mode, radial trigger, timeline and favorites in a `.pzset` file. Backups use a separate passphrase and exclude GitHub tokens, plugin files and artwork. Choose a strong passphrase and keep it safe: the app can't recover a lost one.
+Workspace preferences are saved on normal exit. After an unexpected shutdown, paint-z offers the independent recovery snapshot; accepting it reopens the recovered document as unsaved work. Recovery never replaces the original project file. An unclean exit with native plugins enabled starts the next session in plugin-safe mode. Use **Export settings** and **Import settings** in Document to back up the layout, brushes, both mouse colors, color mode, radial trigger, timeline and favorites in a `.pzset` file. Backups use a separate passphrase and exclude GitHub tokens, plugin files and artwork. Choose a strong passphrase and keep it safe: the app can't recover a lost one.
 
 Interface translations are built from CSV into separate language packs. Only the selected language is loaded at runtime.
 

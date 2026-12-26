@@ -7,6 +7,7 @@ extern "C" {
 #endif
 
 typedef struct pz_context pz_context;
+typedef struct { int32_t left, top, right, bottom; } pz_stroke_region;
 
 /* ABI 1: cdecl, UTF-8, sizes in bytes. Status: 1 success, 0 failure.
  * Each context is independent and must be externally serialized, including
@@ -23,6 +24,8 @@ typedef struct pz_context pz_context;
 uint32_t pz_abi_version(void);
 const char *pz_version(void);
 pz_context *pz_create(uint32_t width, uint32_t height);
+pz_context *pz_snapshot(pz_context *); /* independent committed snapshot; caller destroys */
+uint64_t pz_layer_revision(pz_context *, size_t index); /* session-only thumbnail invalidation; zero for invalid index */
 void pz_destroy(pz_context *context);
 const char *pz_error(pz_context *context);
 int pz_apply(pz_context *, const uint8_t *json, size_t length,
@@ -31,6 +34,11 @@ int pz_open(pz_context *, const uint8_t *bytes, size_t length, int as_layers);
 uint32_t pz_width(pz_context *);
 uint32_t pz_height(pz_context *);
 int pz_render(pz_context *); /* top-down packed RGBA8, including live draft */
+int pz_render_region(pz_context *, pz_stroke_region); /* packed cropped RGBA8 */
+int pz_selection_region(pz_context *, pz_stroke_region, uint8_t *coverage, size_t length);
+int pz_render_view(pz_context *, pz_stroke_region, uint32_t step, int32_t frame); /* step 1..64; frame -1 for active; <=4M output pixels */
+int pz_stroke_damage(pz_context *, pz_stroke_region *); /* consume damage without rendering */
+int pz_selection_view(pz_context *, pz_stroke_region, uint32_t step, uint8_t *coverage, size_t length);
 int pz_sample_rgba(pz_context *, int32_t x, int32_t y, uint32_t *rgba); /* committed composite, 0xRRGGBBAA */
 int pz_sample_active_rgba(pz_context *, int32_t x, int32_t y, uint32_t *rgba);
 int pz_selection_mask(pz_context *, uint8_t *coverage, size_t length); /* active selection, width*height bytes */
@@ -54,9 +62,9 @@ int pz_stroke_point(pz_context *, double x, double y, double pressure);
 int pz_stroke_end(pz_context *, int commit);
 
 typedef struct { double horizontal, vertical, pressure; } pz_stroke_sample;
-typedef struct { int32_t left, top, right, bottom; } pz_stroke_region;
 enum pz_stroke_style { PZ_ROUND, PZ_SOFT, PZ_FLAT, PZ_PENCIL, PZ_ERASER, PZ_DODGE, PZ_BURN };
 int pz_stroke_begin_styled(pz_context *, uint32_t rgba, double diameter, int style);
+int pz_stroke_parameters(pz_context *, double hardness, uint16_t spacing, double strength);
 int pz_stroke_begin_tip(pz_context *, uint32_t rgba, double diameter, const uint8_t *alpha, size_t length, uint16_t spacing);
 int pz_stroke_points(pz_context *, const pz_stroke_sample *, size_t count);
 /* Consume the accumulated dirty rectangle in document coordinates and return
