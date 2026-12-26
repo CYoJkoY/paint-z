@@ -204,7 +204,7 @@ fn paint(text: []const u8) ?Color {
     return Color.parse(text) catch null;
 }
 
-const Property = enum { color, fill, stroke, @"fill-rule", @"stroke-width", opacity, @"fill-opacity", @"stroke-opacity", display, visibility };
+const Property = enum { color, fill, stroke, @"fill-rule", @"stroke-width", opacity, @"fill-opacity", @"stroke-opacity", display, visibility, @"stop-color", @"stop-opacity" };
 
 fn nextDeclaration(rest: *[]const u8) ?[]const u8 {
     if (rest.len == 0) return null;
@@ -279,12 +279,139 @@ fn paintOpacity(text: []const u8, inherited: f64) f64 {
     return if (matches(text, "initial")) 1 else component(text, 1) orelse inherited;
 }
 
+const Stop = struct { offset: f64, color: Color };
+pub const Gradients = std.StringHashMapUnmanaged(Gradient);
+
+const Gradient = struct {
+    stops: std.ArrayList(Stop) = .empty,
+    object_box: bool,
+    transform: Matrix = .{},
+    origin: Point,
+    direction: Point,
+    radial: bool,
+    spread: enum { pad, repeat, reflect } = .pad,
+
+    fn length(tag: Tag, key: []const u8, extent: f64, fraction: f64) f64 {
+        const text = tag.get(key) orelse return extent * fraction;
+        var numbers = Numbers{ .rest = text };
+        const value = numbers.read() catch return extent * fraction;
+        return if (eql(u8, numbers.rest, "%")) value * extent / 100 else value;
+    }
+
+    fn init(tag: Tag, viewport: Point) !Gradient {
+        const object_box = !eql(u8, tag.get("gradientUnits") orelse "", "userSpaceOnUse");
+        const width = if (object_box) 1 else viewport.horizontal;
+        const height = if (object_box) 1 else viewport.vertical;
+        const radial = tag.is("radialGradient", false);
+        const origin = if (radial) pt(length(tag, "cx", width, 0.5), length(tag, "cy", height, 0.5)) else pt(length(tag, "x1", width, 0), length(tag, "y1", height, 0));
+        var result = Gradient{
+            .object_box = object_box,
+            .radial = radial,
+            .origin = origin,
+            .direction = if (radial) pt(@max(0, length(tag, "r", @sqrt((width * width + height * height) / 2), 0.5)), 0) else pt(length(tag, "x2", width, 1) - origin.horizontal, length(tag, "y2", height, 0) - origin.vertical),
+        };
+        if (tag.get("gradientTransform")) |text| try result.transform.transform(text);
+        const spread = tag.get("spreadMethod") orelse "";
+        if (eql(u8, spread, "reflect")) result.spread = .reflect;
+        if (eql(u8, spread, "repeat")) result.spread = .repeat;
+        return result;
+    }
+
+    fn add(self: *Gradient, allocator: std.mem.Allocator, tag: Tag) !void {
+        const declarations = InlineStyle.parse(tag.get("style") orelse "");
+        const text = declarations.get(&tag, .@"stop-color") orelse "black";
+        var color = paint(if (matches(text, "currentColor")) declarations.get(&tag, .color) orelse "black" else text) orelse Color.black;
+        const opacity = component(declarations.get(&tag, .@"stop-opacity") orelse "1", 1) orelse 1;
+        color.alpha = @intFromFloat(@round(@as(f64, @floatFromInt(color.alpha)) * opacity));
+        const previous = if (self.stops.getLastOrNull()) |last| last.offset else 0;
+        try self.stops.append(allocator, .{ .offset = @max(previous, component(tag.get("offset") orelse "0", 1) orelse 0), .color = color });
+    }
+
+    fn sampler(self: *const Gradient, matrix: Matrix, points: []const Point) ?Sampler {
+        if (self.stops.items.len == 0) return null;
+        var mapping = matrix;
+        if (self.object_box) {
+            var low = points[0];
+            var high = low;
+            for (points[1..]) |point| {
+                low = pt(@min(low.horizontal, point.horizontal), @min(low.vertical, point.vertical));
+                high = pt(@max(high.horizontal, point.horizontal), @max(high.vertical, point.vertical));
+            }
+            mapping.append(.{ .tx = low.horizontal, .ty = low.vertical, .xx = high.horizontal - low.horizontal, .yy = high.vertical - low.vertical });
+        }
+        mapping.append(self.transform);
+        return .{ .gradient = self, .inverse = mapping.inverse() orelse return null };
+    }
+
+    fn mix(first: u8, last: u8, ratio: f64) u8 {
+        return @intFromFloat(@round(@as(f64, @floatFromInt(first)) * (1 - ratio) + @as(f64, @floatFromInt(last)) * ratio));
+    }
+
+    fn sample(self: *const Gradient, point: Point) Color {
+        const horizontal = point.horizontal - self.origin.horizontal;
+        const vertical = point.vertical - self.origin.vertical;
+        const axis = self.direction;
+        const stops = self.stops.items;
+        const squared = axis.horizontal * axis.horizontal + axis.vertical * axis.vertical;
+        if (squared == 0) return stops[stops.len - 1].color;
+        const raw = if (self.radial) @sqrt(horizontal * horizontal + vertical * vertical) / axis.horizontal else (horizontal * axis.horizontal + vertical * axis.vertical) / squared;
+        if (!std.math.isFinite(raw)) return stops[stops.len - 1].color;
+        const ratio = switch (self.spread) {
+            .pad => raw,
+            .repeat => raw - @floor(raw),
+            .reflect => 1 - @abs(@mod(raw, 2) - 1),
+        };
+        var low: usize = 0;
+        var high = stops.len;
+        while (low < high) {
+            const middle = (low + high) / 2;
+            if (stops[middle].offset <= ratio) low = middle + 1 else high = middle;
+        }
+        if (low == 0) return stops[0].color;
+        const first = stops[low - 1];
+        if (low == stops.len) return first.color;
+        const last = stops[low];
+        const fraction = (ratio - first.offset) / (last.offset - first.offset);
+        return .rgba(mix(first.color.red, last.color.red, fraction), mix(first.color.green, last.color.green, fraction), mix(first.color.blue, last.color.blue, fraction), mix(first.color.alpha, last.color.alpha, fraction));
+    }
+};
+
+const Sampler = struct { gradient: *const Gradient, inverse: Matrix };
+
+pub fn collectGradients(parser_start: @import("ora_xml.zig").Parser, viewport: Point) !Gradients {
+    var parser = parser_start;
+    var gradients: Gradients = .empty;
+    var active: ?*Gradient = null;
+    var count: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, parser.bytes, parser.offset, '<')) |start| {
+        count += 1;
+        if (count > 100000) return error.SvgTooComplex;
+        parser.offset = start;
+        const tag = try parser.next() orelse break;
+        if (eql(u8, tag.name, "linearGradient") or eql(u8, tag.name, "radialGradient")) {
+            active = null;
+            if (tag.closing or tag.empty) continue;
+            const id = tag.get("id") orelse continue;
+            const gradient = Gradient.init(tag, viewport) catch continue;
+            const entry = try gradients.getOrPut(parser.allocator, id);
+            if (entry.found_existing) continue;
+            entry.value_ptr.* = gradient;
+            active = entry.value_ptr;
+        } else if (tag.is("stop", false)) {
+            if (active) |gradient| try gradient.add(parser.allocator, tag);
+        }
+    }
+    return gradients;
+}
+
 pub const Style = struct {
     matrix: Matrix = .{},
     hidden: bool = false,
     invisible: bool = false,
     color: Color = .black,
     fill: ?Color = .black,
+    gradients: ?*const Gradients = null,
+    gradient: ?*const Gradient = null,
     stroke: ?Color = .transparent,
     width: f64 = 1,
     opacity: f64 = 1,
@@ -303,7 +430,7 @@ pub const Style = struct {
         if (self.legacy or self.hidden or self.opacity >= 1) return false;
         if (!tag.empty) return true;
         if (tag.is("image", false)) return false;
-        return (self.fill orelse self.color).alpha != 0 and self.fill_opacity > 0 and
+        return (self.gradient != null or (self.fill orelse self.color).alpha != 0) and self.fill_opacity > 0 and
             (self.stroke orelse self.color).alpha != 0 and self.stroke_opacity > 0 and self.width > 0;
     }
 
@@ -319,7 +446,15 @@ pub const Style = struct {
         }
         const declarations = InlineStyle.parse(tag.get("style") orelse "");
         if (declarations.get(&tag, .color)) |value| result.color = inheritedPaint(value, parent.color, .black) orelse parent.color;
-        if (declarations.get(&tag, .fill)) |value| result.fill = inheritedPaint(value, parent.fill, .black);
+        if (declarations.get(&tag, .fill)) |value| {
+            result.fill = inheritedPaint(value, parent.fill, .black);
+            if (!matches(value, "inherit") and !matches(value, "unset")) result.gradient = null;
+            if (parent.gradients) |gradients| {
+                if (std.ascii.startsWithIgnoreCase(value, "url(#")) {
+                    if (std.mem.indexOfScalar(u8, value, ')')) |end| result.gradient = gradients.getPtr(value[5..end]);
+                }
+            }
+        }
         if (declarations.get(&tag, .stroke)) |value| result.stroke = inheritedPaint(value, parent.stroke, .transparent);
         if (declarations.get(&tag, .@"fill-rule")) |value| {
             if (matches(value, "evenodd")) result.even_odd = true;
@@ -577,6 +712,7 @@ pub fn draw(pixels: *Surface, tag: Tag, style: Style, hit: ?*Hit, offset: usize,
     try path.shape(tag);
     const points = path.points.items;
     if (points.len < 2 or path.starts.items.len == 0) return;
+    const sampler = if (style.gradient) |gradient| gradient.sampler(style.matrix, points) else null;
     var top: f64 = @floatFromInt(pixels.height);
     var bottom: f64 = 0;
     for (points) |*point| {
@@ -588,7 +724,7 @@ pub fn draw(pixels: *Surface, tag: Tag, style: Style, hit: ?*Hit, offset: usize,
     try path.starts.append(path.allocator, points.len);
     const starts = path.starts.items;
     const fill = if (style.legacy) style.fill.? else style.scaledPaint(style.fill, style.fill_opacity);
-    if (fill.alpha > 0 and style.fill_opacity > 0 and points.len >= 3) {
+    if ((sampler != null or fill.alpha > 0) and style.fill_opacity > 0 and points.len >= 3) {
         const opacity = if (style.legacy) byteValue(style.opacity * style.fill_opacity) else 255;
         const Crossing = struct { x: f64, direction: i32 };
         const crosses = try path.allocator.alloc(Crossing, points.len);
@@ -625,7 +761,10 @@ pub fn draw(pixels: *Surface, tag: Tag, style: Style, hit: ?*Hit, offset: usize,
                 if (hit) |target| {
                     if (row == target.vertical and column <= target.horizontal and target.horizontal < right) target.offset = offset;
                 }
-                while (column < right) : (column += 1) try pixels.set(column, row, @import("blend.zig").composite(pixels.get(column, row), fill, .normal, opacity));
+                while (column < right) : (column += 1) {
+                    const ink = if (sampler) |source| style.scaledPaint(source.gradient.sample(source.inverse.apply(pt(@as(f64, @floatFromInt(column)) + 0.5, scan))), style.fill_opacity) else fill;
+                    try pixels.set(column, row, @import("blend.zig").composite(pixels.get(column, row), ink, .normal, opacity));
+                }
             }
         }
     }

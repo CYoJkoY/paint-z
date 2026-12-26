@@ -101,6 +101,7 @@ test "SVG retains source nodes, edits fills and reopens its paint across project
         const allocator = std.testing.allocator;
         var original = try decode(allocator, bytes);
         defer original.deinit();
+        try std.testing.expect(original.layers.items[0].pixels.get(2, 2).eql(.rgba(0, 0, 255, 255)));
         const unchanged = try encode(allocator, original, "vector.svg");
         defer allocator.free(unchanged);
         try std.testing.expectEqualSlices(u8, bytes, unchanged);
@@ -223,6 +224,51 @@ test "SVG inline paint rejects external resources and active styles" {
         "<svg style='@import url(#a)'/>",
         "<svg style='fill:expression(alert(1))'/>",
     }) |source| try std.testing.expectError(error.UnsafeSvg, decode(std.testing.allocator, source));
+}
+
+test "SVG gradients survive painted overlays, inheritance, transforms and forward references" {
+    const allocator = std.testing.allocator;
+    const source =
+        \\<svg width="4" height="5">
+        \\ <g fill="url(#line)"><rect width="4" height="1"/><rect y="1" width="4" height="1" fill="white"/></g>
+        \\ <rect y="2" width="4" height="3" fill="url(#spot)" fill-opacity="50%"/>
+        \\ <defs><linearGradient id="line"><stop stop-color="#f00"/><stop offset="100%" stop-color="#00f"/></linearGradient>
+        \\ <radialGradient id="spot" gradientUnits="userSpaceOnUse" gradientTransform="translate(1 3)" cx=".5" cy=".5" r="1">
+        \\ <stop style="stop-color:#0f0;stop-opacity:50%"/><stop offset="1" stop-color="#fff"/></radialGradient></defs>
+        \\</svg>
+    ;
+    var document = try decode(allocator, source);
+    defer document.deinit();
+    const base = document.layers.items[0].pixels;
+    try std.testing.expect(base.get(0, 0).eql(.rgba(223, 0, 32, 255)));
+    try std.testing.expect(base.get(3, 0).eql(.rgba(32, 0, 223, 255)));
+    try std.testing.expect(base.get(0, 1).eql(.white));
+    try std.testing.expect(base.get(1, 3).eql(.rgba(0, 255, 0, 64)));
+    try std.testing.expect(base.get(2, 3).eql(.rgba(255, 255, 255, 128)));
+    try document.activePixels().set(1, 3, .rgba(60, 80, 120, 190));
+    const output = try encode(allocator, document, "paint.svg");
+    defer allocator.free(output);
+    try std.testing.expect(std.mem.indexOf(u8, output, "<radialGradient") != null);
+    var restored = try decode(allocator, output);
+    defer restored.deinit();
+    for (document.layers.items, restored.layers.items) |before, after| {
+        for (0..5) |row| for (0..4) |column| {
+            try std.testing.expect(before.pixels.get(@intCast(column), @intCast(row)).eql(after.pixels.get(@intCast(column), @intCast(row))));
+        };
+    }
+}
+
+test "old flat gradient previews can be exported but not after a raster edit" {
+    const allocator = std.testing.allocator;
+    const source = "<svg width='2' height='1'><linearGradient id='a'><stop stop-color='red'/></linearGradient><rect width='2' height='1' fill='url(#a)' opacity='.5'/></svg>";
+    var old = try decode(allocator, "<svg width='2' height='1'><rect width='2' height='1' opacity='.5'/></svg>");
+    defer old.deinit();
+    try old.setVector(old.layers.items[0].id, source);
+    const output = try encode(allocator, old, "old.svg");
+    defer allocator.free(output);
+    try std.testing.expectEqualStrings(source, output);
+    try old.layers.items[0].pixels.set(0, 0, .white);
+    try std.testing.expectError(error.ModifiedSvgBase, encode(allocator, old, "old.svg"));
 }
 
 test "SVG export accepts an exact legacy project preview but rejects raster edits" {

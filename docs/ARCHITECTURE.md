@@ -44,9 +44,12 @@ the active layer; Ctrl samples the composite. Neither samples onion skin,
 checkerboard or selection feedback. The tool panel exposes opacity, hardness,
 wand tolerance, spacing and strength, with per-tool keyboard bindings and a
 configurable tablet barrel-button action. Windows pointer-pen events provide
-pressure, barrel and eraser input; X11 does not currently expose tablet
-pressure. Windows scales its drawing surface and pointer coordinates for
-high-DPI displays. X11 labels use an optional fontset with an English fallback;
+pressure, barrel and eraser input. X11 uses optional XInput2 master events,
+matching source devices by absolute pressure axis, side buttons and eraser
+name. It refreshes devices on hierarchy changes and selects core mouse events
+only as a fallback. Windows follows per-window DPI. X11 uses optional XRender
+to scale the backing pixmap to the startup Xft.dpi setting and maps pointer
+positions back to logical units. X11 labels use an optional fontset with an English fallback;
 Windows uses UTF-16 GDI text. Focused controls show an outline and keyboard
 navigation is available, but a complete assistive-technology accessibility tree
 remains unsupported. New UI tools should call core APIs rather than
@@ -349,9 +352,13 @@ The preview covers common shapes, paths, transforms and embedded PNGs, with
 hexadecimal alpha colors, common named colors, RGB/HSL forms, inherited
 currentColor and fill/stroke opacity. Group opacity is applied after composing
 its children, avoiding excess darkening where shapes overlap. Safe inline color
-styles are supported without reserializing unrelated source markup. It is
+styles are supported without reserializing unrelated source markup. A local
+definition pass resolves linear and centered radial gradient fills, including
+object bounds, user-space coordinates, transforms and spread modes. Export
+accepts an exact match to a historical flat preview but rejects changed raster
+pixels in the vector base. It is
 not a full SVG renderer: examples of incomplete or unrendered features include
-text, gradients, filters and reference-based shapes. Passive unsupported markup
+text, gradient strokes, linked gradients, filters and reference-based shapes. Passive unsupported markup
 may be preserved without preview support; active content, stylesheets and
 external resources are not accepted. This is not an SVG sanitization service.
 
