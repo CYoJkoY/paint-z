@@ -121,6 +121,13 @@ test "SVG retains source nodes, edits fills and reopens its paint across project
         defer reopened.deinit();
         try std.testing.expect(reopened.activePixels().get(11, 11).eql(.black));
         try std.testing.expectEqualSlices(u8, document.vector.?.bytes, reopened.vector.?.bytes);
+        var expected = try document.composite();
+        defer expected.deinit();
+        var actual = try reopened.composite();
+        defer actual.deinit();
+        for (0..document.height) |row| for (0..document.width) |column| {
+            try std.testing.expect(expected.get(@intCast(column), @intCast(row)).eql(actual.get(@intCast(column), @intCast(row))));
+        };
         reopened.layers.items[0].visible = false;
         try std.testing.expectError(error.ModifiedSvgBase, encode(allocator, reopened, "bad.svg"));
     }

@@ -36,6 +36,8 @@ pub const Operation = enum {
     duplicate_layer,
     delete_layer,
     move_layer,
+    layer_batch,
+    group_layers,
     layer,
     merge_down,
     flatten,
@@ -89,6 +91,7 @@ pub const Command = struct {
     contiguous: bool = true,
     combine: core.SelectionCombine = .replace,
     index: ?usize = null,
+    indices: []const usize = &.{},
     destination: usize = 0,
     delay: u16 = 10,
     name: ?[]const u8 = null,
@@ -419,6 +422,26 @@ pub const Session = struct {
             .duplicate_layer => try document.duplicateLayer(command.index orelse document.active),
             .delete_layer => try document.removeLayer(command.index orelse document.active),
             .move_layer => try document.moveLayer(command.index orelse document.active, command.destination),
+            .layer_batch, .group_layers => {
+                if (command.indices.len == 0 or command.indices.len > document.layers.items.len) return error.InvalidLayer;
+                for (command.indices, 0..) |index, position| {
+                    if (index >= document.layers.items.len) return error.InvalidLayer;
+                    if (std.mem.findScalar(usize, command.indices[0..position], index) != null) return error.InvalidLayer;
+                }
+                var parent = command.parent;
+                if (command.op == .group_layers) {
+                    try document.addLayer(command.name orelse "Group");
+                    document.layers.items[document.active].group = true;
+                    parent = document.layers.items[document.active].id;
+                }
+                for (command.indices) |index| {
+                    if (parent != null or command.ungroup) try document.setParent(index, if (command.ungroup) null else parent);
+                    const layer = &document.layers.items[index];
+                    if (command.visible) |visible| layer.visible = visible;
+                    if (command.locked) |locked| layer.locked = locked;
+                    if (command.clipping) |clipping| layer.clipping = clipping;
+                }
+            },
             .layer => {
                 const index = command.index orelse document.active;
                 if (index >= document.layers.items.len) return error.InvalidLayer;

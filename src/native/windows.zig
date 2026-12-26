@@ -1,6 +1,8 @@
 const std = @import("std");
 const win = @import("win32");
 const ui = @import("ui.zig");
+const input = @import("input.zig");
+var window_dpi: u32 = 96;
 const codec = @import("paintz").codec;
 const clipboard_allocator = std.heap.page_allocator;
 
@@ -194,11 +196,15 @@ const Canvas = struct {
 };
 
 fn coordinate(value: win.LPARAM, shift: u6) i32 {
+    return input.logical(rawCoordinate(value, shift), window_dpi);
+}
+
+fn rawCoordinate(value: win.LPARAM, shift: u6) i32 {
     return @as(i16, @bitCast(@as(u16, @truncate(@as(usize, @bitCast(value)) >> shift))));
 }
 
 fn dimension(value: win.LPARAM, shift: u6) i32 {
-    return @intCast(@as(u16, @truncate(@as(usize, @bitCast(value)) >> shift)));
+    return input.logical(@intCast(@as(u16, @truncate(@as(usize, @bitCast(value)) >> shift))), window_dpi);
 }
 
 pub fn preferredLocale(_: *const std.process.Environ.Map, buffer: []u8) []const u8 {
@@ -210,6 +216,7 @@ pub fn preferredLocale(_: *const std.process.Environ.Map, buffer: []u8) []const 
 }
 
 pub fn run(app: anytype, smoke: bool) !void {
+    _ = win.SetProcessDpiAwarenessContext(@ptrFromInt(@as(usize, @bitCast(@as(isize, -4)))));
     const Handler = struct {
         var instance: @TypeOf(app) = undefined;
         var painted: bool = false;
@@ -335,10 +342,17 @@ pub fn run(app: anytype, smoke: bool) !void {
                     return 0;
                 },
                 win.WM_ERASEBKGND => return 1,
+                win.WM_DPICHANGED => {
+                    window_dpi = @intCast(wparam & 0xffff);
+                    const suggested: *win.RECT = @ptrFromInt(@as(usize, @bitCast(lparam)));
+                    _ = win.SetWindowPos(window, null, suggested.left, suggested.top, suggested.right - suggested.left, suggested.bottom - suggested.top, win.SWP_NOZORDER | win.SWP_NOACTIVATE);
+                    _ = win.InvalidateRect(window, null, 0);
+                    return 0;
+                },
                 win.WM_GETMINMAXINFO => {
                     const info: *win.MINMAXINFO = @ptrFromInt(@as(usize, @bitCast(lparam)));
-                    var rect: win.RECT = .{ .left = 0, .top = 0, .right = ui.min_window_width, .bottom = ui.min_window_height };
-                    _ = win.AdjustWindowRectEx(&rect, win.WS_OVERLAPPEDWINDOW, 0, 0);
+                    var rect: win.RECT = .{ .left = 0, .top = 0, .right = input.physical(ui.min_window_width, window_dpi), .bottom = input.physical(ui.min_window_height, window_dpi) };
+                    _ = win.AdjustWindowRectExForDpi(&rect, win.WS_OVERLAPPEDWINDOW, 0, 0, window_dpi);
                     info.ptMinTrackSize.x = rect.right - rect.left;
                     info.ptMinTrackSize.y = rect.bottom - rect.top;
                     return 0;
@@ -350,17 +364,21 @@ pub fn run(app: anytype, smoke: bool) !void {
                     var rect: win.RECT = undefined;
                     _ = win.GetClientRect(window, &rect);
                     if (rect.right <= 0 or rect.bottom <= 0) return 0;
-                    if (!ensureBackbuffer(dc, rect.right, rect.bottom)) return 0;
+                    const width = @max(1, input.logical(rect.right, window_dpi));
+                    const height = @max(1, input.logical(rect.bottom, window_dpi));
+                    if (!ensureBackbuffer(dc, width, height)) return 0;
                     const previous_font = if (font != null) win.SelectObject(backbuffer_dc, font) else null;
                     defer {
                         if (previous_font) |selected| _ = win.SelectObject(backbuffer_dc, selected);
                     }
-                    instance.draw(Canvas{ .dc = backbuffer_dc, .width = rect.right, .height = rect.bottom, .pixels = backbuffer_pixels });
-                    _ = win.BitBlt(dc, 0, 0, rect.right, rect.bottom, backbuffer_dc, 0, 0, win.SRCCOPY);
+                    instance.draw(Canvas{ .dc = backbuffer_dc, .width = width, .height = height, .pixels = backbuffer_pixels });
+                    _ = win.SetStretchBltMode(dc, win.HALFTONE);
+                    _ = win.StretchBlt(dc, 0, 0, rect.right, rect.bottom, backbuffer_dc, 0, 0, width, height, win.SRCCOPY);
                     painted = true;
                     return 0;
                 },
                 win.WM_LBUTTONDOWN => {
+                    if (@as(usize, @bitCast(win.GetMessageExtraInfo())) & 0xffffff00 == 0xff515700) return 0;
                     if (instance.dialog == .none) {
                         const was_dragging = instance.dragging;
                         instance.pointerDown(wparam & win.MK_CONTROL != 0, coordinate(lparam, 0), coordinate(lparam, 16));
@@ -376,6 +394,7 @@ pub fn run(app: anytype, smoke: bool) !void {
                     }
                 },
                 win.WM_MOUSEMOVE => {
+                    if (@as(usize, @bitCast(win.GetMessageExtraInfo())) & 0xffffff00 == 0xff515700) return 0;
                     if (!tracking_leave) {
                         var tracking: win.TRACKMOUSEEVENT = .{ .cbSize = @sizeOf(win.TRACKMOUSEEVENT), .dwFlags = win.TME_LEAVE, .hwndTrack = window, .dwHoverTime = 0 };
                         tracking_leave = win.TrackMouseEvent(&tracking) != 0;
@@ -383,10 +402,10 @@ pub fn run(app: anytype, smoke: bool) !void {
                     instance.pointerMotion(wparam & win.MK_CONTROL != 0, coordinate(lparam, 0), coordinate(lparam, 16));
                 },
                 win.WM_MOUSEWHEEL => {
-                    var point: win.POINT = .{ .x = coordinate(lparam, 0), .y = coordinate(lparam, 16) };
+                    var point: win.POINT = .{ .x = rawCoordinate(lparam, 0), .y = rawCoordinate(lparam, 16) };
                     if (win.ScreenToClient(window, &point) == 0) return 0;
                     const delta: i16 = @bitCast(@as(u16, @truncate(wparam >> 16)));
-                    instance.scrollWithControl(wparam & win.MK_CONTROL != 0, delta, point.x, point.y);
+                    instance.scrollWithControl(wparam & win.MK_CONTROL != 0, delta, input.logical(point.x, window_dpi), input.logical(point.y, window_dpi));
                 },
                 win.WM_MOUSELEAVE => {
                     tracking_leave = false;
@@ -398,14 +417,35 @@ pub fn run(app: anytype, smoke: bool) !void {
                     return 0;
                 },
                 win.WM_LBUTTONUP => {
+                    if (@as(usize, @bitCast(win.GetMessageExtraInfo())) & 0xffffff00 == 0xff515700) return 0;
                     instance.up(coordinate(lparam, 0), coordinate(lparam, 16));
                 },
                 win.WM_RBUTTONDOWN => {
+                    if (@as(usize, @bitCast(win.GetMessageExtraInfo())) & 0xffffff00 == 0xff515700) return 0;
                     const was_dragging = instance.dragging;
                     instance.rightDown(wparam & win.MK_CONTROL != 0, coordinate(lparam, 0), coordinate(lparam, 16));
                     present_stroke_start = !was_dragging and instance.dragging and instance.tool.freehand();
                 },
-                win.WM_RBUTTONUP => instance.buttonUp(true, coordinate(lparam, 0), coordinate(lparam, 16)),
+                win.WM_RBUTTONUP => {
+                    if (@as(usize, @bitCast(win.GetMessageExtraInfo())) & 0xffffff00 == 0xff515700) return 0;
+                    instance.buttonUp(true, coordinate(lparam, 0), coordinate(lparam, 16));
+                },
+                win.WM_POINTERDOWN, win.WM_POINTERUPDATE, win.WM_POINTERUP => {
+                    var pen: win.POINTER_PEN_INFO = undefined;
+                    if (win.GetPointerPenInfo(@intCast(wparam & 0xffff), &pen) == 0) return win.DefWindowProcW(window, message, wparam, lparam);
+                    var point = pen.pointerInfo.ptPixelLocation;
+                    if (win.ScreenToClient(window, &point) == 0) return 0;
+                    const x = input.logical(point.x, window_dpi);
+                    const y = input.logical(point.y, window_dpi);
+                    const pressure = input.pressure(pen.pressure, pen.penMask & win.PEN_MASK_PRESSURE != 0);
+                    const control = win.GetKeyState(win.VK_CONTROL) < 0;
+                    if (pen.pointerInfo.pointerFlags & win.POINTER_FLAG_CANCELED != 0) {
+                        instance.cancelStroke();
+                    } else if (message == win.WM_POINTERDOWN) {
+                        instance.tabletDown(control, pen.penFlags & win.PEN_FLAG_BARREL != 0, pen.penFlags & (win.PEN_FLAG_ERASER | win.PEN_FLAG_INVERTED) != 0, pressure, x, y);
+                        present_stroke_start = instance.dragging;
+                    } else if (message == win.WM_POINTERUP) instance.tabletUp(x, y) else instance.tabletMove(control, pressure, x, y);
+                },
                 win.WM_MBUTTONDOWN => instance.middleDown(wparam & win.MK_CONTROL != 0, coordinate(lparam, 0), coordinate(lparam, 16)),
                 win.WM_MBUTTONUP => instance.middleUp(wparam & win.MK_CONTROL != 0, coordinate(lparam, 0), coordinate(lparam, 16)),
                 win.WM_XBUTTONDOWN, win.WM_XBUTTONUP => {
@@ -464,7 +504,7 @@ pub fn run(app: anytype, smoke: bool) !void {
                 },
                 else => return win.DefWindowProcW(window, message, wparam, lparam),
             }
-            if (instance.pressed_control != null or instance.dragging or instance.panning or instance.color_drag != null or (instance.radial_open and instance.radial_keyboard == null)) {
+            if (instance.pressed_control != null or instance.layer_drag != null or instance.dragging or instance.panning or instance.color_drag != null or (instance.radial_open and instance.radial_keyboard == null)) {
                 if (win.GetCapture() != window) _ = win.SetCapture(window);
             } else if (win.GetCapture() == window) _ = win.ReleaseCapture();
             updatePanelTimer(window);
@@ -506,6 +546,7 @@ pub fn run(app: anytype, smoke: bool) !void {
         try std.unicode.utf8ToUtf16Le(title_buffer[0 .. title_buffer.len - 1], @import("localization.zig").english(.window_title));
     title_buffer[title_length] = 0;
     const window = win.CreateWindowExW(0, name, @ptrCast(&title_buffer), win.WS_OVERLAPPEDWINDOW, win.CW_USEDEFAULT, win.CW_USEDEFAULT, 1100, 820, null, null, module, null) orelse return error.CreateWindowFailed;
+    window_dpi = if (smoke) 96 else @max(96, win.GetDpiForWindow(window));
     const dark: win.BOOL = 1;
     if (win.DwmSetWindowAttribute(window, 20, &dark, @sizeOf(win.BOOL)) != 0) _ = win.DwmSetWindowAttribute(window, 19, &dark, @sizeOf(win.BOOL));
     const caption = Canvas.nativeColor(ui.color.rail);

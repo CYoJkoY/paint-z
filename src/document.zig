@@ -54,8 +54,7 @@ pub const VectorSource = struct {
     references: usize = 1,
 
     fn release(self: *VectorSource, allocator: Allocator) void {
-        self.references -= 1;
-        if (self.references == 0) {
+        if (@atomicRmw(usize, &self.references, .Sub, 1, .acq_rel) == 1) {
             allocator.free(self.bytes);
             allocator.destroy(self);
         }
@@ -97,7 +96,7 @@ pub const Document = struct {
         var result: Document = .{ .allocator = self.allocator, .width = self.width, .height = self.height, .active = self.active, .next_layer_id = self.next_layer_id, .profile = self.profile, .frame_count = self.frame_count, .frame_delays = self.frame_delays };
         errdefer result.deinit();
         if (self.vector) |source| {
-            source.references += 1;
+            _ = @atomicRmw(usize, &source.references, .Add, 1, .monotonic);
             result.vector = source;
         }
         if (self.icc) |bytes| result.icc = try self.allocator.dupe(u8, bytes);
@@ -516,8 +515,13 @@ pub const Document = struct {
     }
 
     pub fn compositeFrame(self: Document, frame: usize) !Surface {
+        return self.compositeFrameRegion(frame, self.fullRegion());
+    }
+
+    pub fn compositeFrameRegion(self: Document, frame: usize, region: Rect) !Surface {
         if (frame >= self.frame_count) return error.InvalidFrame;
-        return self.compositeChildren(@intCast(frame), null, 0, 0, 0, self.fullRegion());
+        if (region.left < 0 or region.top < 0 or region.right > self.width or region.bottom > self.height or region.left >= region.right or region.top >= region.bottom) return error.InvalidRegion;
+        return self.compositeChildren(@intCast(frame), null, 0, 0, 0, region);
     }
 
     fn fullRegion(self: Document) Rect {

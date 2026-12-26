@@ -41,14 +41,16 @@ available for keyboard navigation. The wand (`W`) selects connected pixels
 display only: selected interiors retain their color, edges alternate black and
 white, and a violet overlay marks excluded pixels. The eyedropper (`I`) reads committed RGBA. Both tools default to
 the active layer; Ctrl samples the composite. Neither samples onion skin,
-checkerboard or selection feedback. The HUD does not yet expose tool-specific hardness/opacity, wand
-tolerance or gradient controls, and the native panels are
-basic views rather than the complete management UI. X11 labels use an optional
-fontset with an English fallback; Windows uses UTF-16 GDI text. High-DPI
-awareness, tablet-button mapping and assistive-technology focus trees remain
-unimplemented. These are known UI limitations, not supported features. New UI
-tools should call core APIs rather than reimplement editing behavior in a
-platform adapter.
+checkerboard or selection feedback. The tool panel exposes opacity, hardness,
+wand tolerance, spacing and strength, with per-tool keyboard bindings and a
+configurable tablet barrel-button action. Windows pointer-pen events provide
+pressure, barrel and eraser input; X11 does not currently expose tablet
+pressure. Windows scales its drawing surface and pointer coordinates for
+high-DPI displays. X11 labels use an optional fontset with an English fallback;
+Windows uses UTF-16 GDI text. Focused controls show an outline and keyboard
+navigation is available, but a complete assistive-technology accessibility tree
+remains unsupported. New UI tools should call core APIs rather than
+reimplement editing behavior in a platform adapter.
 
 ## Build targets
 
@@ -248,13 +250,24 @@ optional MP4 adapter (`src/native/motion.zig`) streams rendered frames to FFmpeg
 with their document timings and replaces the output file only after a successful
 encode. The shared library and core do not require FFmpeg.
 
-Sparse tile storage and damaged-region stroke previews already avoid some
-unnecessary work. A full workspace refresh still composites and converts the
-entire active canvas, including off-screen regions. Viewport-only rendering,
-thumbnail invalidation and lazy document decoding are separate performance
-work; off-screen pixels may contribute to a visible composite or export and
-must never be discarded from project data. Measure large pans/zooms and
-thumbnail refreshes before claiming a memory or latency improvement.
+Sparse tile storage and damaged-region stroke previews avoid unnecessary work.
+For canvases above four megapixels, the native UI requests a viewport region
+and downsamples while zoomed out; pan, zoom and frame changes refresh that view.
+Stroke updates rerender only the intersecting visible region. Layer thumbnails
+are revision-keyed and stay cached while their source layer is unchanged.
+Off-screen pixels remain in document data and still contribute to exports.
+Document decoding and compositing are not generally lazy, and view refreshes
+are synchronous; viewport rendering does not imply every large-document
+operation is backgrounded.
+
+The recovery store writes independent PZDOC snapshots atomically under the
+application data directory. It never writes to a source or export path. A
+previous snapshot is offered at startup; accepting it opens the recovered
+document as unsaved work. An unclean-shutdown marker disables native plugin
+loading on the next launch. A clean exit clears the recovery snapshot and
+marker. Animation encoding may run in a background job, writes to a temporary
+destination and publishes only a completed result; cancellation or failure
+leaves the previous export intact.
 
 The native UI looks up stable message keys through `src/native/localization.zig`.
 A Zig tool runs on the build host, reads one CSV record at a time, and writes

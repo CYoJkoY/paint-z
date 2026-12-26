@@ -7,6 +7,9 @@ const picker = @import("color_picker.zig");
 const stroke_input = @import("stroke_input.zig");
 const motion = @import("motion.zig");
 const preferences = @import("preferences.zig");
+const Recovery = @import("recovery.zig").Store;
+const pointer_input = @import("input.zig");
+const ExportJob = @import("export_job.zig").Job;
 const extensions = @import("extensions.zig");
 const Market = @import("market.zig");
 const plugin_abi = @import("plugin_abi");
@@ -37,6 +40,8 @@ const Tool = enum {
     }
 };
 const brushes = @import("brush_case.zig");
+const tool_defaults = [_]u32{ 'B', 'P', 'E', 'L', 'R', 'O', 'F', 'W', 'I', 'U' };
+const Parameter = enum { opacity, hardness, tolerance, spacing, strength };
 const Preset = brushes.Shape;
 const special_labels = [_]Key{ .brush_italic, .brush_rake, .brush_spray };
 const PresetControl = struct { preset: Preset, icon: icons.Icon, label: Key };
@@ -97,7 +102,7 @@ const tool_row_step = 24;
 const tool_columns = 6;
 const tool_grid_height: i32 = ((tool_entries.len + 2 + tool_columns - 1) / tool_columns) * tool_row_step;
 const tool_header_height = 44;
-const Dialog = enum { none, market, open, save, export_gif, export_mp4, frame_duration, confirm_new, confirm_open, confirm_quit, import_palette, export_palette, import_settings, export_settings, unlock, encrypt, import_brushes };
+const Dialog = enum { none, recovery, market, open, save, export_gif, export_mp4, frame_duration, confirm_new, confirm_open, confirm_quit, import_palette, export_palette, import_settings, export_settings, unlock, encrypt, import_brushes };
 const SaveFormat = enum {
     png,
     pzdoc,
@@ -144,6 +149,9 @@ const Settings = struct {
     opened: [panels.len]bool = @splat(false),
     pinned: [panels.len]bool,
     favorites: preferences.Swatches,
+    tool_keys: [tool_defaults.len]u32 = tool_defaults,
+    parameters: [5]u16 = .{ 100, 100, 24, 25, 100 },
+    tablet_button: pointer_input.TabletButton = .secondary,
 };
 const Blend = enum {
     normal,
@@ -296,6 +304,10 @@ const RadialFace = struct {
 };
 
 const Action = union(enum) {
+    tool_options,
+    tablet_mapping,
+    bind_key,
+    parameter: struct { kind: Parameter, increase: bool },
     panel: RecallPanel,
     tool: Tool,
     deselect,
@@ -329,6 +341,10 @@ const Action = union(enum) {
     next_layer,
     duplicate_layer,
     layer_visibility,
+    layer_lock,
+    layer_group,
+    layer_ungroup,
+    layer_clip,
     merge_up,
     merge_down,
     split_layer,
@@ -455,6 +471,23 @@ pub const App = struct {
     last_x: i32 = 0,
     last_y: i32 = 0,
     dirty: bool = false,
+    recovery: ?Recovery = null,
+    export_job: ?*ExportJob = null,
+    background_exports: bool = false,
+    safe_mode: bool = false,
+    selected_layers: std.ArrayList(usize) = .empty,
+    layer_drag: ?struct { index: usize, x: i32, y: i32 } = null,
+    layer_locked: bool = false,
+    layer_clipping: bool = false,
+    tool_options: bool = false,
+    binding_tool: bool = false,
+    tool_keys: [tool_defaults.len]u32 = tool_defaults,
+    parameters: [5]u16 = .{ 100, 100, 24, 25, 100 },
+    focused: ?Control = null,
+    pointer_pressure: f64 = 1,
+    tablet_button: pointer_input.TabletButton = .secondary,
+    tablet_tool: ?Tool = null,
+    tablet_right: bool = false,
     quit: bool = false,
     dialog: Dialog = .none,
     dialog_error: ?Key = null,
@@ -469,6 +502,10 @@ pub const App = struct {
     image: []u32 = &.{},
     image_width: u32 = 0,
     image_height: u32 = 0,
+    view: ?api.pz_stroke_region = null,
+    view_step: u32 = 1,
+    cache_width: u32 = 0,
+    cache_height: u32 = 0,
     status: [512]u8 = @splat(0),
     status_len: usize = 0,
     status_key: ?Key = .hud_shortcuts,
@@ -487,8 +524,12 @@ pub const App = struct {
         pixels: [preview_size * preview_size]u32 = undefined,
         width: u32 = 0,
         height: u32 = 0,
+        revision: u64 = 0,
 
         fn refresh(self: *@This(), context: *api.pz_context) void {
+            const revision = api.pz_layer_revision(context, self.index);
+            if (revision == self.revision and self.width > 0) return;
+            self.revision = revision;
             self.width = 0;
             self.height = 0;
             if (api.pz_layer_thumbnail_sized(context, self.index, preview_size, &self.width, &self.height) == 0) return;
@@ -549,6 +590,9 @@ pub const App = struct {
     }
 
     fn deinit(self: *App) void {
+        self.selected_layers.deinit(allocator);
+        if (self.export_job) |job| job.deinit(self.io);
+        if (self.recovery) |*store| store.deinit(self.io);
         std.crypto.secureZero(u8, &self.password);
         self.extensions.deinit();
         self.case.deinit();
@@ -588,14 +632,47 @@ pub const App = struct {
         if (self.check(api.pz_apply(self.context, json.ptr, json.len, null, 0))) {
             self.dirty = true;
             self.refresh();
+            self.recoverChanged();
         }
+    }
+
+    fn recoverChanged(self: *App) void {
+        if (self.dirty) if (self.recovery) |*store| store.changed(self.io, self.context);
     }
 
     fn refresh(self: *App) void {
         self.paste_generation +%= 1;
         self.refreshWorkspace();
+        self.refreshImage();
+    }
+
+    fn refreshImage(self: *App) void {
+        self.image_width = api.pz_width(self.context);
+        self.image_height = api.pz_height(self.context);
+        self.view = null;
+        self.view_step = 1;
+        self.cache_width = self.image_width;
+        self.cache_height = self.image_height;
+        if (@as(u64, self.image_width) * self.image_height > 4 * 1024 * 1024) {
+            self.view_step = @intFromFloat(@ceil(@max(1, 1 / self.zoom)));
+            const start = self.position(0, self.canvasTop());
+            const end = self.position(self.viewport_width, self.canvasBottom());
+            const step: i32 = @intCast(self.view_step);
+            const left = std.math.clamp(@divFloor(start.x, step) * step, 0, @as(i32, @intCast(self.image_width)));
+            const top = std.math.clamp(@divFloor(start.y, step) * step, 0, @as(i32, @intCast(self.image_height)));
+            const right = std.math.clamp(@divFloor(end.x + step, step) * step, left, @as(i32, @intCast(self.image_width)));
+            const bottom = std.math.clamp(@divFloor(end.y + step, step) * step, top, @as(i32, @intCast(self.image_height)));
+            self.view = .{ .left = left, .top = top, .right = right, .bottom = bottom };
+            self.cache_width = @intCast(@divTrunc(right - left + step - 1, step));
+            self.cache_height = @intCast(@divTrunc(bottom - top + step - 1, step));
+        }
+        if (self.cache_width == 0 or self.cache_height == 0) {
+            allocator.free(self.image);
+            self.image = &.{};
+            return;
+        }
         self.refreshOnion();
-        if (!self.check(api.pz_render(self.context))) return;
+        if (!self.check(if (self.view) |region| api.pz_render_view(self.context, region, self.view_step, -1) else api.pz_render(self.context))) return;
         var length: usize = 0;
         const rgba = api.pz_result(self.context, &length);
         const count = length / 4;
@@ -607,11 +684,9 @@ pub const App = struct {
             allocator.free(self.image);
             self.image = replacement;
         }
-        self.image_width = api.pz_width(self.context);
-        self.image_height = api.pz_height(self.context);
         self.refreshSelection(count);
         for (self.image, 0..) |*pixel, index| {
-            pixel.* = self.canvasPixel(rgba[index * 4 ..][0..4].*, index % self.image_width, index / self.image_width);
+            pixel.* = self.canvasPixel(rgba[index * 4 ..][0..4].*, index % self.cache_width, index / self.cache_width);
         }
     }
 
@@ -626,7 +701,7 @@ pub const App = struct {
                 return;
             };
         }
-        if (required > 0 and !self.check(api.pz_selection_mask(self.context, self.selection_mask.ptr, required))) {
+        if (required > 0 and !self.check(if (self.view) |region| api.pz_selection_view(self.context, region, self.view_step, self.selection_mask.ptr, required) else api.pz_selection_mask(self.context, self.selection_mask.ptr, required))) {
             allocator.free(self.selection_mask);
             self.selection_mask = &.{};
         }
@@ -646,7 +721,7 @@ pub const App = struct {
 
     fn readWorkspace(self: *App, requested: ?usize, history_only: bool) void {
         if (self.dragging or !self.check(api.pz_workspace_state(self.context))) return;
-        const Layer = struct { id: u32, parent: ?u32, name: []const u8, frame: usize, visible: bool, joined: bool, mode: Blend };
+        const Layer = struct { id: u32, parent: ?u32, name: []const u8, frame: usize, visible: bool, locked: bool, clipping: bool, joined: bool, mode: Blend };
         const State = struct {
             active: usize,
             selection: bool,
@@ -699,6 +774,8 @@ pub const App = struct {
         }
         const layer = state.layers[self.active_layer];
         self.layer_visible = layer.visible;
+        self.layer_locked = layer.locked;
+        self.layer_clipping = layer.clipping;
         self.layer_joined = layer.joined;
         self.layer_blend = layer.mode;
         const active = self.layer_count - 1 - self.layer_position;
@@ -733,20 +810,23 @@ pub const App = struct {
     }
 
     fn canvasPixel(self: *const App, rgba: [4]u8, horizontal: usize, vertical: usize) u32 {
-        const index = vertical * self.image_width + horizontal;
-        const rgb = if (self.onion_background.len == 0) displayPixel(rgba, horizontal, vertical) else overPixel(rgba, self.onion_background[index]);
+        const index = vertical * self.cache_width + horizontal;
+        const x = horizontal * self.view_step + @as(usize, @intCast(if (self.view) |region| region.left else 0));
+        const y = vertical * self.view_step + @as(usize, @intCast(if (self.view) |region| region.top else 0));
+        const rgb = if (self.onion_background.len == 0) displayPixel(rgba, x, y) else overPixel(rgba, self.onion_background[index]);
         const mask = self.selection_mask;
         if (mask.len == 0) return rgb;
         if (mask[index] == 0) return overPixel(.{ 43, 32, 75, 148 }, rgb);
-        if (horizontal == 0 or vertical == 0 or horizontal + 1 == self.image_width or vertical + 1 == self.image_height or
-            mask[index - 1] == 0 or mask[index + 1] == 0 or mask[index - self.image_width] == 0 or mask[index + self.image_width] == 0)
-            return if ((horizontal + vertical) % 8 < 4) 0xffffff else 0x081321;
+        if (x == 0 or y == 0 or x + self.view_step >= self.image_width or y + self.view_step >= self.image_height or
+            (horizontal > 0 and mask[index - 1] == 0) or (horizontal + 1 < self.cache_width and mask[index + 1] == 0) or
+            (vertical > 0 and mask[index - self.cache_width] == 0) or (vertical + 1 < self.cache_height and mask[index + self.cache_width] == 0))
+            return if ((x + y) % 8 < 4) 0xffffff else 0x081321;
         return rgb;
     }
 
     fn refreshOnion(self: *App) void {
-        const width = api.pz_width(self.context);
-        const height = api.pz_height(self.context);
+        const width = self.cache_width;
+        const height = self.cache_height;
         const count = if (self.onion_enabled and self.frame_count > 1 and self.playback_at == null) @as(usize, width) * height else 0;
         if (self.onion_background.len != count) {
             allocator.free(self.onion_background);
@@ -760,7 +840,7 @@ pub const App = struct {
         };
         for (neighbors) |neighbor| {
             const frame = neighbor.frame orelse continue;
-            if (api.pz_render_frame(self.context, frame) == 0) continue;
+            if ((if (self.view) |region| api.pz_render_view(self.context, region, self.view_step, @intCast(frame)) else api.pz_render_frame(self.context, frame)) == 0) continue;
             const rgba = api.pz_result(self.context, null);
             for (self.onion_background, 0..) |*pixel, index| {
                 const alpha = rgba[index * 4 + 3] / 4;
@@ -770,6 +850,29 @@ pub const App = struct {
     }
 
     fn updateStrokePreview(self: *App) bool {
+        if (self.view) |region| {
+            var damage: api.pz_stroke_region = undefined;
+            if (!self.check(api.pz_stroke_damage(self.context, &damage))) return false;
+            const step: i32 = @intCast(self.view_step);
+            const clipped: api.pz_stroke_region = .{
+                .left = @max(region.left, @divFloor(damage.left, step) * step),
+                .top = @max(region.top, @divFloor(damage.top, step) * step),
+                .right = @min(region.right, @divFloor(damage.right + step - 1, step) * step),
+                .bottom = @min(region.bottom, @divFloor(damage.bottom + step - 1, step) * step),
+            };
+            if (clipped.left >= clipped.right or clipped.top >= clipped.bottom) return true;
+            if (!self.check(api.pz_render_view(self.context, clipped, self.view_step, -1))) return false;
+            const width: usize = @intCast(@divTrunc(clipped.right - clipped.left + step - 1, step));
+            const height: usize = @intCast(@divTrunc(clipped.bottom - clipped.top + step - 1, step));
+            const left: usize = @intCast(@divTrunc(clipped.left - region.left, step));
+            const top: usize = @intCast(@divTrunc(clipped.top - region.top, step));
+            const rgba = api.pz_result(self.context, null);
+            for (0..height) |row| for (0..width) |column| {
+                const offset = (row * width + column) * 4;
+                self.image[(top + row) * self.cache_width + left + column] = self.canvasPixel(rgba[offset..][0..4].*, left + column, top + row);
+            };
+            return true;
+        }
         var patch: api.pz_stroke_region = undefined;
         if (!self.check(api.pz_stroke_preview(self.context, &patch))) return false;
         if (patch.left == patch.right) return true;
@@ -821,6 +924,13 @@ pub const App = struct {
         self.drawControlHint(canvas);
         if (self.radial_open) self.drawRadial(canvas);
         if (self.dialog != .none) self.drawDialog(canvas);
+        if (self.dialog == .none) if (self.focused) |control| {
+            const bounds = control.bounds;
+            canvas.fill(bounds.left, bounds.top, bounds.width, 2, self.extensions.theme.accent);
+            canvas.fill(bounds.left, bounds.bottom() - 2, bounds.width, 2, self.extensions.theme.accent);
+            canvas.fill(bounds.left, bounds.top, 2, bounds.height, self.extensions.theme.accent);
+            canvas.fill(bounds.right() - 2, bounds.top, 2, bounds.height, self.extensions.theme.accent);
+        };
     }
 
     fn canvasTop(self: *const App) i32 {
@@ -947,7 +1057,11 @@ pub const App = struct {
         ui.rounded(canvas, .{ .left = clip.left - 3, .top = clip.top - 2, .width = clip.width + 6, .height = clip.height + 8 }, 3, ui.color.shadow);
         canvas.fill(clip.left - 1, clip.top - 1, clip.width + 2, clip.height + 2, theme.outline);
         canvas.beginClip(clip.left, clip.top, clip.width, clip.height);
-        canvas.image(self.imageLeft() + @as(i32, @intFromFloat(self.pan_x)), self.imageTop() + @as(i32, @intFromFloat(self.pan_y)), self.image_width, self.image_height, self.zoom, self.image);
+        if (self.image.len > 0) {
+            const left: f64 = @floatFromInt(if (self.view) |region| region.left else 0);
+            const top: f64 = @floatFromInt(if (self.view) |region| region.top else 0);
+            canvas.image(self.imageLeft() + @as(i32, @intFromFloat(self.pan_x + left * self.zoom)), self.imageTop() + @as(i32, @intFromFloat(self.pan_y + top * self.zoom)), self.cache_width, self.cache_height, self.zoom * @as(f64, @floatFromInt(self.view_step)), self.image);
+        }
         self.drawLiveOutline(canvas);
         self.drawBrushPreview(canvas);
         canvas.endClip();
@@ -1208,6 +1322,7 @@ pub const App = struct {
 
     fn dialogMessage(self: *const App) Key {
         return switch (self.dialog) {
+            .recovery => .recovery_prompt,
             .open => .dialog_open,
             .save => if (self.save_as) .action_save_as else .save_project,
             .export_gif => .dialog_export_gif,
@@ -1422,14 +1537,22 @@ pub const App = struct {
                     controls.add(.{ .left = body.right() - 27, .top = body.top + 27, .width = 27, .height = 24 }, .blend_next, .blend_next, .next);
                 }
                 const count = @min(page_size, self.layer_count - self.layer_page * page_size);
+                const batch_entries = [_]struct { action: Action, label: Key, icon: icons.Icon }{
+                    .{ .action = .layer_lock, .label = .layer_lock, .icon = .pin },
+                    .{ .action = .layer_group, .label = .layer_group, .icon = .add_layer },
+                    .{ .action = .layer_ungroup, .label = .layer_ungroup, .icon = .split },
+                    .{ .action = .layer_clip, .label = .layer_clip, .icon = .eye },
+                };
+                const batch_width = @divTrunc(body.width + 3, 4);
+                for (batch_entries, 0..) |entry, index| controls.add(.{ .left = body.left + @as(i32, @intCast(index)) * batch_width, .top = body.top + 54, .width = batch_width - 3, .height = 24 }, entry.action, entry.label, entry.icon);
                 if (count > 0 and body.height >= 102) {
-                    const columns: i32 = if (body.height - 54 < 44 * @as(i32, count) and count > 2) 2 else 1;
+                    const columns: i32 = if (body.height - 81 < 44 * @as(i32, count) and count > 2) 2 else 1;
                     const row_count = @divTrunc(@as(i32, @intCast(count)) + columns - 1, columns);
-                    const pitch = @min(72, @divTrunc(body.height - 54, row_count));
+                    const pitch = @min(72, @divTrunc(body.height - 81, row_count));
                     const cell = @divTrunc(body.width + 4, columns);
                     for (0..count) |slot| {
                         const cell_index: i32 = @intCast(slot);
-                        controls.add(.{ .left = body.left + @mod(cell_index, columns) * cell, .top = body.top + 54 + @divTrunc(cell_index, columns) * pitch, .width = cell - 4, .height = pitch - 2 }, .{ .layer_row = slot }, null, .eye);
+                        controls.add(.{ .left = body.left + @mod(cell_index, columns) * cell, .top = body.top + 81 + @divTrunc(cell_index, columns) * pitch, .width = cell - 4, .height = pitch - 2 }, .{ .layer_row = slot }, null, .eye);
                     }
                 }
             },
@@ -1458,6 +1581,22 @@ pub const App = struct {
                 }
             },
             .tools => {
+                controls.add(.{ .left = bounds.left + 8, .top = bounds.top + 8, .width = 28, .height = 28 }, .tool_options, .tool_options, .settings);
+                if (self.tool_options) {
+                    for (std.enums.values(Parameter), 0..) |kind, index| {
+                        const top = body.top + @as(i32, @intCast(index)) * 23;
+                        if (top + 21 > body.bottom()) break;
+                        controls.add(.{ .left = body.left, .top = top, .width = 25, .height = 21 }, .{ .parameter = .{ .kind = kind, .increase = false } }, null, .previous);
+                        controls.add(.{ .left = body.left + 29, .top = top, .width = body.width - 29, .height = 21 }, .{ .parameter = .{ .kind = kind, .increase = true } }, null, .next);
+                    }
+                    if (body.height >= 140) controls.add(.{ .left = body.left, .top = body.top + 116, .width = body.width, .height = 22 }, .bind_key, .bind_key, .settings);
+                    if (body.height >= 164) controls.add(.{ .left = body.left, .top = body.top + 140, .width = body.width, .height = 22 }, .tablet_mapping, switch (self.tablet_button) {
+                        .secondary => .tablet_secondary,
+                        .eraser => .tablet_eraser,
+                        .undo => .tablet_undo,
+                    }, .settings);
+                    return controls;
+                }
                 const cell_width = @divTrunc(body.width + 4, tool_columns);
                 for (tool_entries, 0..) |entry, index| {
                     const row = @as(i32, @intCast(index / tool_columns)) * tool_row_step;
@@ -1734,6 +1873,23 @@ pub const App = struct {
     fn drawControl(self: *const App, canvas: anytype, control: Control) void {
         const theme = self.extensions.theme;
         const bounds = control.bounds;
+        if (control.action == .parameter) {
+            const parameter = control.action.parameter;
+            ui.card(canvas, bounds, 4, theme.surface, theme.outline);
+            if (parameter.increase) {
+                var buffer: [80]u8 = undefined;
+                const parameter_key: Key = switch (parameter.kind) {
+                    .opacity => .parameter_opacity,
+                    .hardness => .parameter_hardness,
+                    .tolerance => .parameter_tolerance,
+                    .spacing => .parameter_spacing,
+                    .strength => .parameter_strength,
+                };
+                const label = std.fmt.bufPrint(&buffer, "{s}: {d} +", .{ self.text(parameter_key), self.parameters[@backingInt(parameter.kind)] }) catch "";
+                ui.centerText(canvas, bounds, label, theme.text);
+            } else ui.centerText(canvas, bounds, "-", theme.text);
+            return;
+        }
         if (control.action == .hex_edit or control.action == .channel) {
             const channel = if (control.action == .channel) control.action.channel else null;
             const editing = self.hex_editing and self.editing_channel == channel;
@@ -1766,7 +1922,7 @@ pub const App = struct {
         const selected = switch (control.action) {
             .edit_right => |right| right == self.editing_right,
             .color_mode => |mode| if (mode) |model| self.color_mode == model and (self.compact_channels or self.boundsFor(.colors).?.height >= full_palette_height) else !self.compact_channels,
-            .layer_row => |slot| self.active_row == slot,
+            .layer_row => |slot| self.active_row == slot or std.mem.findScalar(usize, self.selected_layers.items, self.rows[slot].index) != null,
             .history_row => |index| index == self.history.current,
             .panel => |panel| self.boundsFor(panel) != null,
             .tool => |tool| self.tool == tool,
@@ -1896,6 +2052,7 @@ pub const App = struct {
     }
 
     pub fn resize(self: *App, width: i32, height: i32) void {
+        self.focused = null;
         self.viewport_width = @max(1, width);
         self.viewport_height = @max(1, height);
         if (self.extensions.layout) |layout| {
@@ -1909,6 +2066,7 @@ pub const App = struct {
         }
         if (self.radial_open) self.placeRadial(self.radial_origin_x, self.radial_origin_y);
         if (self.boundsFor(.history)) |bounds| self.history.reveal(bounds);
+        if (self.view != null) self.refreshImage();
     }
 
     fn overWorkspace(self: *const App, horizontal: i32, vertical: i32) bool {
@@ -1961,6 +2119,7 @@ pub const App = struct {
             self.pan_x = anchor_x - (anchor_x - self.pan_x) * (next / self.zoom);
             self.pan_y = anchor_y - (anchor_y - self.pan_y) * (next / self.zoom);
             self.zoom = next;
+            if (self.view != null) self.refreshImage();
         } else if (self.tool.freehand()) self.changeDiameter(@floatFromInt(wheelSteps(&self.wheel_remainder, delta)));
     }
 
@@ -2041,7 +2200,8 @@ pub const App = struct {
     }
 
     pub fn panelDelay(self: *const App) ?u32 {
-        const poll: ?u32 = if (self.market.job != null) 60 else null;
+        const recovering = if (self.recovery) |store| store.job != null or store.pending else false;
+        const poll: ?u32 = if (self.market.job != null or recovering or self.export_job != null) 60 else null;
         const deadline = if (self.panel_close_at) |close_at| @min(close_at, self.playback_at orelse close_at) else self.playback_at orelse return poll;
         return @intCast(@min(poll orelse std.math.maxInt(u32), @max(0, deadline - self.nowMs())));
     }
@@ -2053,9 +2213,23 @@ pub const App = struct {
     }
 
     pub fn expirePanel(self: *App) bool {
+        if (self.recovery) |*store| {
+            store.poll(self.io, self.context);
+            if (store.failed) {
+                self.status_key = .recovery_failed;
+                store.failed = false;
+            }
+        }
+        var export_changed = false;
+        if (self.export_job) |job| if (job.done.load(.acquire)) {
+            if (job.result) |_| self.status_key = .status_exported else |err| self.tell(@errorName(err));
+            job.deinit(self.io);
+            self.export_job = null;
+            export_changed = true;
+        };
         const now = self.nowMs();
         const market_changed = self.market.poll(self.io);
-        const expired = self.expirePanelAt(now) or market_changed;
+        const expired = self.expirePanelAt(now) or market_changed or export_changed;
         const deadline = self.playback_at orelse return expired;
         if (now < deadline) return expired;
         const frame = (self.active_frame + 1) % self.frame_count;
@@ -2140,7 +2314,7 @@ pub const App = struct {
         return switch (panel) {
             .layers => std.math.clamp(self.statusTop() - self.canvasTop() - 80, 154, 392),
             .history => std.math.clamp(self.statusTop() - self.canvasTop() - 80, History.chrome + History.pitch, History.chrome + History.capacity * History.pitch),
-            .tools => if (self.tool == .brush) std.math.clamp(self.statusTop() - self.canvasTop() - 40, 154, 236) else tool_header_height + tool_grid_height + 36,
+            .tools => if (self.tool == .brush or self.tool_options) std.math.clamp(self.statusTop() - self.canvasTop() - 40, 190, 236) else tool_header_height + tool_grid_height + 36,
             .document => 144,
             .colors => blk: {
                 const room = self.statusTop() - self.canvasTop() - dock_handle_height - 11;
@@ -2325,7 +2499,24 @@ pub const App = struct {
 
     fn activate(self: *App, action: Action) void {
         if (!self.available(action)) return;
+        self.focused = null;
         switch (action) {
+            .tablet_mapping => self.tablet_button = @fromBackingInt(@intCast((@backingInt(self.tablet_button) + 1) % 3)),
+            .tool_options => self.tool_options = !self.tool_options,
+            .bind_key => {
+                self.binding_tool = true;
+                self.status_key = .bind_key;
+            },
+            .parameter => |parameter| {
+                const value = &self.parameters[@backingInt(parameter.kind)];
+                const maximum: u16 = switch (parameter.kind) {
+                    .tolerance, .strength => 255,
+                    .spacing => 1000,
+                    else => 100,
+                };
+                const minimum: u16 = if (parameter.kind == .spacing) 1 else 0;
+                value.* = @intCast(std.math.clamp(@as(i32, value.*) + @as(i32, if (parameter.increase) 1 else -1), minimum, maximum));
+            },
             .panel => |panel| {
                 if (self.panel == panel and (self.panel_hold or self.panel_pinned)) {
                     self.closePanel();
@@ -2393,7 +2584,7 @@ pub const App = struct {
             .previous_layer => self.selectLayer(false),
             .next_layer => self.selectLayer(true),
             .duplicate_layer => self.command("{\"op\":\"duplicate_layer\"}"),
-            .layer_visibility => self.command(if (self.layer_visible) "{\"op\":\"layer\",\"visible\":false}" else "{\"op\":\"layer\",\"visible\":true}"),
+            .layer_visibility, .layer_lock, .layer_group, .layer_ungroup, .layer_clip => self.batchLayers(action),
             .merge_up => self.command("{\"op\":\"join_up\"}"),
             .merge_down => self.command("{\"op\":\"join_down\"}"),
             .split_layer => self.command("{\"op\":\"split_layer\"}"),
@@ -2563,7 +2754,10 @@ pub const App = struct {
                 if (pen.textured != 0) return api.pz_stroke_begin_tip(self.context, self.stroke_color, self.diameter, &pen.tip, pen.tip.len, pen.spacing());
             }
         };
-        return api.pz_stroke_begin_styled(self.context, self.stroke_color, self.toolDiameter(), self.strokeStyle());
+        const result = api.pz_stroke_begin_styled(self.context, self.stroke_color, self.toolDiameter(), self.strokeStyle());
+        if (result == 0) return 0;
+        const hardness = @as(f64, @floatFromInt(self.parameters[1])) / 100 * (if (self.preset == .soft or self.tool == .tone) @as(f64, 0.15) else 1);
+        return api.pz_stroke_parameters(self.context, hardness, self.parameters[3], @as(f64, @floatFromInt(self.parameters[4])) / 255);
     }
 
     fn strokeStyle(self: *const App) c_int {
@@ -2589,7 +2783,7 @@ pub const App = struct {
         var point: api.pz_stroke_sample = .{
             .horizontal = if (self.tool == .pencil) @floor(x) + 0.5 else x,
             .vertical = if (self.tool == .pencil) @floor(y) + 0.5 else y,
-            .pressure = 1,
+            .pressure = if (self.tool == .pencil) 1 else self.pointer_pressure,
         };
         if (self.tool == .brush) if (self.extensions.stroke_filter) |filter| {
             const previous = self.stroke_input_state.raw orelse point;
@@ -2636,6 +2830,50 @@ pub const App = struct {
         self.pointerDown(false, horizontal, vertical);
     }
 
+    pub fn tabletDown(self: *App, control: bool, barrel: bool, eraser: bool, pressure: f64, horizontal: i32, vertical: i32) void {
+        if (self.dragging) return;
+        self.pointer_pressure = std.math.clamp(pressure, 0, 1);
+        self.tablet_right = barrel and self.tablet_button == .secondary and !eraser;
+        if (self.dialog != .none) return;
+        if (barrel and self.tablet_button == .undo and !eraser) {
+            self.activate(.undo);
+            return;
+        }
+        if ((eraser or (barrel and self.tablet_button == .eraser)) and !self.panelContains(horizontal, vertical) and vertical >= self.canvasTop() and vertical < self.canvasBottom()) {
+            self.tablet_tool = self.tool;
+            self.tool = .eraser;
+        }
+        if (self.tablet_right) self.rightDown(control, horizontal, vertical) else self.pointerDown(control, horizontal, vertical);
+    }
+
+    pub fn tabletMove(self: *App, control: bool, pressure: f64, horizontal: i32, vertical: i32) void {
+        self.pointer_pressure = std.math.clamp(pressure, 0, 1);
+        self.pointerMotion(control, horizontal, vertical);
+    }
+
+    pub fn tabletUp(self: *App, horizontal: i32, vertical: i32) void {
+        self.buttonUp(self.tablet_right, horizontal, vertical);
+        self.pointer_pressure = 1;
+        if (self.tablet_tool) |tool| self.tool = tool;
+        self.tablet_tool = null;
+    }
+
+    fn batchLayers(self: *App, action: Action) void {
+        const single = [_]usize{self.active_layer};
+        const indices = if (self.selected_layers.items.len > 0) self.selected_layers.items else &single;
+        const json = std.json.Stringify.valueAlloc(allocator, .{
+            .op = if (action == .layer_group) "group_layers" else "layer_batch",
+            .indices = indices,
+            .visible = if (action == .layer_visibility) @as(?bool, !self.layer_visible) else null,
+            .locked = if (action == .layer_lock) @as(?bool, !self.layer_locked) else null,
+            .clipping = if (action == .layer_clip) @as(?bool, !self.layer_clipping) else null,
+            .ungroup = action == .layer_ungroup,
+        }, .{}) catch return;
+        defer allocator.free(json);
+        self.command(json);
+        if (action == .layer_group or action == .layer_ungroup) self.selected_layers.clearRetainingCapacity();
+    }
+
     pub fn pointerDown(self: *App, control: bool, horizontal: i32, vertical: i32) void {
         if (self.dialog != .none or self.dragging or self.radial_open or self.panning or self.color_drag != null) return;
         self.pressed_control = null;
@@ -2669,6 +2907,21 @@ pub const App = struct {
                 }
             }
             const controls = self.panelControls(bounds);
+            if (hit_panel == .layers) if (controls.hit(horizontal, vertical)) |action| {
+                if (action == .layer_row) {
+                    const index = self.rows[action.layer_row].index;
+                    if (control) {
+                        if (std.mem.findScalar(usize, self.selected_layers.items, index)) |selected_index| {
+                            _ = self.selected_layers.orderedRemove(selected_index);
+                        } else self.selected_layers.append(allocator, index) catch {};
+                        return;
+                    }
+                    self.selected_layers.clearRetainingCapacity();
+                    _ = self.pressControl(controls, horizontal, vertical);
+                    self.layer_drag = .{ .index = index, .x = horizontal, .y = vertical };
+                    return;
+                }
+            };
             _ = self.pressControl(controls, horizontal, vertical);
             return;
         }
@@ -2699,10 +2952,11 @@ pub const App = struct {
         }
         if (self.tool == .wand) {
             var buffer: [160]u8 = undefined;
-            self.command(std.fmt.bufPrint(&buffer, "{{\"op\":\"select_wand\",\"sample_merged\":{},\"horizontal\":{d},\"vertical\":{d}}}", .{ control, point.x, point.y }) catch unreachable);
+            self.command(std.fmt.bufPrint(&buffer, "{{\"op\":\"select_wand\",\"sample_merged\":{},\"horizontal\":{d},\"vertical\":{d},\"tolerance\":{d}}}", .{ control, point.x, point.y, self.parameters[2] }) catch unreachable);
             return;
         }
         self.stroke_color = self.mouseColor(right_button);
+        self.stroke_color = (self.stroke_color & 0xffffff00) | ((self.stroke_color & 255) * self.parameters[0] / 100);
         self.stroke_right = right_button;
         self.start_x = point.x;
         self.start_y = point.y;
@@ -2762,10 +3016,12 @@ pub const App = struct {
             self.pan_y += @floatFromInt(vertical - self.pointer_y);
             self.pointer_x = horizontal;
             self.pointer_y = vertical;
+            if (self.view != null) self.refreshImage();
             return true;
         }
         self.pointer_x = horizontal;
         self.pointer_y = vertical;
+        if (self.layer_drag != null) return true;
         if (self.color_drag != null) {
             self.pickColor(horizontal, vertical);
             return true;
@@ -2793,6 +3049,18 @@ pub const App = struct {
     }
 
     pub fn buttonUp(self: *App, right_button: bool, horizontal: i32, vertical: i32) void {
+        if (!right_button) if (self.layer_drag) |drag| {
+            self.layer_drag = null;
+            if (@abs(horizontal - drag.x) + @abs(vertical - drag.y) >= 6) if (self.boundsFor(.layers)) |bounds| {
+                if (self.controlsFor(.layers, bounds).hit(horizontal, vertical)) |action| {
+                    if (action == .layer_row) {
+                        var buffer: [128]u8 = undefined;
+                        self.command(std.fmt.bufPrint(&buffer, "{{\"op\":\"move_layer\",\"index\":{d},\"destination\":{d}}}", .{ drag.index, self.rows[action.layer_row].index }) catch unreachable);
+                    }
+                }
+            };
+            return;
+        };
         if (!right_button) self.pressed_control = null;
         if (self.color_drag != null) {
             if (right_button) return;
@@ -2811,6 +3079,7 @@ pub const App = struct {
                 self.dirty = true;
                 self.rows[self.active_row].refresh(self.context);
                 self.history.stale = true;
+                self.recoverChanged();
             } else self.refresh();
         } else {
             self.dragging = false;
@@ -2829,6 +3098,13 @@ pub const App = struct {
     }
 
     pub fn cancelStroke(self: *App) void {
+        self.pointer_pressure = 1;
+        defer {
+            if (self.tablet_tool) |tool| self.tool = tool;
+            self.tablet_tool = null;
+        }
+        self.focused = null;
+        self.layer_drag = null;
         self.pressed_control = null;
         self.panning = false;
         self.color_drag = null;
@@ -2868,6 +3144,9 @@ pub const App = struct {
         self.dirty = false;
         self.save_path.clearRetainingCapacity();
         self.source_path.clearRetainingCapacity();
+        if (self.recovery) |*store| if (!store.previous) store.discard(self.io) catch {
+            self.status_key = .recovery_failed;
+        };
         self.pan_x = 0;
         self.pan_y = 0;
     }
@@ -2934,6 +3213,10 @@ pub const App = struct {
         const target = if (project) &self.save_path else &self.source_path;
         try target.ensureTotalCapacity(allocator, path.len);
         if (api.pz_open(self.context, data.ptr, data.len, 0) == 0) return error.OpenFailed;
+        self.selected_layers.clearRetainingCapacity();
+        if (self.recovery) |*store| if (!store.previous) store.discard(self.io) catch {
+            self.status_key = .recovery_failed;
+        };
         self.history = .{};
         self.save_path.clearRetainingCapacity();
         self.source_path.clearRetainingCapacity();
@@ -2969,6 +3252,12 @@ pub const App = struct {
         if (!replace) {
             if (std.Io.Dir.cwd().statFile(self.io, self.path.items, .{})) |_| return error.ConfirmReplace else |err| if (err != error.FileNotFound) return err;
         }
+        if (self.background_exports and !project and !(self.extensions.video_encoder != null and std.ascii.eqlIgnoreCase(extension[1..], self.video_extension))) {
+            if (self.export_job != null) return error.ExportAlreadyRunning;
+            self.export_job = try ExportJob.start(self.io, self.context, self.path.items, self.frame_delays[0..self.frame_count], layer, replace);
+            self.status_key = .export_running;
+            return;
+        }
         if (!project and !layer and self.extensions.video_encoder != null and std.ascii.eqlIgnoreCase(extension[1..], self.video_extension)) {
             motion.exportWithPlugin(self.io, allocator, self.context, self.path.items, self.frame_delays[0..self.frame_count], self.video_extension, self.extensions.video_encoder.?, replace) catch |err| return if (err == error.PathAlreadyExists) error.ConfirmReplace else err;
         } else if (!layer and std.ascii.eqlIgnoreCase(extension, ".mp4")) {
@@ -2984,6 +3273,7 @@ pub const App = struct {
             self.save_path.clearRetainingCapacity();
             self.save_path.appendSliceAssumeCapacity(self.path.items);
             self.dirty = false;
+            if (self.recovery) |*store| try store.discard(self.io);
             self.status_key = .status_saved;
         } else self.status_key = .status_exported;
     }
@@ -3005,6 +3295,9 @@ pub const App = struct {
         return std.json.Stringify.valueAlloc(allocator, Settings{
             .version = 1,
             .default_format = self.default_format,
+            .tool_keys = self.tool_keys,
+            .parameters = self.parameters,
+            .tablet_button = self.tablet_button,
             .tool = self.tool,
             .color = self.mouseColor(false),
             .secondary_color = self.mouseColor(true),
@@ -3032,6 +3325,13 @@ pub const App = struct {
         if (value.version != 1 or value.favorites.len > value.favorites.colors.len) return error.InvalidSettings;
         for ([_]f64{ value.diameter, value.pencil_diameter }) |size| if (!(size >= 1 and size <= 256)) return error.InvalidSettings;
         if (!(value.zoom >= 0.125 and value.zoom <= 8)) return error.InvalidSettings;
+        for (value.tool_keys, 0..) |code, index| {
+            if (code < 'A' or code > 'Z' or std.mem.findScalar(u32, value.tool_keys[0..index], code) != null) return error.InvalidSettings;
+        }
+        for (value.parameters, 0..) |parameter, index| if (parameter > (if (index == 2 or index == 4) @as(u16, 255) else if (index == 3) @as(u16, 1000) else 100) or (index == 3 and parameter == 0)) return error.InvalidSettings;
+        self.tool_keys = value.tool_keys;
+        self.parameters = value.parameters;
+        self.tablet_button = value.tablet_button;
         var favorites: preferences.Swatches = .{};
         for (value.favorites.colors[0..value.favorites.len]) |color| _ = try favorites.add(color);
         self.tool = value.tool;
@@ -3116,6 +3416,12 @@ pub const App = struct {
     }
 
     fn cancelDialog(self: *App) void {
+        if (self.dialog == .recovery) if (self.recovery) |*store| {
+            store.discard(self.io) catch {
+                self.dialog_error = .backup_failed;
+                return;
+            };
+        };
         self.format_menu = false;
         self.clearPassword();
         self.dialog = .none;
@@ -3126,6 +3432,24 @@ pub const App = struct {
         const overwrite = self.dialog_error == .confirm_replace;
         self.dialog_error = null;
         switch (self.dialog) {
+            .recovery => {
+                const store = if (self.recovery) |*value| value else return;
+                const bytes = std.Io.Dir.cwd().readFileAlloc(self.io, store.path, allocator, .limited(512 * 1024 * 1024)) catch {
+                    self.dialog_error = .dialog_open_failed;
+                    return;
+                };
+                defer allocator.free(bytes);
+                if (!self.check(api.pz_open(self.context, bytes.ptr, bytes.len, 0))) return;
+                store.previous = false;
+                self.path.clearRetainingCapacity();
+                self.save_path.clearRetainingCapacity();
+                self.source_path.clearRetainingCapacity();
+                self.selected_layers.clearRetainingCapacity();
+                self.dirty = true;
+                self.history = .{};
+                self.refresh();
+                self.dialog = .none;
+            },
             .import_brushes => {
                 const first = self.case.importPath(self.io, std.mem.trim(u8, self.path.items, "\"\r\n")) catch {
                     self.dialog_error = .brush_import_failed;
@@ -3138,7 +3462,13 @@ pub const App = struct {
                     self.selectPen(candidate);
                     break;
                 }
-                self.status_key = .status_opened;
+                var report: [320]u8 = undefined;
+                const message = std.fmt.bufPrint(&report, "{s}: {d}; {s}: {d}. {s}", .{
+                    self.text(.brush_imported),                                                                      self.case.pens.items.len - first,
+                    self.text(.brush_skipped),                                                                       self.case.skipped,
+                    if (self.case.sampled_only) self.text(.brush_sampled_only) else self.text(.brush_native_import),
+                }) catch self.text(.status_opened);
+                self.tell(message);
                 self.cancelDialog();
             },
             .import_settings, .export_settings => {
@@ -3224,6 +3554,7 @@ pub const App = struct {
         self.dirty = true;
         self.refresh();
         self.status_key = .status_pasted;
+        self.recoverChanged();
         return true;
     }
 
@@ -3232,6 +3563,20 @@ pub const App = struct {
     }
 
     pub fn keyWithShift(self: *App, key_code: u32, control: bool, shift: bool) void {
+        if (self.binding_tool) {
+            self.binding_tool = false;
+            if (!control and key_code >= 'A' and key_code <= 'Z') {
+                const index = @backingInt(self.tool);
+                if (std.mem.findScalar(u32, &self.tool_keys, key_code)) |previous| self.tool_keys[previous] = self.tool_keys[index];
+                self.tool_keys[index] = key_code;
+            }
+            return;
+        }
+        if (key_code == 27) if (self.export_job) |job| {
+            job.cancel();
+            self.status_key = .export_cancelled;
+            return;
+        };
         if (self.format_menu) {
             if (key_code == 27 or key_code == 13) self.format_menu = false;
             return;
@@ -3246,6 +3591,45 @@ pub const App = struct {
         if (self.dialog == .none and self.hex_editing) {
             self.hexKey(key_code, control);
             return;
+        }
+        if (self.dialog == .none and !self.dragging and !control) {
+            if (key_code == 9) {
+                var candidates: [Controls.toolbar_capacity * (panels.len + 2) + 56 * (panels.len + 2)]Control = undefined;
+                var count: usize = 0;
+                const toolbar_controls = self.toolbar();
+                for (toolbar_controls.items()) |item| if (self.available(item.action)) {
+                    candidates[count] = item;
+                    count += 1;
+                };
+                for (panels) |panel| if (self.boundsFor(panel)) |bounds| {
+                    const controls = self.controlsFor(panel, bounds);
+                    for (controls.items()) |item| if (self.available(item.action)) {
+                        candidates[count] = item;
+                        count += 1;
+                    };
+                };
+                const dock = self.dockControls();
+                for (dock.items()) |item| if (self.available(item.action)) {
+                    candidates[count] = item;
+                    count += 1;
+                };
+                if (count > 0) {
+                    var next: usize = if (shift) count - 1 else 0;
+                    if (self.focused) |focused| for (candidates[0..count], 0..) |item, index| {
+                        if (std.meta.eql(item.action, focused.action)) {
+                            next = if (shift) (index + count - 1) % count else (index + 1) % count;
+                            break;
+                        }
+                    };
+                    self.focused = candidates[next];
+                }
+                return;
+            }
+            if (key_code == 13 or key_code == ' ') if (self.focused) |focused| {
+                self.focused = null;
+                self.activate(focused.action);
+                return;
+            };
         }
         if (key_code == 27) {
             if (self.dialog != .none) {
@@ -3336,6 +3720,8 @@ pub const App = struct {
                 'U' => self.activate(.auto_light),
                 else => {},
             }
+        } else if (std.mem.findScalar(u32, &self.tool_keys, key_code)) |index| {
+            self.tool = @fromBackingInt(@intCast(index));
         } else switch (key_code) {
             'B' => self.tool = .brush,
             'P' => self.tool = .pencil,
@@ -3439,8 +3825,22 @@ pub fn main(init: std.process.Init) !void {
         return platform.run(&app, true);
     }
     app.market.open(init.io, init.environ_map);
+    app.background_exports = true;
+    var safe_mode = false;
+    var image_path: ?[]const u8 = null;
+    for (args[1..]) |argument| {
+        if (std.mem.eql(u8, argument, "--safe-mode")) safe_mode = true else if (!std.mem.startsWith(u8, argument, "--")) image_path = argument else return error.UnknownArgument;
+    }
     var settings_path: ?[]const u8 = null;
     if (@import("market_store.zig").dataPath(init.arena.allocator(), init.environ_map)) |plugins| {
+        app.recovery = Recovery.init(init.io, std.fs.path.dirname(plugins).?) catch recovery: {
+            app.status_key = .recovery_failed;
+            break :recovery null;
+        };
+        if (app.recovery) |*store| {
+            safe_mode = safe_mode or store.unsafe_plugins;
+            if (!safe_mode) try store.markPlugins(init.io);
+        }
         const path = try std.fs.path.join(init.arena.allocator(), &.{ std.fs.path.dirname(plugins).?, "workspace.json" });
         const brush_path = try std.fs.path.join(init.arena.allocator(), &.{ std.fs.path.dirname(plugins).?, "brushes.pzb" });
         app.case.load(init.io, brush_path) catch |err| if (err != error.FileNotFound) {
@@ -3464,25 +3864,33 @@ pub fn main(init: std.process.Init) !void {
         .{ "PAINTZ_PLUGIN_STROKE_FILTER", .stroke_filter },
     };
     inline for (slots) |slot| {
-        if (init.environ_map.get(slot[0])) |path| {
-            app.extensions.load(init.io, init.gpa, path, slot[1]) catch |err| {
-                if (slot[1] == .typography or slot[1] == .controls or slot[1] == .stroke_filter) {
-                    std.log.warn("{s}: {s}; using built-in defaults", .{ slot[0], @errorName(err) });
-                } else {
-                    std.log.err("{s}: {s}", .{ slot[0], @errorName(err) });
-                    return err;
-                }
-            };
-        } else app.market.load(&app.extensions, slot[1]);
+        if (!safe_mode) {
+            if (init.environ_map.get(slot[0])) |path| {
+                app.extensions.load(init.io, init.gpa, path, slot[1]) catch |err| {
+                    if (slot[1] == .typography or slot[1] == .controls or slot[1] == .stroke_filter) {
+                        std.log.warn("{s}: {s}; using built-in defaults", .{ slot[0], @errorName(err) });
+                    } else {
+                        std.log.err("{s}: {s}", .{ slot[0], @errorName(err) });
+                        return err;
+                    }
+                };
+            } else app.market.load(&app.extensions, slot[1]);
+        }
     }
     if (app.extensions.video_encoder != null) if (init.environ_map.get("PAINTZ_VIDEO_EXTENSION")) |extension| {
         if (!validVideoExtension(extension)) return error.InvalidVideoExtension;
         app.video_extension = extension;
     };
     app.resize(app.viewport_width, app.viewport_height);
-    if (args.len > 1) try app.load(args[1]);
+    if (image_path) |path| try app.load(path);
+    if (app.recovery) |store| if (store.previous) {
+        app.dialog = .recovery;
+    };
+    app.safe_mode = safe_mode;
+    if (safe_mode) app.status_key = .safe_mode;
     try platform.run(&app, false);
     if (settings_path) |path| try app.saveSettings(path);
+    if (app.recovery) |*store| try store.cleanExit(init.io);
 }
 
 fn validVideoExtension(extension: []const u8) bool {
@@ -4693,7 +5101,7 @@ test "pencil size stays independent while brush tip and path controls switch" {
     app.mode = .studio;
     app.panel = .tools;
     app.tool = .pencil;
-    try std.testing.expectEqual(@as(usize, 16), app.panelControls(app.panelBounds()).count);
+    try std.testing.expectEqual(@as(usize, 17), app.panelControls(app.panelBounds()).count);
     try testClick(&app, app.panelControls(app.panelBounds()), .larger);
     try std.testing.expectEqual(@as(f64, 2), app.pencil_diameter);
     try std.testing.expectEqual(@as(f64, 8), app.diameter);
@@ -4915,10 +5323,10 @@ test "window layout keeps all controls and hints apart at supported boundary siz
                     const bounds = app.panelBounds();
                     const controls = app.panelControls(bounds);
                     const count: usize = switch (panel) {
-                        .layers => 19,
+                        .layers => 23,
                         .document => 8,
                         .history => 4 + app.history.visible(bounds),
-                        .tools => 23,
+                        .tools => 24,
                         .colors => if (bounds.height < full_palette_height) 23 else 26,
                         .none => unreachable,
                     };
