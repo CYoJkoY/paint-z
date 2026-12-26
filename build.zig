@@ -19,6 +19,8 @@ pub fn build(builder: *std.Build) void {
     });
     const plugin_abi = builder.addModule("paintz_plugin_abi", .{
         .root_source_file = builder.path("src/plugin_abi.zig"),
+        .target = target,
+        .optimize = optimize,
     });
     const plugin_host = builder.createModule(.{
         .root_source_file = builder.path("src/plugin_host.zig"),
@@ -50,6 +52,8 @@ pub fn build(builder: *std.Build) void {
     test_step.dependOn(&frontend_tests.step);
     const plugin_tests = builder.addRunArtifact(builder.addTest(.{ .root_module = plugin_host }));
     test_step.dependOn(&plugin_tests.step);
+    const plugin_abi_tests = builder.addRunArtifact(builder.addTest(.{ .root_module = plugin_abi }));
+    test_step.dependOn(&plugin_abi_tests.step);
     const library = builder.addLibrary(.{
         .name = "paintz",
         .linkage = .dynamic,

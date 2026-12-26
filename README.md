@@ -59,7 +59,7 @@ Interface translations are built from CSV into separate language packs. Only the
 
 ## Plugins
 
-Open the **Plugin Marketplace** from the top toolbar to find, install, update or remove native Zig brushes, themes, canvas layouts, radial menus and video encoders. Install GitHub CLI, then run `gh auth login` or type or paste a token on the Token tab and press `Enter`. The tab shows the remaining GitHub search quota and masks all but the first and last four characters of normal-length tokens. Tokens are stored in the system credential store and reloaded at startup. Linux requires `secret-tool` and a running Secret Service.
+Open the **Plugin Marketplace** from the top toolbar to find, install, update or remove native Zig brushes, stroke filters, themes, UI fonts, control styles, canvas layouts, radial menus and video encoders. Install GitHub CLI, then run `gh auth login` or type or paste a token on the Token tab and press `Enter`. The tab shows the remaining GitHub search quota and masks all but the first and last four characters of normal-length tokens. Tokens are stored in the system credential store and reloaded at startup. Linux requires `secret-tool` and a running Secret Service.
 
 Newly downloaded plugins are disabled by default. Check the source under Installed, mark the plugin as trusted and restart to run it. Native plugins run in-process without a sandbox. The [plugin guide](docs/PLUGINS.md) covers packaging, storage, rollback, the ABI, ownership and GUI integration. `paint-z plugin-market` only lists repositories. `paint-z plugin-effect <input> <output> <plugin-path>` applies a local effect to the active layer.
 

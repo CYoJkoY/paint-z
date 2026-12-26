@@ -56,7 +56,7 @@ platform adapter.
 - `translations`: validate the native UI CSV and install one language pack per locale.
 - `plugin-example`: build and install the reference Zig effect plugin.
 - `plugin-smoke`: load the reference plugin and test pixel output, undo and rejection of a library without the plugin entry point.
-- `extension-smoke`: load and exercise all five Zig extensions through both the ABI and the native workspace, including successful video export and preservation of an existing export on failure.
+- `extension-smoke`: exercise all eight Zig extension slots through the ABI and native workspace, including pressed controls, filtered input, successful video export and preservation of an existing export on failure.
 - `test`: Zig unit and integration tests.
 - `smoke`: C ABI and native integration smoke checks.
 
@@ -128,11 +128,14 @@ host OS and architecture. The CLI does not discover or load effects automaticall
 
 `src/plugin_abi.zig` defines the versioned `Extension` descriptor and fixed
 category payloads for brush sampling, RGB theme palettes, constrained layout
-insets, radial-menu entries and encoder messages. `src/plugin_host.zig`
+insets, radial-menu entries, encoder messages, typography, control styles and
+stroke input. `src/plugin_host.zig`
 validates category/version/size and copies bounded responses into host-owned
 values. `src/native/extensions.zig` binds explicit local library paths to
-workspace extension slots. It copies theme and wheel data at startup, keeping
-only brush, layout and encoder instances live for later callbacks. Brush
+workspace extension slots. It copies theme, font and wheel data at startup,
+keeping brush, layout, encoder, control and stroke filter instances live for
+later callbacks. The optional filter adjusts ordinary brush input before
+path smoothing; failure passes the original point through. Brush
 responses modulate the pressure of smoothed stroke samples, layout responses
 set bounded canvas insets, and wheel IDs map to existing editor actions.
 Animation export streams encoder responses to an atomic output file; the
@@ -140,6 +143,17 @@ existing FFmpeg route handles MP4 when no encoder overrides it. The reference
 library implements a grayscale Y4M encoder and needs no external encoder.
 See [Native Zig plugins](PLUGINS.md) for payloads, ownership, lifecycle and
 build and activation steps.
+
+The native toolbar uses 27–29 px action buttons with a default 5 px radius.
+The canvas starts at y=50 in immersive mode and y=132 in Studio; the normal
+timeline and layer strip occupies 40 px. Two-line dialog actions and preview
+cards keep room for their content. A primary press records the enabled
+control's bounds. The next draw applies a tint and accent outline while the
+pointer is inside. Release, cancellation or leaving the window clears the
+press. Windows presents the press immediately; X11 repaints on input events.
+No animation timer runs for button feedback. Control plugins receive bounded
+geometry, state and colors, not widget pointers or text; invalid styles fall
+back to the host rendering for that draw.
 
 The `paint-z-plugin` topic is discovery, not trust. The CLI only lists results.
 The GUI's `src/native/market.zig` owns the modal, confirmation state and startup

@@ -103,6 +103,30 @@ pub const LoadedExtension = struct {
         return result;
     }
 
+    pub fn filterStroke(self: LoadedExtension, request: abi.StrokeRequest) !abi.StrokePoint {
+        try self.requireKind(.stroke_filter);
+        if (!abi.validStrokeRequest(request)) return error.InvalidStrokeRequest;
+        const result = try self.invokeValue(abi.StrokeRequest, request, abi.StrokePoint);
+        if (!abi.validStrokeOutput(request, result)) return error.InvalidPluginStrokeOutput;
+        return result;
+    }
+
+    pub fn fontStyle(self: LoadedExtension, request: abi.FontRequest) !abi.FontStyle {
+        try self.requireKind(.typography);
+        if (!abi.validFontRequest(request)) return error.InvalidFontRequest;
+        const result = try self.invokeValue(abi.FontRequest, request, abi.FontStyle);
+        if (!abi.validFontStyle(request, result)) return error.InvalidPluginFontOutput;
+        return result;
+    }
+
+    pub fn controlStyle(self: LoadedExtension, request: abi.ControlRequest) !abi.ControlStyle {
+        try self.requireKind(.controls);
+        if (!abi.validControlRequest(request)) return error.InvalidControlRequest;
+        const result = try self.invokeValue(abi.ControlRequest, request, abi.ControlStyle);
+        if (!abi.validControlStyle(request, result)) return error.InvalidPluginControlOutput;
+        return result;
+    }
+
     pub fn encoderMessage(self: LoadedExtension, message: abi.EncoderMessage, payload: []const u8, response: []u8) ![]u8 {
         try self.requireKind(.video_encoder);
         if (!abi.validEncoderMessage(message, payload.len)) return error.InvalidEncoderMessage;
@@ -271,11 +295,33 @@ test "typed extension host methods validate and consume category payloads" {
     try std.testing.expectError(error.InvalidEncoderMessage, encoder.encoderMessage(.{ .operation = .frame, .width = 2, .height = 1, .frame_index = 0, .delay_centiseconds = 8, .payload_length = 1 }, "x", &encoded));
 }
 
+test "style and stroke slots reject mismatched, malformed and out-of-range data" {
+    const font = testExtension(.typography, ExtensionProbe.invalidStyle);
+    const controls = testExtension(.controls, ExtensionProbe.invalidStyle);
+    const filter = testExtension(.stroke_filter, ExtensionProbe.invalidStyle);
+    try std.testing.expectError(error.PluginAbiMismatch, controls.fontStyle(.{ .platform = .linux }));
+    try std.testing.expectError(error.InvalidFontRequest, font.fontStyle(.{ .platform = .linux, .maximum_height = 17 }));
+    try std.testing.expectError(error.InvalidPluginFontOutput, font.fontStyle(.{ .platform = .windows }));
+    var button: abi.ControlRequest = .{ .role = .tool, .state = 9, .width = 100, .height = 28, .surface = 0, .outline = 0, .foreground = 0 };
+    try std.testing.expectError(error.InvalidPluginControlOutput, controls.controlStyle(button));
+    button.state = 16;
+    try std.testing.expectError(error.InvalidControlRequest, controls.controlStyle(button));
+    const point: abi.StrokePoint = .{ .x = 1, .y = 2, .pressure = 1 };
+    try std.testing.expectError(error.InvalidPluginStrokeOutput, filter.filterStroke(.{ .point = point, .previous = point, .first = 1 }));
+    try std.testing.expectError(error.InvalidStrokeRequest, filter.filterStroke(.{ .point = point, .previous = point, .first = 2 }));
+}
+
 fn testExtension(kind: abi.ExtensionKind, callback: abi.ExtensionCall) LoadedExtension {
     return .{ .library = undefined, .descriptor = .{ .kind = kind, .name = "contract-test", .name_length = 13, .invoke = callback } };
 }
 
 const ExtensionProbe = struct {
+    fn invalidStyle(_: ?*anyopaque, _: [*]const u8, _: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {
+        @memset(response[0..capacity], 0xff);
+        response_length.* = capacity;
+        return abi.success;
+    }
+
     fn copy(_: ?*anyopaque, request: [*]const u8, request_length: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {
         if (request_length > capacity) return 0;
         @memcpy(response[0..request_length], request[0..request_length]);

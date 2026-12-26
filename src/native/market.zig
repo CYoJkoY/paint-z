@@ -25,7 +25,7 @@ const Layout = struct {
     fn row(self: *Layout, top: i32, actions: []const Action, labels: []const Key, primary: ?Action) void {
         const width = @divTrunc(self.body.width + 4, @as(i32, @intCast(actions.len)));
         for (actions, labels, 0..) |action, key, index| {
-            const bounds: Rect = .{ .left = self.body.left + @as(i32, @intCast(index)) * width, .top = top, .width = width - 4, .height = 34 };
+            const bounds: Rect = .{ .left = self.body.left + @as(i32, @intCast(index)) * width, .top = top, .width = width - 4, .height = 28 };
             self.add(.{ .bounds = bounds, .action = action, .label = key, .primary = action == primary });
         }
     }
@@ -493,6 +493,7 @@ pub fn click(self: *Market, app: anytype, canvas: anytype, horizontal: i32, vert
             var buffer: [128]u8 = undefined;
             if (self.details(app, canvas, plan.body, &buffer) == null) return false;
         }
+        if (self.job == null) app.pressed_control = button.bounds;
         const request = self.activate(button) catch |err| {
             self.fail(err);
             return false;
@@ -584,6 +585,7 @@ fn details(self: *const Market, app: anytype, canvas: anytype, body: Rect, buffe
 test "market cannot confirm a release when identity or warnings are clipped" {
     const Host = struct {
         io: std.Io = std.testing.io,
+        pressed_control: ?Rect = null,
         pub fn text(_: @This(), key: Key) []const u8 {
             return Catalog.english(key);
         }
@@ -598,7 +600,7 @@ test "market cannot confirm a release when identity or warnings are clipped" {
             return value;
         }
     };
-    const app = Host{};
+    var app = Host{};
     var market: Market = .{ .confirmation = .download, .package = .{
         .entry = .{
             .repo = @as([39]u8, @splat('a')) ++ "/" ++ @as([100]u8, @splat('b')),
@@ -619,7 +621,8 @@ test "market cannot confirm a release when identity or warnings are clipped" {
         for (plan.buttons[0..plan.count]) |button| {
             if (rows) |lines| for (lines) |line| try std.testing.expect(!line.bounds.overlaps(button.bounds));
             if (button.action == .confirm) {
-                try std.testing.expect(!market.click(app, canvas, button.bounds.left + 2, button.bounds.top + 2));
+                try std.testing.expect(!market.click(&app, canvas, button.bounds.left + 2, button.bounds.top + 2));
+                try std.testing.expectEqual(fits, app.pressed_control != null);
                 try std.testing.expectEqual(fits, market.confirmation == null);
             }
         }
@@ -678,8 +681,9 @@ pub fn draw(self: *const Market, app: anytype, canvas: anytype) void {
         const bounds = button.bounds;
         const disabled = (self.job != null and button.action != .close) or (!can_confirm and button.action == .confirm);
         const hovered = !disabled and bounds.contains(app.pointer_x, app.pointer_y);
-        const rgb = if (disabled) theme.muted else if (button.action == .remove) theme.warning else if (button.primary) theme.accent else theme.text;
-        ui.card(canvas, bounds, 9, if (hovered) theme.hover else if (button.primary) theme.active else theme.rail, if (button.primary) theme.active_outline else theme.outline);
+        const style = app.buttonStyle(bounds, .button, !disabled, button.primary, hovered, if (hovered) theme.hover else if (button.primary) theme.active else theme.rail, if (button.primary) theme.active_outline else theme.outline, if (disabled) theme.muted else if (button.action == .remove) theme.warning else if (button.primary) theme.accent else theme.text);
+        const rgb = style.foreground;
+        ui.card(canvas, bounds, style.radius, style.surface, style.outline);
         if (button.icon) |icon| {
             icons.draw(canvas, icon, bounds.left + @divTrunc(bounds.width - 16, 2), bounds.top + @divTrunc(bounds.height - 16, 2), 16, rgb);
         } else if (button.label) |key| {

@@ -22,10 +22,15 @@ pub const Runtime = struct {
     brush: ?host.LoadedExtension = null,
     layout: ?host.LoadedExtension = null,
     video_encoder: ?host.LoadedExtension = null,
+    controls: ?host.LoadedExtension = null,
+    stroke_filter: ?host.LoadedExtension = null,
+    font: ?abi.FontStyle = null,
     theme: abi.ThemePalette = default_theme,
     radial_menu: ?abi.RadialMenu = null,
 
     pub fn deinit(self: *Runtime) void {
+        if (self.stroke_filter) |*loaded| loaded.deinit();
+        if (self.controls) |*loaded| loaded.deinit();
         if (self.video_encoder) |*loaded| loaded.deinit();
         if (self.layout) |*loaded| loaded.deinit();
         if (self.brush) |*loaded| loaded.deinit();
@@ -35,11 +40,13 @@ pub const Runtime = struct {
         var loaded = try host.loadExtension(io, allocator, path, kind);
         errdefer loaded.deinit();
         switch (kind) {
-            .brush, .layout, .video_encoder => {
+            .brush, .layout, .video_encoder, .controls, .stroke_filter => {
                 const slot = switch (kind) {
                     .brush => &self.brush,
                     .layout => &self.layout,
                     .video_encoder => &self.video_encoder,
+                    .controls => &self.controls,
+                    .stroke_filter => &self.stroke_filter,
                     else => unreachable,
                 };
                 if (slot.*) |*previous| previous.deinit();
@@ -47,6 +54,10 @@ pub const Runtime = struct {
             },
             .theme => {
                 self.theme = try loaded.themePalette(.{ .dark = 1, .high_contrast = 0 });
+                loaded.deinit();
+            },
+            .typography => {
+                self.font = try loaded.fontStyle(.{ .platform = if (@import("builtin").os.tag == .windows) .windows else .linux });
                 loaded.deinit();
             },
             .radial_menu => {
@@ -59,5 +70,10 @@ pub const Runtime = struct {
                 loaded.deinit();
             },
         }
+    }
+
+    pub fn controlStyle(self: *const Runtime, request: abi.ControlRequest) ?abi.ControlStyle {
+        const loaded = self.controls orelse return null;
+        return loaded.controlStyle(request) catch null;
     }
 };

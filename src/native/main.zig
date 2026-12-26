@@ -70,6 +70,8 @@ const wheel = [_]struct { icon: icons.Icon, label: Key }{
 };
 const radial_outer = 104;
 const radial_inner = 47;
+const toolbar_control_height = 29;
+const toolbar_radius = 5;
 const tool_entries = [_]struct { tool: Tool, icon: icons.Icon, label: Key }{
     .{ .tool = .brush, .icon = .brush, .label = .tool_brush },
     .{ .tool = .pencil, .icon = .pencil, .label = .tool_pencil },
@@ -88,8 +90,8 @@ const status_info_height = 28;
 const status_line_height = 17;
 const status_detail_height = 2 * status_line_height;
 const dock_handle_height = 24;
-const dock_row_height = 48;
-const dock_expanded_height = 116;
+const dock_row_height = 40;
+const dock_expanded_height = dock_row_height + 68;
 const edge_gutter = 8;
 const edge_handle_length = 44;
 const brush_size_width = 110;
@@ -369,8 +371,8 @@ const Controls = struct {
     }
 
     fn addBrushSize(self: *Controls, left: i32, top: i32) void {
-        self.add(.{ .left = left, .top = top, .width = 30, .height = 30 }, .smaller, null, .minus);
-        self.add(.{ .left = left + brush_size_width - 30, .top = top, .width = 30, .height = 30 }, .larger, null, .plus);
+        self.add(.{ .left = left, .top = top, .width = 30, .height = 28 }, .smaller, null, .minus);
+        self.add(.{ .left = left + brush_size_width - 30, .top = top, .width = 30, .height = 28 }, .larger, null, .plus);
     }
 };
 
@@ -437,6 +439,7 @@ pub const App = struct {
     has_selection: bool = false,
     selection_mask: []u8 = &.{},
     dragging: bool = false,
+    pressed_control: ?Rect = null,
     start_x: i32 = 0,
     start_y: i32 = 0,
     last_x: i32 = 0,
@@ -781,7 +784,7 @@ pub const App = struct {
     }
 
     fn canvasTop(self: *const App) i32 {
-        return if (self.mode == .studio) 148 else 56;
+        return if (self.mode == .studio) 132 else 50;
     }
 
     fn statusTop(self: *const App) i32 {
@@ -797,7 +800,7 @@ pub const App = struct {
         const available_height = self.statusTop() - self.canvasTop();
         const needed = if (self.panel == .none) 44 else self.panelHeight() + 12;
         if (self.timeline_open and available_height >= needed + dock_expanded_height) return dock_expanded_height;
-        if (available_height >= needed + dock_row_height) return dock_row_height;
+        if (available_height >= needed + dock_row_height + edge_gutter) return dock_row_height;
         if (available_height >= 44 + dock_handle_height) return dock_handle_height;
         return 0;
     }
@@ -814,8 +817,8 @@ pub const App = struct {
             return controls;
         }
         const toggle_width = @min(144, @divTrunc(width, 2));
-        controls.add(.{ .left = 8, .top = top + 6, .width = toggle_width, .height = 36 }, .timeline, .timeline, .timeline);
-        controls.add(.{ .left = 14 + toggle_width, .top = top + 6, .width = width - toggle_width - 6, .height = 36 }, .{ .panel = .layers }, .panel_layers, .layers);
+        controls.add(.{ .left = 8, .top = top + 5, .width = toggle_width, .height = dock_row_height - 10 }, .timeline, .timeline, .timeline);
+        controls.add(.{ .left = 14 + toggle_width, .top = top + 5, .width = width - toggle_width - 6, .height = dock_row_height - 10 }, .{ .panel = .layers }, .panel_layers, .layers);
         if (height != dock_expanded_height) return controls;
         const entries = [_]struct { action: Action, label: Key, icon: icons.Icon }{
             .{ .action = .playback, .label = if (self.playback_at == null) .animation_play else .animation_stop, .icon = if (self.playback_at == null) .play else .pause },
@@ -828,10 +831,10 @@ pub const App = struct {
             .{ .action = .export_mp4, .label = .export_mp4, .icon = .export_mp4 },
         };
         const step = @divTrunc(width + 4, @as(i32, entries.len));
-        for (entries, 0..) |entry, index| controls.add(.{ .left = 8 + @as(i32, @intCast(index)) * step, .top = top + 47, .width = step - 4, .height = 28 }, entry.action, entry.label, entry.icon);
+        for (entries, 0..) |entry, index| controls.add(.{ .left = 8 + @as(i32, @intCast(index)) * step, .top = top + dock_row_height, .width = step - 4, .height = 28 }, entry.action, entry.label, entry.icon);
         const visible: usize = @intCast(@max(1, @min(16, @divTrunc(width - 68, 30))));
         const first = @min(self.active_frame -| (visible / 2), self.frame_count -| visible);
-        const strip_top = top + 80;
+        const strip_top = top + dock_row_height + 33;
         controls.add(.{ .left = 8, .top = strip_top, .width = 28, .height = 29 }, .{ .frame = self.active_frame -| 1 }, .frame_previous, .previous);
         for (first..@min(first + visible, self.frame_count), 0..) |frame, slot| {
             controls.add(.{ .left = 42 + 30 * @as(i32, @intCast(slot)), .top = strip_top, .width = 26, .height = 29 }, .{ .frame = frame }, null, .timeline);
@@ -850,7 +853,7 @@ pub const App = struct {
         const controls = self.dockControls();
         for (controls.items()) |control| {
             if (control.action == .timeline and height != dock_expanded_height) {
-                self.drawTimelineHandle(canvas, control.bounds, height == dock_handle_height);
+                self.drawTimelineHandle(canvas, control, height == dock_handle_height);
                 continue;
             }
             if (control.action != .panel) {
@@ -860,22 +863,25 @@ pub const App = struct {
             const bounds = control.bounds;
             const active = self.boundsFor(.layers) != null;
             const hovered = bounds.contains(self.pointer_x, self.pointer_y);
-            ui.card(canvas, bounds, 8, if (active) theme.active else if (hovered) theme.hover else theme.surface, if (active) theme.active_outline else theme.outline);
-            const thumb: Rect = .{ .left = bounds.left + 5, .top = bounds.top + 3, .width = 30, .height = 30 };
+            const style = self.buttonStyle(bounds, .layer, true, active, hovered, if (active) theme.active else if (hovered) theme.hover else theme.surface, if (active) theme.active_outline else theme.outline, theme.text);
+            ui.card(canvas, bounds, style.radius, style.surface, style.outline);
+            const thumb: Rect = .{ .left = bounds.left + 5, .top = bounds.top + 2, .width = bounds.height - 4, .height = bounds.height - 4 };
             ui.card(canvas, thumb, 5, theme.backdrop, theme.outline);
             const active_row = &self.rows[self.active_row];
             active_row.draw(canvas, thumb);
-            icons.draw(canvas, .settings, bounds.right() - 21, bounds.top + 11, 14, theme.accent);
+            icons.draw(canvas, .settings, bounds.right() - 21, bounds.top + @divTrunc(bounds.height - 14, 2), 14, theme.accent);
             const label: Rect = .{ .left = thumb.right() + 4, .top = bounds.top, .width = bounds.right() - thumb.right() - 29, .height = bounds.height };
-            ui.centerText(canvas, label, canvas.labelText(active_row.name[0..active_row.length], self.text(.layer)), theme.text);
+            ui.centerText(canvas, label, canvas.labelText(active_row.name[0..active_row.length], self.text(.layer)), style.foreground);
         }
     }
 
-    fn drawTimelineHandle(self: *const App, canvas: anytype, bounds: Rect, compact: bool) void {
+    fn drawTimelineHandle(self: *const App, canvas: anytype, control: Control, compact: bool) void {
+        const bounds = control.bounds;
         const theme = self.extensions.theme;
         const hovered = !self.dragging and !self.radial_open and self.dialog == .none and bounds.contains(self.pointer_x, self.pointer_y);
-        const foreground = if (hovered) theme.accent else theme.muted;
-        if (hovered) ui.rounded(canvas, bounds.inset(1), 6, theme.hover);
+        const style = self.controlStyle(control, false, hovered, if (hovered) theme.hover else theme.rail, theme.rail, if (hovered) theme.accent else theme.muted);
+        const foreground = style.foreground;
+        ui.card(canvas, bounds, style.radius, style.surface, style.outline);
         const center = bounds.left + @divTrunc(bounds.width, 2);
         const mark_width = @min(34, bounds.width);
         ui.rounded(canvas, .{ .left = center - @divTrunc(mark_width, 2), .top = bounds.top + 2, .width = mark_width, .height = 3 }, 2, if (hovered) theme.accent else theme.active_outline);
@@ -934,15 +940,15 @@ pub const App = struct {
         var left = padding;
         for ([_]RecallPanel{ .document, .layers, .tools, .colors, .history, .none }, 0..) |panel, index| {
             if (index == 3 and size_width > 0) {
-                controls.addBrushSize(left, 10);
+                controls.addBrushSize(left, 9);
                 left += size_width + gap;
             }
             if (index == 4) {
                 left = width - padding - item * 3 - gap * 2;
-                controls.add(.{ .left = left, .top = 8, .width = item, .height = 34 }, .market, .market_title, .market);
+                controls.add(.{ .left = left, .top = 9, .width = item, .height = toolbar_control_height }, .market, .market_title, .market);
                 left += item + gap;
             }
-            const bounds: Rect = .{ .left = left, .top = 8, .width = item, .height = 34 };
+            const bounds: Rect = .{ .left = left, .top = 9, .width = item, .height = toolbar_control_height };
             if (panel == .none) {
                 const studio = self.mode == .studio;
                 controls.add(bounds, .mode, if (studio) .hud_immersive else .hud_studio, if (studio) .immersive else .studio);
@@ -962,10 +968,10 @@ pub const App = struct {
             const action_width = @max(0, @min(132, @divTrunc(width - 2 * padding, @as(i32, studio_actions.len))));
             const inline_palette_width: i32 = if (width >= 850) 270 else 0;
             const tool_width = @max(0, @min(132, @divTrunc(width - 2 * padding - inline_palette_width, @as(i32, tool_entries.len))));
-            for (studio_actions, 0..) |entry, index| controls.add(.{ .left = padding + @as(i32, @intCast(index)) * action_width, .top = 58, .width = action_width - gap, .height = 34 }, entry.action, entry.label, entry.icon);
-            for (tool_entries, 0..) |entry, index| controls.add(.{ .left = padding + @as(i32, @intCast(index)) * tool_width, .top = 102, .width = tool_width - gap, .height = 32 }, .{ .tool = entry.tool }, entry.label, entry.icon);
+            for (studio_actions, 0..) |entry, index| controls.add(.{ .left = padding + @as(i32, @intCast(index)) * action_width, .top = 50, .width = action_width - gap, .height = toolbar_control_height }, entry.action, entry.label, entry.icon);
+            for (tool_entries, 0..) |entry, index| controls.add(.{ .left = padding + @as(i32, @intCast(index)) * tool_width, .top = 90, .width = tool_width - gap, .height = 27 }, .{ .tool = entry.tool }, entry.label, entry.icon);
             if (inline_palette_width != 0) for (palette, 0..) |_, index| {
-                controls.add(.{ .left = width - padding - inline_palette_width + @as(i32, @intCast(index)) * 27, .top = 106, .width = 24, .height = 24 }, .{ .swatch = index }, null, .check);
+                controls.add(.{ .left = width - padding - inline_palette_width + @as(i32, @intCast(index)) * 27, .top = 92, .width = 22, .height = 22 }, .{ .swatch = index }, null, .check);
             };
         }
         return controls;
@@ -980,8 +986,8 @@ pub const App = struct {
         canvas.fill(0, 0, canvas.width, height, theme.rail);
         canvas.fill(0, height - 1, canvas.width, 1, theme.divider);
         if (self.mode == .studio) {
-            canvas.fill(12, 49, canvas.width - 24, 1, theme.divider);
-            canvas.fill(12, 97, canvas.width - 24, 1, theme.divider);
+            canvas.fill(12, 43, canvas.width - 24, 1, theme.divider);
+            canvas.fill(12, 83, canvas.width - 24, 1, theme.divider);
         }
         const controls = self.toolbar();
         for (controls.items()) |control| self.drawControl(canvas, control);
@@ -1275,8 +1281,9 @@ pub const App = struct {
             for (layout.options(), labels, 0..) |area, label, index| {
                 const active = (index == 0 and !self.layer_only) or (index == 1 and self.layer_only) or (index == 5 and format == self.default_format);
                 const hovered = area.contains(self.pointer_x, self.pointer_y);
-                const ink = if (active) theme.accent else theme.text;
-                if (index != 3) ui.card(canvas, area, 7, if (active) theme.active else if (hovered) theme.hover else theme.rail, if (active) theme.active_outline else theme.outline);
+                const style = self.buttonStyle(area, .button, true, active, hovered, if (active) theme.active else if (hovered) theme.hover else theme.rail, if (active) theme.active_outline else theme.outline, if (active) theme.accent else theme.text);
+                const ink = style.foreground;
+                if (index != 3) ui.card(canvas, area, style.radius, style.surface, style.outline);
                 if (label) |key_id| {
                     ui.centerWrapped(canvas, area, status_line_height, canvas.labelText(self.text(key_id), Catalog.english(key_id)), ink);
                 } else if (index == 3) {
@@ -1297,9 +1304,10 @@ pub const App = struct {
         };
         for (buttons) |button| {
             const hovered = button.bounds.contains(self.pointer_x, self.pointer_y);
-            ui.card(canvas, button.bounds, 8, if (hovered) theme.hover else if (button.primary) theme.active else theme.rail, if (hovered) theme.muted else if (button.primary) theme.active_outline else theme.outline);
+            const style = self.buttonStyle(button.bounds, .button, true, button.primary, hovered, if (hovered) theme.hover else if (button.primary) theme.active else theme.rail, if (hovered) theme.muted else if (button.primary) theme.active_outline else theme.outline, if (button.primary) theme.accent else theme.text);
+            ui.card(canvas, button.bounds, style.radius, style.surface, style.outline);
             const label: Rect = .{ .left = button.bounds.left + 5, .top = button.bounds.top, .width = button.bounds.width - 10, .height = button.bounds.height };
-            ui.centerWrapped(canvas, label, status_line_height, canvas.labelText(self.text(button.label), Catalog.english(button.label)), if (button.primary) theme.accent else theme.text);
+            ui.centerWrapped(canvas, label, status_line_height, canvas.labelText(self.text(button.label), Catalog.english(button.label)), style.foreground);
         }
     }
 
@@ -1374,13 +1382,13 @@ pub const App = struct {
                     controls.add(.{ .left = bounds.right() - 104, .top = bounds.top + 8, .width = 29, .height = 28 }, .{ .backup = .export_settings }, .export_settings, .save);
                 }
                 const actions = if (panel == .history) studio_actions[4..6] else studio_actions[0..4];
-                const row_step: i32 = if (panel == .document) 34 else 37;
+                const row_step = 32;
                 for (actions, 0..) |entry, index| {
                     const row = @as(i32, @intCast(index)) * row_step;
                     if (panel == .document and index >= 2) {
                         const half = @divTrunc(body.width - 4, 2);
-                        controls.add(.{ .left = body.left + (if (index == 2) @as(i32, 0) else half + 4), .top = body.top + 68, .width = half, .height = 31 }, entry.action, entry.label, entry.icon);
-                    } else if (row + 31 <= body.height) controls.add(.{ .left = body.left, .top = body.top + row, .width = body.width, .height = 31 }, entry.action, entry.label, entry.icon);
+                        controls.add(.{ .left = body.left + (if (index == 2) @as(i32, 0) else half + 4), .top = body.top + 2 * row_step, .width = half, .height = 28 }, entry.action, entry.label, entry.icon);
+                    } else if (row + 28 <= body.height) controls.add(.{ .left = body.left, .top = body.top + row, .width = body.width, .height = 28 }, entry.action, entry.label, entry.icon);
                 }
             },
             .tools => {
@@ -1399,7 +1407,7 @@ pub const App = struct {
                     controls.addBrushSize(body.left, body.top + tool_grid_height);
                     if (self.tool == .brush or self.tool == .tone) {
                         const mode = path_modes[@backingInt(self.path_mode)];
-                        controls.add(.{ .left = body.left + brush_size_width + 4, .top = body.top + tool_grid_height, .width = body.width - brush_size_width - 4, .height = 30 }, .cycle_path, mode.label, mode.icon);
+                        controls.add(.{ .left = body.left + brush_size_width + 4, .top = body.top + tool_grid_height, .width = body.width - brush_size_width - 4, .height = 28 }, .cycle_path, mode.label, mode.icon);
                     }
                 }
                 if (self.tool == .brush and body.height >= tool_grid_height + 56) {
@@ -1600,6 +1608,48 @@ pub const App = struct {
         };
     }
 
+    fn controlStyle(self: *const App, control: Control, selected: bool, hovered: bool, surface: u32, outline: u32, foreground: u32) plugin_abi.ControlStyle {
+        const role: plugin_abi.ControlRole = switch (control.action) {
+            .tool => .tool,
+            .layer_row => .layer,
+            .pen, .preset => .brush,
+            .swatch, .edit_right => .swatch,
+            .hex_edit, .channel => .input,
+            else => .button,
+        };
+        return self.buttonStyle(control.bounds, role, self.available(control.action), selected, hovered, surface, outline, foreground);
+    }
+
+    pub fn buttonStyle(self: *const App, bounds: Rect, role: plugin_abi.ControlRole, enabled: bool, selected: bool, hovered: bool, surface: u32, outline: u32, foreground: u32) plugin_abi.ControlStyle {
+        const pressed = enabled and self.pressed_control != null and std.meta.eql(self.pressed_control.?, bounds) and bounds.contains(self.pointer_x, self.pointer_y);
+        const state = plugin_abi.ControlState;
+        const request: plugin_abi.ControlRequest = .{
+            .role = role,
+            .state = (if (enabled) state.enabled else @as(u32, 0)) | (if (hovered) state.hovered else @as(u32, 0)) | (if (selected) state.selected else @as(u32, 0)) | (if (pressed) state.pressed else @as(u32, 0)),
+            .width = @intCast(@max(0, bounds.width)),
+            .height = @intCast(@max(0, bounds.height)),
+            .surface = if (pressed) ui.mix(surface, self.extensions.theme.accent, 0.18) else surface,
+            .outline = if (pressed) self.extensions.theme.accent else outline,
+            .foreground = foreground,
+        };
+        const fallback: plugin_abi.ControlStyle = .{ .surface = request.surface, .outline = request.outline, .foreground = foreground, .radius = @intCast(@min(toolbar_radius, @min(request.width, request.height) / 2)) };
+        return self.extensions.controlStyle(request) orelse fallback;
+    }
+
+    fn pressControl(self: *App, controls: Controls, horizontal: i32, vertical: i32) bool {
+        for (controls.items()) |control| {
+            if (!control.bounds.contains(horizontal, vertical)) continue;
+            if (self.available(control.action)) {
+                self.pressed_control = control.bounds;
+                self.pointer_x = horizontal;
+                self.pointer_y = vertical;
+                self.activate(control.action);
+            }
+            return true;
+        }
+        return false;
+    }
+
     fn drawControl(self: *const App, canvas: anytype, control: Control) void {
         const theme = self.extensions.theme;
         const bounds = control.bounds;
@@ -1613,20 +1663,21 @@ pub const App = struct {
                 else => "",
             } }) catch unreachable else self.hexLabel(&buffer);
             const outline = if (editing and self.hex_error) theme.warning else if (editing) theme.accent else theme.outline;
-            ui.card(canvas, bounds, 7, if (editing and self.hex_selected) theme.active else theme.backdrop, outline);
+            const style = self.controlStyle(control, editing, bounds.contains(self.pointer_x, self.pointer_y), if (editing and self.hex_selected) theme.active else theme.backdrop, outline, theme.text);
+            ui.card(canvas, bounds, style.radius, style.surface, style.outline);
             const content = bounds.inset(if (channel != null) 1 else 4);
             if (canvas.textWidth(label) <= content.width) {
-                ui.centerText(canvas, content, label, theme.text);
+                ui.centerText(canvas, content, label, style.foreground);
                 if (editing and !self.hex_selected) {
                     const start = bounds.left + @divTrunc(bounds.width - canvas.textWidth(label), 2);
                     const caret = start + canvas.textWidth(label[0..self.hex_caret]);
                     canvas.fill(caret, bounds.top + 6, 1, bounds.height - 12, theme.accent);
                 }
-            } else ui.centerText(canvas, content, label, theme.text);
+            } else ui.centerText(canvas, content, label, style.foreground);
             return;
         }
         if (control.action == .smaller) {
-            ui.rounded(canvas, .{ .left = bounds.left, .top = bounds.top, .width = brush_size_width, .height = bounds.height }, 8, theme.backdrop);
+            ui.rounded(canvas, .{ .left = bounds.left, .top = bounds.top, .width = brush_size_width, .height = bounds.height }, toolbar_radius, theme.backdrop);
             var buffer: [32]u8 = undefined;
             const size = std.fmt.bufPrint(&buffer, "{d:.0} px", .{self.toolDiameter()}) catch "";
             ui.centerText(canvas, .{ .left = bounds.right(), .top = bounds.top, .width = brush_size_width - 2 * bounds.width, .height = bounds.height }, size, theme.muted);
@@ -1652,8 +1703,9 @@ pub const App = struct {
         const hovered = !self.dragging and !self.radial_open and self.dialog == .none and bounds.contains(self.pointer_x, self.pointer_y);
         const surface = if (selected) theme.active else if (hovered) theme.hover else theme.rail;
         const outline = if (selected) theme.active_outline else if (hovered) theme.muted else theme.outline;
-        const foreground = if (!self.available(control.action)) theme.muted else if (selected) theme.accent else theme.text;
-        ui.card(canvas, bounds, 8, surface, outline);
+        const style = self.controlStyle(control, selected, hovered, surface, outline, if (!self.available(control.action)) theme.muted else if (selected) theme.accent else theme.text);
+        const foreground = style.foreground;
+        ui.card(canvas, bounds, style.radius, style.surface, style.outline);
         if (control.action == .color_mode) {
             const label = if (control.action.color_mode) |mode| if (mode == .rgb) "RGB" else "HSV" else "HEX";
             ui.centerText(canvas, bounds, label, foreground);
@@ -1871,6 +1923,7 @@ pub const App = struct {
     }
 
     pub fn pointerLeft(self: *App) void {
+        self.pressed_control = null;
         if (self.panning) return;
         self.pointer_x = -1;
         self.pointer_y = -1;
@@ -1947,9 +2000,9 @@ pub const App = struct {
     fn heightFor(self: *const App, panel: RecallPanel) i32 {
         return switch (panel) {
             .layers => std.math.clamp(self.statusTop() - self.canvasTop() - 80, 154, 392),
-            .history => 129,
+            .history => 121,
             .tools => if (self.tool == .brush) std.math.clamp(self.statusTop() - self.canvasTop() - 40, 154, 236) else tool_header_height + tool_grid_height + 36,
-            .document => 151,
+            .document => 144,
             .colors => if (self.library or self.statusTop() - self.canvasTop() < full_palette_height + 60) palette_height else full_palette_height,
             .none => 0,
         };
@@ -2389,11 +2442,22 @@ pub const App = struct {
         const x = (@as(f64, @floatFromInt(horizontal - canvas_x)) + 0.5) / self.zoom;
         const y = (@as(f64, @floatFromInt(vertical - canvas_y)) + 0.5) / self.zoom;
         var samples: [16]api.pz_stroke_sample = undefined;
-        return self.paintSamples(self.stroke_input_state.append(.{
+        var point: api.pz_stroke_sample = .{
             .horizontal = if (self.tool == .pencil) @floor(x) + 0.5 else x,
             .vertical = if (self.tool == .pencil) @floor(y) + 0.5 else y,
             .pressure = 1,
-        }, &samples));
+        };
+        if (self.tool == .brush) if (self.extensions.stroke_filter) |filter| {
+            const previous = self.stroke_input_state.raw orelse point;
+            const raw: plugin_abi.StrokePoint = .{ .x = x, .y = y, .pressure = point.pressure };
+            const result = filter.filterStroke(.{
+                .point = raw,
+                .previous = .{ .x = previous.horizontal, .y = previous.vertical, .pressure = previous.pressure },
+                .first = @intFromBool(self.stroke_input_state.raw == null),
+            }) catch raw;
+            point = .{ .horizontal = result.x, .vertical = result.y, .pressure = result.pressure };
+        };
+        return self.paintSamples(self.stroke_input_state.append(point, &samples));
     }
 
     fn paintSamples(self: *App, samples: []const api.pz_stroke_sample) bool {
@@ -2430,6 +2494,7 @@ pub const App = struct {
 
     pub fn pointerDown(self: *App, control: bool, horizontal: i32, vertical: i32) void {
         if (self.dialog != .none or self.dragging or self.radial_open or self.panning or self.color_drag != null) return;
+        self.pressed_control = null;
         self.pointer_x = horizontal;
         self.pointer_y = vertical;
         const hit_panel = self.panelAt(horizontal, vertical);
@@ -2460,20 +2525,14 @@ pub const App = struct {
                 }
             }
             const controls = self.panelControls(bounds);
-            if (controls.hit(horizontal, vertical)) |action| self.activate(action);
+            _ = self.pressControl(controls, horizontal, vertical);
             return;
         }
         self.endHexEdit();
         const toolbar_controls = self.toolbar();
-        if (toolbar_controls.hit(horizontal, vertical)) |action| {
-            self.activate(action);
-            return;
-        }
+        if (self.pressControl(toolbar_controls, horizontal, vertical)) return;
         const dock = self.dockControls();
-        if (dock.hit(horizontal, vertical)) |action| {
-            self.activate(action);
-            return;
-        }
+        if (self.pressControl(dock, horizontal, vertical)) return;
         for (edge_panels) |panel| {
             if (self.edgeHandle(panel).contains(horizontal, vertical)) {
                 self.activate(.{ .panel = panel });
@@ -2535,6 +2594,7 @@ pub const App = struct {
         if (self.dialog == .save and self.save_as) {
             for (layout.options(), 0..) |area, index| {
                 if (!area.contains(horizontal, vertical)) continue;
+                self.pressed_control = area;
                 self.dialog_error = null;
                 switch (index) {
                     0, 1 => self.layer_only = index == 1,
@@ -2588,6 +2648,7 @@ pub const App = struct {
     }
 
     pub fn buttonUp(self: *App, right_button: bool, horizontal: i32, vertical: i32) void {
+        if (!right_button) self.pressed_control = null;
         if (self.color_drag != null) {
             if (right_button) return;
             _ = self.move(horizontal, vertical);
@@ -2622,6 +2683,7 @@ pub const App = struct {
     }
 
     pub fn cancelStroke(self: *App) void {
+        self.pressed_control = null;
         self.panning = false;
         self.color_drag = null;
         if (self.radial_open) self.updatePanelDismissal(self.pointer_x, self.pointer_y, self.nowMs());
@@ -3248,12 +3310,19 @@ pub fn main(init: std.process.Init) !void {
         .{ "PAINTZ_PLUGIN_LAYOUT", .layout },
         .{ "PAINTZ_PLUGIN_RADIAL_MENU", .radial_menu },
         .{ "PAINTZ_PLUGIN_VIDEO_ENCODER", .video_encoder },
+        .{ "PAINTZ_PLUGIN_TYPOGRAPHY", .typography },
+        .{ "PAINTZ_PLUGIN_CONTROLS", .controls },
+        .{ "PAINTZ_PLUGIN_STROKE_FILTER", .stroke_filter },
     };
     inline for (slots) |slot| {
         if (init.environ_map.get(slot[0])) |path| {
             app.extensions.load(init.io, init.gpa, path, slot[1]) catch |err| {
-                std.log.err("{s}: {s}", .{ slot[0], @errorName(err) });
-                return err;
+                if (slot[1] == .typography or slot[1] == .controls or slot[1] == .stroke_filter) {
+                    std.log.warn("{s}: {s}; using built-in defaults", .{ slot[0], @errorName(err) });
+                } else {
+                    std.log.err("{s}: {s}", .{ slot[0], @errorName(err) });
+                    return err;
+                }
             };
         } else app.market.load(&app.extensions, slot[1]);
     }
@@ -3276,7 +3345,15 @@ fn validVideoExtension(extension: []const u8) bool {
 fn smokeExtensions(app: *App, path: []const u8, output: []const u8) !void {
     for (std.enums.values(plugin_abi.ExtensionKind)) |kind| try app.extensions.load(app.io, allocator, path, kind);
     if (app.extensions.theme.accent != 0x8bd3c7) return error.SmokeThemeFailed;
+    if (app.extensions.font == null or app.extensions.controls == null) return error.SmokeUiExtensionsFailed;
     app.resize(1200, 800);
+    const toolbar = app.toolbar();
+    const button = toolbar.items()[0];
+    try testClick(app, toolbar, button.action);
+    const pressed = app.controlStyle(button, true, true, 0, 0, 0);
+    if (pressed.surface != 0x395b59 or pressed.radius != 4) return error.SmokeControlStyleFailed;
+    app.up(app.pointer_x, app.pointer_y);
+    app.closePanel();
     if (app.insets.left != 96 or app.documentClip().left < 96) return error.SmokeLayoutFailed;
     app.tool = .pencil;
     app.key(0x108, false);
@@ -3294,6 +3371,10 @@ fn smokeExtensions(app: *App, path: []const u8, output: []const u8) !void {
     app.down(x, y);
     app.up(x, y);
     if (!app.dirty or testPixel(app, 20, 20) == testPixel(app, 0, 0) or testPixel(app, 23, 20) != testPixel(app, 0, 0)) return error.SmokePluginBrushFailed;
+    app.down(x, y);
+    const start = app.stroke_input_state.raw orelse return error.SmokeFilterMissingStart;
+    if (!app.move(x + 8, y) or app.stroke_input_state.raw.?.horizontal != start.horizontal + 6) return error.SmokeFilterFailed;
+    app.cancelStroke();
     app.video_extension = "y4m";
     try app.path.appendSlice(allocator, output);
     try app.save(false);
@@ -3351,6 +3432,36 @@ fn testClick(app: *App, controls: Controls, action: Action) !void {
         return;
     }
     return error.ExpectedVisibleControl;
+}
+
+test "pressed control highlights only during the primary press and leaves canvas input alone" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.resize(1100, 900);
+    const toolbar = app.toolbar();
+    const button = for (toolbar.items()) |control| {
+        if (control.action == .larger) break control;
+    } else return error.MissingSizeButton;
+    const normal = app.controlStyle(button, false, true, 0, 0, 0);
+    try std.testing.expectEqual(@as(u16, 5), normal.radius);
+    try testClick(&app, toolbar, .larger);
+    const pressed = app.controlStyle(button, false, true, 0, 0, 0);
+    try std.testing.expect(pressed.surface != normal.surface and pressed.outline == app.extensions.theme.accent);
+    app.buttonUp(true, 0, 0);
+    try std.testing.expect(app.pressed_control != null);
+    _ = app.move(500, 500);
+    try std.testing.expectEqual(normal, app.controlStyle(button, false, true, 0, 0, 0));
+    app.up(500, 500);
+    try std.testing.expect(app.pressed_control == null);
+    try testClick(&app, toolbar, .larger);
+    app.pointerLeft();
+    try std.testing.expect(app.pressed_control == null);
+    try testClick(&app, toolbar, .larger);
+    app.cancelStroke();
+    try std.testing.expect(app.pressed_control == null);
+    app.down(500, 500);
+    try std.testing.expect(app.dragging and app.pressed_control == null);
+    app.cancelStroke();
 }
 
 test "visible layer cards switch actual indices and delete only the selected layer" {
@@ -4023,9 +4134,9 @@ test "immersive workspace uses canvas coordinates and keeps edge panels reachabl
     try std.testing.expectEqual(RecallPanel.layers, app.panel);
     app.key('M', false);
     try std.testing.expectEqual(WorkspaceMode.studio, app.mode);
-    try std.testing.expectEqual(@as(i32, 148), app.canvasTop());
+    try std.testing.expectEqual(@as(i32, 132), app.canvasTop());
     app.key('M', false);
-    try std.testing.expectEqual(@as(i32, 56), app.canvasTop());
+    try std.testing.expectEqual(@as(i32, 50), app.canvasTop());
 }
 
 test "radial palette stays open until explicitly closed" {
@@ -4199,7 +4310,7 @@ test "brush and eraser previews follow zoomed diameter inside the canvas" {
     try std.testing.expectEqual(@as(i32, 16), clip.left);
     try std.testing.expectEqual(@as(i32, app.canvasTop()), clip.top);
     try std.testing.expectEqual(app.viewport_width - edge_gutter, clip.right());
-    try std.testing.expectEqual(@as(i32, 348), clip.height);
+    try std.testing.expectEqual(@as(i32, 362), clip.height);
 
     _ = app.move(16, app.canvasTop() + 40);
     const edge = app.brushPreview() orelse return error.ExpectedEdgeBrushPreview;
@@ -4394,7 +4505,7 @@ test "panel hit testing ends at the visible clipped panel boundary" {
     app.resize(640, 140);
     app.panel = .colors;
     const bounds = app.panelBounds();
-    try std.testing.expectEqual(@as(i32, 45), bounds.height);
+    try std.testing.expectEqual(@as(i32, 51), bounds.height);
     try std.testing.expect(bounds.bottom() < app.statusTop());
     _ = app.move(bounds.left + 12, bounds.top + bounds.height + 1);
     try std.testing.expect(app.expirePanelAt(app.panel_close_at orelse return error.ExpectedDismissal));
@@ -4413,7 +4524,7 @@ test "immersive HUD routes colors and studio toggle and live outlines track the 
     var app = try App.init(std.testing.io);
     defer app.deinit();
     app.resize(640, 480);
-    try std.testing.expectEqual(@as(i32, 56), app.canvasTop());
+    try std.testing.expectEqual(@as(i32, 50), app.canvasTop());
     try testClick(&app, app.toolbar(), .{ .panel = .colors });
     try std.testing.expectEqual(RecallPanel.colors, app.panel);
     app.key('C', false);
@@ -4431,7 +4542,7 @@ test "immersive HUD routes colors and studio toggle and live outlines track the 
     app.down(16 + 10, app.canvasTop() + 12);
     _ = app.move(16 + 40, app.canvasTop() + 32);
     const outline = app.liveOutline() orelse return error.ExpectedLiveOutline;
-    try std.testing.expectEqual(@as(i32, 56 + 12), outline.top);
+    try std.testing.expectEqual(@as(i32, 50 + 12), outline.top);
     try std.testing.expectEqual(@as(i32, 31), outline.width);
     try std.testing.expectEqual(@as(i32, 21), outline.height);
     app.cancelStroke();
@@ -4456,13 +4567,13 @@ test "immersive HUD routes colors and studio toggle and live outlines track the 
     app.down(16 + 12, app.canvasTop() + 14);
     _ = app.move(16 + 44, app.canvasTop() + 34);
     const studio_line = app.liveOutline() orelse return error.ExpectedLiveOutline;
-    try std.testing.expectEqual(@as(i32, 56 + 14), studio_line.start_y);
-    try std.testing.expectEqual(@as(i32, 56 + 34), studio_line.end_y);
+    try std.testing.expectEqual(@as(i32, 50 + 14), studio_line.start_y);
+    try std.testing.expectEqual(@as(i32, 50 + 34), studio_line.end_y);
     app.key('M', false);
     try std.testing.expectEqual(WorkspaceMode.immersive, app.mode);
     app.cancelStroke();
     app.key('M', false);
-    try std.testing.expectEqual(@as(i32, 148), app.canvasTop());
+    try std.testing.expectEqual(@as(i32, 132), app.canvasTop());
     app.cancelStroke();
 }
 
@@ -4479,6 +4590,7 @@ test "narrow toolbar keeps drawer entries reachable without overlapping" {
             app.key(27, false);
             try std.testing.expectEqual(Dialog.none, app.dialog);
             for (controls.items(), 0..) |control, index| {
+                try std.testing.expect(control.bounds.height <= 29 and control.bounds.bottom() < app.canvasTop());
                 try std.testing.expect(control.bounds.left >= 0 and control.bounds.right() <= width);
                 for (controls.items()[index + 1 ..]) |other| {
                     try std.testing.expect(control.bounds.right() <= other.bounds.left or other.bounds.right() <= control.bounds.left or

@@ -495,15 +495,31 @@ pub fn run(app: anytype, smoke: bool) !void {
     var missing: ?[*][*:0]u8 = null;
     var missing_count: c_int = 0;
     var replacement: ?[*:0]u8 = null;
-    const font = if (std.c.setlocale(.CTYPE, "C.UTF-8") != null or
-        std.c.setlocale(.CTYPE, "en_US.UTF-8") != null or std.c.setlocale(.CTYPE, "") != null)
-        api.XCreateFontSet(display, "-*-*-medium-r-normal--14-*-*-*-*-*-*-*", &missing, &missing_count, &replacement)
-    else
-        null;
-    _ = std.c.setlocale(.CTYPE, "");
-    if (missing) |list| api.XFreeStringList(list);
-    defer if (font) |loaded| api.XFreeFontSet(display, loaded);
-    var canvas: Canvas = .{ .api = &api, .display = display, .window = api.XCreatePixmap(display, window, 1100, 820, 24), .screen = screen, .gc = gc, .label_font = if (missing_count == 0) font else null };
+    const selected_font: ?FontSet = font: {
+        defer _ = std.c.setlocale(.CTYPE, "");
+        if (std.c.setlocale(.CTYPE, "C.UTF-8") == null and std.c.setlocale(.CTYPE, "en_US.UTF-8") == null and std.c.setlocale(.CTYPE, "") == null) break :font null;
+        var buffer: [192]u8 = undefined;
+        const custom = if (app.extensions.font) |style| std.mem.printSentinel(&buffer, "-*-{s}-{s}-{s}-normal--{d}-*-*-*-*-*-*-*", .{
+            style.family[0..style.family_length],
+            if (style.weight >= 600) "bold" else "medium",
+            if (style.italic != 0) "i" else "r",
+            style.pixel_height,
+        }, 0) catch null else null;
+        for ([_]?[:0]const u8{ custom, "-*-*-medium-r-normal--14-*-*-*-*-*-*-*" }) |candidate| {
+            const pattern = candidate orelse continue;
+            missing = null;
+            missing_count = 0;
+            const loaded = api.XCreateFontSet(display, pattern.ptr, &missing, &missing_count, &replacement);
+            if (missing) |list| api.XFreeStringList(list);
+            if (loaded) |face| {
+                if (missing_count == 0) break :font face;
+                api.XFreeFontSet(display, face);
+            }
+        }
+        break :font null;
+    };
+    defer if (selected_font) |loaded| api.XFreeFontSet(display, loaded);
+    var canvas: Canvas = .{ .api = &api, .display = display, .window = api.XCreatePixmap(display, window, 1100, 820, 24), .screen = screen, .gc = gc, .label_font = selected_font };
     defer _ = api.XFreePixmap(display, canvas.window);
     const smoke_events = [_][2]c_uint{ .{ 4, 1 }, .{ 5, 1 }, .{ 4, 3 }, .{ 5, 1 }, .{ 5, 3 }, .{ 4, 3 }, .{ 5, 3 } };
     var smoke_step: usize = 0;
