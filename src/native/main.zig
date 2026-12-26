@@ -118,19 +118,21 @@ const SaveFormat = enum {
     tga,
     dds,
     ppm,
+    plugin,
 
     fn fromPath(path: []const u8) ?SaveFormat {
         const extension = std.fs.path.extension(path);
         if (extension.len < 2) return null;
         if (std.ascii.eqlIgnoreCase(extension, ".jpeg")) return .jpg;
         if (std.ascii.eqlIgnoreCase(extension, ".tif")) return .tiff;
-        for (std.enums.values(SaveFormat)) |format| if (std.ascii.eqlIgnoreCase(extension[1..], @tagName(format))) return format;
+        for (std.enums.values(SaveFormat)) |format| if (format != .plugin and std.ascii.eqlIgnoreCase(extension[1..], @tagName(format))) return format;
         return null;
     }
 };
 const Settings = struct {
     version: u8,
     default_format: SaveFormat = .png,
+    default_suffix: [8]u8 = @splat(0),
     tool: Tool,
     color: u32,
     secondary_color: u32 = palette[1],
@@ -305,6 +307,9 @@ const RadialFace = struct {
 
 const Action = union(enum) {
     tool_options,
+    plugin_options,
+    plugin_step: bool,
+    plugin_execute,
     tablet_mapping,
     bind_key,
     parameter: struct { kind: Parameter, increase: bool },
@@ -480,6 +485,7 @@ pub const App = struct {
     layer_locked: bool = false,
     layer_clipping: bool = false,
     tool_options: bool = false,
+    plugin_options: bool = false,
     binding_tool: bool = false,
     tool_keys: [tool_defaults.len]u32 = tool_defaults,
     parameters: [5]u16 = .{ 100, 100, 24, 25, 100 },
@@ -495,6 +501,7 @@ pub const App = struct {
     save_path: std.ArrayList(u8) = .empty,
     source_path: std.ArrayList(u8) = .empty,
     default_format: SaveFormat = .png,
+    default_suffix: [8]u8 = @splat(0),
     save_as: bool = false,
     format_menu: bool = false,
     layer_only: bool = false,
@@ -1434,10 +1441,10 @@ pub const App = struct {
         }
         if (self.dialog_error) |failure| ui.centerWrapped(canvas, layout.failure, status_line_height, canvas.labelText(self.text(failure), Catalog.english(failure)), theme.warning);
         if (self.dialog == .save and self.save_as) {
-            const format = SaveFormat.fromPath(self.path.items);
-            const labels = [_]?Key{ .save_canvas, .save_layer, null, if (format == self.default_format) .format_default else .set_default };
+            const format = self.pathFormat(self.path.items);
+            const labels = [_]?Key{ .save_canvas, .save_layer, null, if (format == self.preferredFormat()) .format_default else .set_default };
             for (layout.options(), labels, 0..) |area, label, index| {
-                const active = (index == 0 and !self.layer_only) or (index == 1 and self.layer_only) or (index == 2 and self.format_menu) or (index == 3 and format == self.default_format);
+                const active = (index == 0 and !self.layer_only) or (index == 1 and self.layer_only) or (index == 2 and self.format_menu) or (index == 3 and format == self.preferredFormat());
                 const hovered = area.contains(self.pointer_x, self.pointer_y);
                 const style = self.buttonStyle(area, .button, true, active, hovered, if (active) theme.active else if (hovered) theme.hover else theme.rail, if (active) theme.active_outline else theme.outline, if (active) theme.accent else theme.text);
                 const ink = style.foreground;
@@ -1445,7 +1452,7 @@ pub const App = struct {
                 if (label) |key_id| {
                     ui.centerWrapped(canvas, area, status_line_height, canvas.labelText(self.text(key_id), Catalog.english(key_id)), ink);
                 } else {
-                    ui.centerText(canvas, area, if (format) |chosen| @tagName(chosen) else "?", ink);
+                    ui.centerText(canvas, .{ .left = area.left, .top = area.top, .width = area.width - 18, .height = area.height }, if (format) |chosen| self.formatName(chosen) else "?", ink);
                     for (0..4) |line| {
                         const offset: i32 = @intCast(line);
                         canvas.fill(area.right() - 17 + offset, area.top + 15 + offset, 8 - offset * 2, 1, ink);
@@ -1474,11 +1481,12 @@ pub const App = struct {
         if (self.format_menu) {
             ui.card(canvas, layout.formatMenu(), 5, theme.surface, theme.active_outline);
             for (std.enums.values(SaveFormat)) |format| {
+                if (format == .plugin and self.extensions.image_format == null) continue;
                 const item = layout.formatItem(format);
-                const active = SaveFormat.fromPath(self.path.items) == format;
+                const active = self.pathFormat(self.path.items) == format;
                 const hovered = item.contains(self.pointer_x, self.pointer_y);
                 ui.rounded(canvas, item, 3, if (hovered) theme.hover else if (active) theme.active else theme.rail);
-                ui.centerText(canvas, item, @tagName(format), if (active) theme.accent else theme.text);
+                ui.centerText(canvas, item, self.formatName(format), if (active) theme.accent else theme.text);
             }
         }
     }
@@ -1583,6 +1591,15 @@ pub const App = struct {
             .tools => {
                 controls.add(.{ .left = bounds.left + 8, .top = bounds.top + 8, .width = 28, .height = 28 }, .tool_options, .tool_options, .settings);
                 if (self.tool_options) {
+                    if (self.extensions.command != null) {
+                        controls.add(.{ .left = bounds.right() - 102, .top = bounds.top + 8, .width = 28, .height = 28 }, .plugin_options, .plugin_command, .market);
+                        if (self.plugin_options) {
+                            controls.add(.{ .left = body.left, .top = body.top + 32, .width = 30, .height = 25 }, .{ .plugin_step = false }, null, .previous);
+                            controls.add(.{ .left = body.right() - 30, .top = body.top + 32, .width = 30, .height = 25 }, .{ .plugin_step = true }, null, .next);
+                            controls.add(.{ .left = body.left, .top = body.top + 65, .width = body.width, .height = 26 }, .plugin_execute, .dialog_confirm, .settings);
+                            return controls;
+                        }
+                    }
                     for (std.enums.values(Parameter), 0..) |kind, index| {
                         const top = body.top + @as(i32, @intCast(index)) * 23;
                         if (top + 21 > body.bottom()) break;
@@ -1678,13 +1695,20 @@ pub const App = struct {
         if (panel != .colors and !paging) ui.rounded(canvas, .{ .left = bounds.left + 12, .top = bounds.top + 15, .width = 3, .height = 14 }, 1, theme.accent);
         const reserved: i32 = switch (panel) {
             .layers => 185,
-            .tools => if (self.tool == .brush) 193 else 99,
+            .tools => if (self.tool_options) 150 else if (self.tool == .brush) 193 else 117,
             .document => 167,
             .colors => 133,
             else => 99,
         };
-        const title = if (panel == .tools and self.tool == .brush) Key.brush_case else panelTitle(panel);
-        if (panel != .colors and !paging) self.fitLabel(canvas, bounds.left + 23, ui.textBaseline(canvas, .{ .top = bounds.top + 8, .height = 28 }), bounds.width - reserved, title, theme.text);
+        const title = if (panel == .tools and self.tool_options) Key.tool_options else if (panel == .tools and self.tool == .brush) Key.brush_case else panelTitle(panel);
+        if (panel != .colors and !paging) self.fitLabel(canvas, bounds.left + @as(i32, if (panel == .tools) 40 else 23), ui.textBaseline(canvas, .{ .top = bounds.top + 8, .height = 28 }), bounds.width - reserved, title, theme.text);
+        if (panel == .tools and self.tool_options and self.plugin_options) if (self.extensions.command) |plugin| {
+            const descriptor = plugin.descriptor;
+            ui.fitted(canvas, bounds.left + 14, ui.textBaseline(canvas, .{ .top = bounds.top + tool_header_height, .height = 28 }), bounds.width - 28, descriptor.name.?[0..descriptor.name_length], theme.text);
+            var buffer: [16]u8 = undefined;
+            const number = std.fmt.bufPrint(&buffer, "{d}", .{self.extensions.command_value}) catch "";
+            ui.centerText(canvas, .{ .left = bounds.left + 44, .top = bounds.top + tool_header_height + 32, .width = bounds.width - 88, .height = 25 }, number, theme.accent);
+        };
         canvas.fill(bounds.left + 12, bounds.top + 41, bounds.width - 24, 1, theme.divider);
         if (panel == .layers) {
             var buffer: [32]u8 = undefined;
@@ -2502,7 +2526,19 @@ pub const App = struct {
         self.focused = null;
         switch (action) {
             .tablet_mapping => self.tablet_button = @fromBackingInt(@intCast((@backingInt(self.tablet_button) + 1) % 3)),
-            .tool_options => self.tool_options = !self.tool_options,
+            .tool_options => {
+                self.tool_options = !self.tool_options;
+                self.plugin_options = false;
+            },
+            .plugin_options => self.plugin_options = !self.plugin_options,
+            .plugin_step => |increase| {
+                const spec = self.extensions.command_spec;
+                const current = self.extensions.command_value;
+                self.extensions.command_value = if (increase) @min(spec.maximum, current + spec.step) else @max(spec.minimum, current -| spec.step);
+            },
+            .plugin_execute => self.runPluginCommand() catch {
+                self.status_key = .plugin_failed;
+            },
             .bind_key => {
                 self.binding_tool = true;
                 self.status_key = .bind_key;
@@ -2641,8 +2677,22 @@ pub const App = struct {
         }
     }
 
+    fn runPluginCommand(self: *App) !void {
+        const plugin = self.extensions.command orelse return error.CommandUnavailable;
+        const result = try plugin.runCommand(self.extensions.command_value);
+        var buffer: [96]u8 = undefined;
+        const operation: plugin_abi.CommandOp = @fromBackingInt(result.operation);
+        const json = switch (operation) {
+            .layer_opacity => try std.fmt.bufPrint(&buffer, "{{\"op\":\"layer\",\"opacity\":{d}}}", .{result.value}),
+            .auto_light => try std.fmt.bufPrint(&buffer, "{{\"op\":\"auto_light\",\"strength\":{d}}}", .{@as(f64, @floatFromInt(result.value)) / 255}),
+            .grow, .feather => try std.fmt.bufPrint(&buffer, "{{\"op\":\"select_{s}\",\"radius\":{d}}}", .{ @tagName(operation), result.value }),
+        };
+        self.command(json);
+    }
+
     fn available(self: *const App, action: Action) bool {
         return switch (action) {
+            .plugin_step => |increase| if (increase) self.extensions.command_value < self.extensions.command_spec.maximum else self.extensions.command_value > self.extensions.command_spec.minimum,
             .deselect => self.has_selection,
             .pen_previous => self.pen_page > 0,
             .pen_next => self.pen_page * 3 < self.penCount(),
@@ -2987,6 +3037,7 @@ pub const App = struct {
             if (self.format_menu) {
                 self.format_menu = false;
                 for (std.enums.values(SaveFormat)) |format| {
+                    if (format == .plugin and self.extensions.image_format == null) continue;
                     if (layout.formatItem(format).contains(horizontal, vertical)) return self.chooseFormat(format);
                 }
                 return;
@@ -2998,9 +3049,13 @@ pub const App = struct {
                 switch (index) {
                     0, 1 => self.layer_only = index == 1,
                     2 => self.format_menu = true,
-                    3 => self.default_format = SaveFormat.fromPath(self.path.items) orelse {
-                        self.dialog_error = .dialog_extension_required;
-                        return;
+                    3 => {
+                        self.default_format = self.pathFormat(self.path.items) orelse {
+                            self.dialog_error = .dialog_extension_required;
+                            return;
+                        };
+                        self.default_suffix = @splat(0);
+                        if (self.default_format == .plugin) @memcpy(self.default_suffix[0..self.extensions.format.length], self.extensions.format.name());
                     },
                     else => unreachable,
                 }
@@ -3180,18 +3235,35 @@ pub const App = struct {
             return;
         }
         const stem = if (saved.len == 0) "untitled" else saved[0 .. saved.len - std.fs.path.extension(saved).len];
-        const format: SaveFormat = if (as_copy) self.default_format else .pzdoc;
-        self.path.print(allocator, "{s}{s}.{s}", .{ stem, if (as_copy and saved.len != 0) "-copy" else "", @tagName(format) }) catch {
+        const format: SaveFormat = if (as_copy) self.preferredFormat() else .pzdoc;
+        self.path.print(allocator, "{s}{s}.{s}", .{ stem, if (as_copy and saved.len != 0) "-copy" else "", self.formatName(format) }) catch {
             self.dialog_error = .dialog_save_failed;
         };
     }
 
+    fn pathFormat(self: *const App, path: []const u8) ?SaveFormat {
+        const extension = std.fs.path.extension(path);
+        if (self.extensions.image_format != null and extension.len > 1 and std.ascii.eqlIgnoreCase(extension[1..], self.extensions.format.name())) return .plugin;
+        return SaveFormat.fromPath(path);
+    }
+
+    fn preferredFormat(self: *const App) SaveFormat {
+        if (self.default_format != .plugin) return self.default_format;
+        if (self.extensions.image_format == null or !std.ascii.eqlIgnoreCase(std.mem.sliceTo(&self.default_suffix, 0), self.extensions.format.name())) return .png;
+        return .plugin;
+    }
+
+    fn formatName(self: *const App, format: SaveFormat) []const u8 {
+        return if (format == .plugin) self.extensions.format.name() else @tagName(format);
+    }
+
     fn chooseFormat(self: *App, next: SaveFormat) void {
+        const suffix = self.formatName(next);
         const length = self.path.items.len - std.fs.path.extension(self.path.items).len;
-        self.path.ensureTotalCapacity(allocator, length + 1 + @tagName(next).len) catch return;
+        self.path.ensureTotalCapacity(allocator, length + 1 + suffix.len) catch return;
         self.path.shrinkRetainingCapacity(length);
         self.path.appendAssumeCapacity('.');
-        self.path.appendSliceAssumeCapacity(@tagName(next));
+        self.path.appendSliceAssumeCapacity(suffix);
         self.dialog_error = null;
     }
 
@@ -3212,7 +3284,13 @@ pub const App = struct {
         const project = std.mem.startsWith(u8, data, "PZDOC") and SaveFormat.fromPath(path) == .pzdoc;
         const target = if (project) &self.save_path else &self.source_path;
         try target.ensureTotalCapacity(allocator, path.len);
-        if (api.pz_open(self.context, data.ptr, data.len, 0) == 0) return error.OpenFailed;
+        const converted = if (self.pathFormat(path) == .plugin) blk: {
+            if (self.export_job) |job| if (job.codec != null) return error.ExportAlreadyRunning;
+            break :blk try self.extensions.image_format.?.convertImage(allocator, false, data);
+        } else null;
+        defer if (converted) |bytes| allocator.free(bytes);
+        const input = converted orelse data;
+        if (api.pz_open(self.context, input.ptr, input.len, 0) == 0) return error.OpenFailed;
         self.selected_layers.clearRetainingCapacity();
         if (self.recovery) |*store| if (!store.previous) store.discard(self.io) catch {
             self.status_key = .recovery_failed;
@@ -3252,9 +3330,10 @@ pub const App = struct {
         if (!replace) {
             if (std.Io.Dir.cwd().statFile(self.io, self.path.items, .{})) |_| return error.ConfirmReplace else |err| if (err != error.FileNotFound) return err;
         }
+        const codec = if (self.pathFormat(self.path.items) == .plugin) self.extensions.image_format else null;
         if (self.background_exports and !project and !(self.extensions.video_encoder != null and std.ascii.eqlIgnoreCase(extension[1..], self.video_extension))) {
             if (self.export_job != null) return error.ExportAlreadyRunning;
-            self.export_job = try ExportJob.start(self.io, self.context, self.path.items, self.frame_delays[0..self.frame_count], layer, replace);
+            self.export_job = try ExportJob.start(self.io, self.context, self.path.items, self.frame_delays[0..self.frame_count], layer, replace, codec);
             self.status_key = .export_running;
             return;
         }
@@ -3263,11 +3342,7 @@ pub const App = struct {
         } else if (!layer and std.ascii.eqlIgnoreCase(extension, ".mp4")) {
             motion.exportMp4(self.io, allocator, self.context, self.path.items, self.frame_delays[0..self.frame_count], replace) catch |err| return if (err == error.PathAlreadyExists) error.ConfirmReplace else err;
         } else {
-            const encode = if (layer) &api.pz_encode_layer else &api.pz_encode;
-            if (encode(self.context, extension.ptr + 1, extension.len - 1) == 0) return error.EncodeFailed;
-            var length: usize = 0;
-            const data = api.pz_result(self.context, &length) orelse return error.EncodeFailed;
-            preferences.writeAtomic(self.io, self.path.items, data[0..length], replace) catch |err| return if (err == error.PathAlreadyExists) error.ConfirmReplace else err;
+            ExportJob.writeImage(self.io, self.context, self.path.items, layer, replace, codec, null) catch |err| return if (err == error.PathAlreadyExists) error.ConfirmReplace else err;
         }
         if (project) {
             self.save_path.clearRetainingCapacity();
@@ -3295,6 +3370,7 @@ pub const App = struct {
         return std.json.Stringify.valueAlloc(allocator, Settings{
             .version = 1,
             .default_format = self.default_format,
+            .default_suffix = self.default_suffix,
             .tool_keys = self.tool_keys,
             .parameters = self.parameters,
             .tablet_button = self.tablet_button,
@@ -3336,6 +3412,7 @@ pub const App = struct {
         for (value.favorites.colors[0..value.favorites.len]) |color| _ = try favorites.add(color);
         self.tool = value.tool;
         self.default_format = value.default_format;
+        self.default_suffix = value.default_suffix;
         self.editing_right = false;
         self.hsv = .{};
         self.setColor(value.color);
@@ -3792,8 +3869,8 @@ pub fn main(init: std.process.Init) !void {
     const locale = init.environ_map.get("PAINTZ_LOCALE") orelse platform.preferredLocale(init.environ_map, &locale_buffer);
     app.catalog = Catalog.load(init.io, init.gpa, locale);
     defer app.catalog.deinit();
-    if (args.len == 4 and std.mem.eql(u8, args[1], "--extension-smoke-test")) {
-        try smokeExtensions(&app, args[2], args[3]);
+    if (args.len == 5 and std.mem.eql(u8, args[1], "--extension-smoke-test")) {
+        try smokeExtensions(&app, args[2], args[3], args[4]);
         return;
     }
     if (args.len == 4 and std.mem.eql(u8, args[1], "--market-smoke-test")) {
@@ -3862,12 +3939,14 @@ pub fn main(init: std.process.Init) !void {
         .{ "PAINTZ_PLUGIN_TYPOGRAPHY", .typography },
         .{ "PAINTZ_PLUGIN_CONTROLS", .controls },
         .{ "PAINTZ_PLUGIN_STROKE_FILTER", .stroke_filter },
+        .{ "PAINTZ_PLUGIN_COMMAND", .command },
+        .{ "PAINTZ_PLUGIN_IMAGE_FORMAT", .image_format },
     };
     inline for (slots) |slot| {
         if (!safe_mode) {
             if (init.environ_map.get(slot[0])) |path| {
                 app.extensions.load(init.io, init.gpa, path, slot[1]) catch |err| {
-                    if (slot[1] == .typography or slot[1] == .controls or slot[1] == .stroke_filter) {
+                    if (slot[1] == .typography or slot[1] == .controls or slot[1] == .stroke_filter or slot[1] == .command or slot[1] == .image_format) {
                         std.log.warn("{s}: {s}; using built-in defaults", .{ slot[0], @errorName(err) });
                     } else {
                         std.log.err("{s}: {s}", .{ slot[0], @errorName(err) });
@@ -3878,7 +3957,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     if (app.extensions.video_encoder != null) if (init.environ_map.get("PAINTZ_VIDEO_EXTENSION")) |extension| {
-        if (!validVideoExtension(extension)) return error.InvalidVideoExtension;
+        if (!validVideoExtension(extension) or std.ascii.eqlIgnoreCase(extension, app.extensions.format.name())) return error.InvalidVideoExtension;
         app.video_extension = extension;
     };
     app.resize(app.viewport_width, app.viewport_height);
@@ -3894,12 +3973,17 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn validVideoExtension(extension: []const u8) bool {
-    if (extension.len == 0 or extension.len > 16 or std.ascii.eqlIgnoreCase(extension, "pzdoc")) return false;
+    if (extension.len == 0 or extension.len > 16) return false;
+    if (extension.len <= 8 and !std.ascii.eqlIgnoreCase(extension, "mp4")) {
+        var format = plugin_abi.ImageFormat{ .length = @intCast(extension.len) };
+        @memcpy(format.suffix[0..extension.len], extension);
+        return format.valid();
+    }
     for (extension) |byte| if (!std.ascii.isAlphanumeric(byte)) return false;
     return true;
 }
 
-fn smokeExtensions(app: *App, path: []const u8, output: []const u8) !void {
+fn smokeExtensions(app: *App, path: []const u8, output: []const u8, image_output: []const u8) !void {
     for (std.enums.values(plugin_abi.ExtensionKind)) |kind| try app.extensions.load(app.io, allocator, path, kind);
     if (app.extensions.theme.accent != 0x8bd3c7) return error.SmokeThemeFailed;
     if (app.extensions.font == null or app.extensions.controls == null) return error.SmokeUiExtensionsFailed;
@@ -3932,6 +4016,24 @@ fn smokeExtensions(app: *App, path: []const u8, output: []const u8) !void {
     const start = app.stroke_input_state.raw orelse return error.SmokeFilterMissingStart;
     if (!app.move(x + 8, y) or app.stroke_input_state.raw.?.horizontal != start.horizontal + 6) return error.SmokeFilterFailed;
     app.cancelStroke();
+    const painted = testPixel(app, 20, 20);
+    app.showPersistentPanel(.tools);
+    try testClick(app, app.panelControls(app.panelBounds()), .tool_options);
+    try testClick(app, app.panelControls(app.panelBounds()), .plugin_options);
+    try testClick(app, app.panelControls(app.panelBounds()), .{ .plugin_step = true });
+    if (app.extensions.command_value != 55) return error.SmokeCommandParameterFailed;
+    try testClick(app, app.panelControls(app.panelBounds()), .plugin_execute);
+    if (testPixel(app, 20, 20) == painted) return error.SmokeCommandFailed;
+    app.activate(.undo);
+    if (testPixel(app, 20, 20) != painted) return error.SmokeCommandUndoFailed;
+    app.closePanel();
+    try app.path.appendSlice(allocator, image_output);
+    if (app.pathFormat(image_output) != .plugin) return error.SmokeFormatMissing;
+    try app.save(false);
+    try app.load(image_output);
+    if (testPixel(app, 20, 20) != painted) return error.SmokeFormatRoundTripFailed;
+    try std.testing.expectError(error.ProtectedSource, app.save(true));
+    app.path.clearRetainingCapacity();
     app.video_extension = "y4m";
     try app.path.appendSlice(allocator, output);
     try app.save(false);

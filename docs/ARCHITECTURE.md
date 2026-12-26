@@ -63,7 +63,7 @@ reimplement editing behavior in a platform adapter.
 - `translations`: validate the native UI CSV and install one language pack per locale.
 - `plugin-example`: build and install the reference Zig effect plugin.
 - `plugin-smoke`: load the reference plugin and test pixel output, undo and rejection of a library without the plugin entry point.
-- `extension-smoke`: exercise all eight Zig extension slots through the ABI and native workspace, including pressed controls, filtered input, successful video export and preservation of an existing export on failure.
+- `extension-smoke`: exercise all ten Zig extension slots through the ABI and native workspace, including command undo, image round trips and preservation of an existing export on failure.
 - `test`: Zig unit and integration tests.
 - `smoke`: C ABI and native integration smoke checks.
 
@@ -142,11 +142,11 @@ host OS and architecture. The CLI does not discover or load effects automaticall
 `src/plugin_abi.zig` defines the versioned `Extension` descriptor and fixed
 category payloads for brush sampling, RGB theme palettes, constrained layout
 insets, radial-menu entries, encoder messages, typography, control styles and
-stroke input. `src/plugin_host.zig`
+stroke input, numeric commands and image codecs. `src/plugin_host.zig`
 validates category/version/size and copies bounded responses into host-owned
 values. `src/native/extensions.zig` binds explicit local library paths to
 workspace extension slots. It copies theme, font and wheel data at startup,
-keeping brush, layout, encoder, control and stroke filter instances live for
+keeping brush, layout, encoder, control, command, image and stroke filter instances live for
 later callbacks. The optional filter adjusts ordinary brush input before
 path smoothing; failure passes the original point through. Brush
 responses modulate the pressure of smoothed stroke samples, layout responses

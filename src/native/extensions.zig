@@ -24,11 +24,18 @@ pub const Runtime = struct {
     video_encoder: ?host.LoadedExtension = null,
     controls: ?host.LoadedExtension = null,
     stroke_filter: ?host.LoadedExtension = null,
+    command: ?host.LoadedExtension = null,
+    command_spec: abi.CommandSpec = .{},
+    command_value: u32 = 0,
+    image_format: ?host.LoadedExtension = null,
+    format: abi.ImageFormat = .{},
     font: ?abi.FontStyle = null,
     theme: abi.ThemePalette = default_theme,
     radial_menu: ?abi.RadialMenu = null,
 
     pub fn deinit(self: *Runtime) void {
+        if (self.command) |*loaded| loaded.deinit();
+        if (self.image_format) |*loaded| loaded.deinit();
         if (self.stroke_filter) |*loaded| loaded.deinit();
         if (self.controls) |*loaded| loaded.deinit();
         if (self.video_encoder) |*loaded| loaded.deinit();
@@ -40,6 +47,17 @@ pub const Runtime = struct {
         var loaded = try host.loadExtension(io, allocator, path, kind);
         errdefer loaded.deinit();
         switch (kind) {
+            .command => {
+                self.command_spec = try loaded.commandSpec();
+                self.command_value = self.command_spec.initial;
+                if (self.command) |*previous| previous.deinit();
+                self.command = loaded;
+            },
+            .image_format => {
+                self.format = try loaded.imageFormat();
+                if (self.image_format) |*previous| previous.deinit();
+                self.image_format = loaded;
+            },
             .brush, .layout, .video_encoder, .controls, .stroke_filter => {
                 const slot = switch (kind) {
                     .brush => &self.brush,

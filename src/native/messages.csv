@@ -1,4 +1,6 @@
 key,en,zh-CN,zh-TW,ja,ko,fr,de,es,it,pt-BR,ru,pl,nl
+plugin_command,Plugin command,插件命令,外掛指令,プラグインコマンド,플러그인 명령,Commande du module,Plugin-Befehl,Comando del complemento,Comando del plugin,Comando do plugin,Команда плагина,Polecenie wtyczki,Plug-inopdracht
+plugin_failed,Plugin command failed,插件命令执行失败,外掛指令執行失敗,プラグインコマンドに失敗しました,플러그인 명령 실패,Échec de la commande du module,Plugin-Befehl fehlgeschlagen,Error del comando del complemento,Comando del plugin non riuscito,Falha no comando do plugin,Ошибка команды плагина,Błąd polecenia wtyczki,Plug-inopdracht mislukt
 tool_options,Tool parameters,工具参数,工具參數,ツール設定,도구 설정,Paramètres,Parameter,Parámetros,Parametri,Parâmetros,Параметры,Parametry,Parameters
 bind_key,Press a letter to bind this tool,按字母设置此工具快捷键,按字母設定工具快捷鍵,キーを設定,도구 키 설정,Définir une touche,Taste zuweisen,Asignar tecla,Assegna tasto,Definir tecla,Назначить клавишу,Przypisz klawisz,Toets instellen
 parameter_opacity,Opacity %,不透明度 %,不透明度 %,不透明度 %,불투명도 %,Opacité %,Deckkraft %,Opacidad %,Opacità %,Opacidade %,Непрозрачность %,Krycie %,Dekking %

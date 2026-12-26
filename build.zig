@@ -113,7 +113,7 @@ pub fn build(builder: *std.Build) void {
         }),
     }));
     extension_smoke.addArtifactArg(extension_plugin);
-    const extension_smoke_step = builder.step("extension-smoke", "Load and exercise all five Zig extension interfaces");
+    const extension_smoke_step = builder.step("extension-smoke", "Load and exercise all Zig extension interfaces");
     extension_smoke_step.dependOn(&extension_smoke.step);
     const abi_test = builder.addExecutable(.{ .name = "c-abi-test", .root_module = builder.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }) });
     abi_test.root_module.addCSourceFile(.{ .file = builder.path("tests/c_api.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
@@ -208,6 +208,7 @@ pub fn build(builder: *std.Build) void {
     extension_gui_smoke.addArg("--extension-smoke-test");
     extension_gui_smoke.addArtifactArg(extension_plugin);
     _ = extension_gui_smoke.addOutputFileArg("plugin-motion.y4m");
+    _ = extension_gui_smoke.addOutputFileArg("plugin-image.pzimg");
     extension_gui_smoke.step.dependOn(&install_gui.step);
     extension_gui_smoke.step.dependOn(&install_translations.step);
     extension_smoke_step.dependOn(&extension_gui_smoke.step);

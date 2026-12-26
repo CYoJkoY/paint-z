@@ -39,6 +39,23 @@ pub fn main(init: std.process.Init) !void {
     const point = try filter.filterStroke(.{ .point = .{ .x = 32, .y = 8, .pressure = 0.75 }, .previous = .{ .x = 0, .y = 12, .pressure = 1 }, .first = 0 });
     try std.testing.expect(point.x == 30 and point.y == 9 and point.pressure == 0.75);
 
+    var command = try host.loadExtension(init.io, init.gpa, args[1], .command);
+    defer command.deinit();
+    const spec = try command.commandSpec();
+    try std.testing.expectEqual(@as(u32, 128), (try command.runCommand(spec.initial)).value);
+    try std.testing.expectError(error.InvalidCommandValue, command.runCommand(101));
+    var format = try host.loadExtension(init.io, init.gpa, args[1], .image_format);
+    defer format.deinit();
+    const registration = try format.imageFormat();
+    try std.testing.expectEqualStrings("pzimg", registration.name());
+    const payload = "\x89PNG\r\n\x1a\nexample";
+    const wrapped = try format.convertImage(init.gpa, true, payload);
+    defer init.gpa.free(wrapped);
+    const restored = try format.convertImage(init.gpa, false, wrapped);
+    defer init.gpa.free(restored);
+    try std.testing.expectEqualStrings(payload, restored);
+    try std.testing.expectError(error.PluginCallFailed, format.convertImage(init.gpa, false, "invalid"));
+
     var encoder = try host.loadExtension(init.io, init.gpa, args[1], .video_encoder);
     defer encoder.deinit();
     const frame = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };

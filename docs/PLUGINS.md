@@ -41,6 +41,8 @@ $env:PAINTZ_PLUGIN_VIDEO_ENCODER = $plugin
 $env:PAINTZ_PLUGIN_TYPOGRAPHY = $plugin
 $env:PAINTZ_PLUGIN_CONTROLS = $plugin
 $env:PAINTZ_PLUGIN_STROKE_FILTER = $plugin
+$env:PAINTZ_PLUGIN_COMMAND = $plugin
+$env:PAINTZ_PLUGIN_IMAGE_FORMAT = $plugin
 $env:PAINTZ_VIDEO_EXTENSION = 'y4m'
 zig build gui
 ```
@@ -224,6 +226,42 @@ and stroke filters stay loaded and run synchronously on the UI thread. Avoid
 blocking, file I/O and per-call allocation. Failure to load any of slots 6–8
 leaves the built-in behavior available.
 
+### Command (9)
+
+Use `PAINTZ_PLUGIN_COMMAND` to register one command. Open **Tools → Tool
+parameters → Plugin command** (the market icon). The host displays the
+descriptor's UTF-8 name and a numeric stepper. The reference command changes
+the current layer's opacity in 5% increments. Confirm once, then undo to
+verify it goes through the regular editor history.
+
+Return a stable `CommandSpec` for `CommandRequest.execute == 0`. Require
+`minimum <= initial <= maximum <= 65535` and `1 <= step <= maximum - minimum`.
+For `execute == 1`, consume `value` and return `CommandResult` with a numeric
+`CommandOp` and a value from 0 to 255. `layer_opacity` uses that byte directly,
+`auto_light` divides it by 255, and `grow` / `feather` use a pixel radius on
+the current selection. No raw editor commands or file paths are accepted.
+These checks do **not** sandbox native code. Only load trusted libraries.
+
+### Image format (10)
+
+Set `PAINTZ_PLUGIN_IMAGE_FORMAT` to register one extra file extension.
+`ImageRequest.operation == .describe` expects `ImageFormat` containing 1–8
+ASCII letters or digits without a dot. Built-in formats are reserved, and
+the video encoder must use a different suffix. Save As lists this suffix
+for either the active layer or the composite. If the saved plugin suffix
+is unavailable or changes, Save As falls back to PNG. Project saves remain
+`.pzdoc` and never go through this callback.
+
+For `.encode_size` and `.decode_size`, return a native `usize` byte count
+(1 through 512 MiB). For `.encode` and `.decode`, write exactly that many
+bytes and set `response_length`. Encode receives PNG and produces your
+format; decode does the reverse. Input is borrowed for each call. Do not
+retain either buffer. Export may run on a worker thread. The host checks
+cancellation before committing the atomic output, not inside a callback.
+The example wraps PNG in a `PZIMG` header and version byte. Try saving a
+painted canvas as `.pzimg` and reopening it. `zig build extension-smoke`
+tests this round trip and verifies the source cannot be overwritten.
+
 ### Theme
 
 Request: `ThemeRequest { dark, high_contrast, reserved }`; boolean bytes must be
@@ -344,7 +382,7 @@ paintz-v1-linux-x86_64-theme.so
 
 Use the host Zig architecture name (`x86_64` or `aarch64`) and one of `brush`,
 `theme`, `layout`, `radial_menu`, `video_encoder`, `typography`, `controls`,
-`stroke_filter`. Each repository represents
+`stroke_filter`, `command` or `image_format`. Each repository represents
 one category. For example, build the reference extension on Windows with
 `zig build extension-example`, copy `zig-out/bin/paintz-extensions.dll` to
 `paintz-v1-windows-x86_64-theme.dll`, then in your **own** plugin repository

@@ -1,6 +1,6 @@
 const abi = @import("plugin_abi");
 
-const names = [_][]const u8{ "Sample brush", "Warm theme", "Inset layout", "Tool wheel", "Grayscale Y4M encoder", "Compact type", "Quiet controls", "Gentle stabilizer" };
+const names = [_][]const u8{ "Sample brush", "Warm theme", "Inset layout", "Tool wheel", "Grayscale Y4M encoder", "Compact type", "Quiet controls", "Gentle stabilizer", "Layer opacity %", "PZ image" };
 const EncoderState = struct { delay: u16 = 0 };
 
 export fn paintz_extension_query(host_version: u32, output_size: u32, output: *abi.Extension) callconv(.c) u32 {
@@ -32,7 +32,39 @@ fn callbackFor(kind: abi.ExtensionKind) abi.ExtensionCall {
         .typography => typography,
         .controls => controls,
         .stroke_filter => filterStroke,
+        .command => opacityCommand,
+        .image_format => imageFormat,
     };
+}
+
+fn opacityCommand(_: ?*anyopaque, request: [*]const u8, length: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {
+    const input = readValue(abi.CommandRequest, request, length) orelse return 0;
+    if (input.execute == 0) return if (writeValue(abi.CommandSpec, .{}, response, capacity, response_length)) abi.success else 0;
+    if (input.execute != 1 or input.value > 100) return 0;
+    const result = abi.CommandResult{ .operation = @backingInt(abi.CommandOp.layer_opacity), .value = (input.value * 255 + 50) / 100 };
+    return if (writeValue(abi.CommandResult, result, response, capacity, response_length)) abi.success else 0;
+}
+
+fn imageFormat(_: ?*anyopaque, request: [*]const u8, length: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {
+    const input = readValue(abi.ImageRequest, request, length) orelse return 0;
+    if (input.operation == .describe) {
+        var format = abi.ImageFormat{ .length = 5 };
+        @memcpy(format.suffix[0..5], "pzimg");
+        return if (writeValue(abi.ImageFormat, format, response, capacity, response_length)) abi.success else 0;
+    }
+    const prefix = "PZIMG\x01";
+    const bytes = (input.data orelse return 0)[0..input.length];
+    const encoding = input.operation == .encode_size or input.operation == .encode;
+    if (!encoding and !std.mem.startsWith(u8, bytes, prefix)) return 0;
+    const png = if (encoding) bytes else bytes[prefix.len..];
+    if (!std.mem.startsWith(u8, png, "\x89PNG\r\n\x1a\n")) return 0;
+    const size = if (encoding) std.math.add(usize, png.len, prefix.len) catch return 0 else png.len;
+    if (input.operation == .encode_size or input.operation == .decode_size) return if (writeValue(usize, size, response, capacity, response_length)) abi.success else 0;
+    if (capacity < size) return 0;
+    if (encoding) @memcpy(response[0..prefix.len], prefix);
+    @memcpy(response[size - png.len .. size], png);
+    response_length.* = size;
+    return abi.success;
 }
 
 fn writeValue(comptime T: type, value: T, response: [*]u8, capacity: usize, response_length: *usize) bool {
