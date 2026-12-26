@@ -372,7 +372,7 @@ pub fn run(app: anytype, smoke: bool) !void {
                 if (symbol == 0xffe3 or symbol == 0xffe4) app.panning = false;
             },
             4 => switch (event.input.button) {
-                1 => if (app.dialog == .none) app.down(event.input.x, event.input.y) else app.dialogClick(canvas, event.input.x, event.input.y),
+                1 => if (app.dialog == .none) app.pointerDown(event.input.state & 4 != 0, event.input.x, event.input.y) else app.dialogClick(canvas, event.input.x, event.input.y),
                 2 => app.middleDown(event.input.state & 4 != 0, event.input.x, event.input.y),
                 3 => app.rightClick(event.input.x, event.input.y),
                 4, 5 => app.scroll(if (event.input.button == 4) 120 else -120, event.input.x, event.input.y),

@@ -133,6 +133,19 @@ pub export fn pz_sample_rgba(context: ?*Context, horizontal: i32, vertical: i32,
     return 1;
 }
 
+pub export fn pz_sample_active_rgba(context: ?*Context, horizontal: i32, vertical: i32, rgba: ?*u32) c_int {
+    const self = context orelse return 0;
+    const output = rgba orelse return self.fail(error.NullPointer);
+    const document = &self.session.editor.document;
+    if (horizontal < 0 or vertical < 0 or horizontal >= document.width or vertical >= document.height) return self.fail(error.InvalidCoordinate);
+    var pixels = document.samplingSurface(false) catch |err| return self.fail(err);
+    defer pixels.deinit();
+    const pixel = pixels.get(horizontal, vertical);
+    output.* = @as(u32, pixel.red) << 24 | @as(u32, pixel.green) << 16 | @as(u32, pixel.blue) << 8 | pixel.alpha;
+    self.message[0] = 0;
+    return 1;
+}
+
 pub export fn pz_selection_mask(context: ?*Context, coverage: ?[*]u8, length: usize) c_int {
     const self = context orelse return 0;
     const document = &self.session.editor.document;

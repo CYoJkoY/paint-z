@@ -11,15 +11,17 @@ const magic_v4 = "PZDOC004";
 const magic_v5 = "PZDOC005";
 const magic_v6 = "PZDOC006";
 const magic = "PZDOC007";
+const vector_magic = "PZDOC008";
 pub const max_file_size = 256 * 1024 * 1024;
 
 pub fn encode(allocator: Allocator, document: Document) ![]u8 {
     const pixels: u64 = @as(u64, document.width) * document.height * 4;
-    const extended = document.frame_count > 1 or document.frame_delays[0] != 10 or for (document.layers.items) |layer| {
+    const extended = document.vector != null or document.frame_count > 1 or document.frame_delays[0] != 10 or for (document.layers.items) |layer| {
         if (layer.joined) break true;
     } else false;
     var total: u64 = 37 + if (document.icc) |bytes| @as(u64, @intCast(bytes.len)) else 0;
     if (extended) total += 2 + @as(u64, document.frame_count) * 2 + document.layers.items.len * 2;
+    if (document.vector) |source| total += 8 + source.bytes.len;
     for (document.layers.items) |layer| {
         total += pixels + layer.name.len + 24;
         if (layer.text) |text| total += 22 + text.content.len;
@@ -29,7 +31,7 @@ pub fn encode(allocator: Allocator, document: Document) ![]u8 {
     const bytes = try allocator.alloc(u8, @intCast(total));
     errdefer allocator.free(bytes);
     var cursor: usize = 0;
-    @memcpy(bytes[cursor..][0..magic.len], if (extended) magic else magic_v6);
+    @memcpy(bytes[cursor..][0..magic.len], if (document.vector != null) vector_magic else if (extended) magic else magic_v6);
     cursor += magic.len;
     std.mem.writeInt(u32, bytes[cursor..][0..4], document.width, .little);
     cursor += 4;
@@ -49,6 +51,12 @@ pub fn encode(allocator: Allocator, document: Document) ![]u8 {
     if (document.icc) |profile| {
         @memcpy(bytes[cursor..][0..profile.len], profile);
         cursor += profile.len;
+    }
+    if (document.vector) |source| {
+        std.mem.writeInt(u32, bytes[cursor..][0..4], source.layer_id, .little);
+        std.mem.writeInt(u32, bytes[cursor + 4 ..][0..4], @intCast(source.bytes.len), .little);
+        @memcpy(bytes[cursor + 8 ..][0..source.bytes.len], source.bytes);
+        cursor += 8 + source.bytes.len;
     }
     if (extended) {
         std.mem.writeInt(u16, bytes[cursor..][0..2], document.frame_count, .little);
@@ -143,9 +151,10 @@ const Cursor = struct {
 
 pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
     if (bytes.len > max_file_size) return error.ProjectTooLarge;
-    if (bytes.len < 24 or (!std.mem.startsWith(u8, bytes, magic) and !std.mem.startsWith(u8, bytes, magic_v6) and !std.mem.startsWith(u8, bytes, magic_v5) and !std.mem.startsWith(u8, bytes, magic_v4) and !std.mem.startsWith(u8, bytes, magic_v3) and !std.mem.startsWith(u8, bytes, magic_v2) and !std.mem.startsWith(u8, bytes, magic_v1))) return error.InvalidProject;
+    const version_eight = std.mem.startsWith(u8, bytes, vector_magic);
+    if (bytes.len < 24 or (!version_eight and !std.mem.startsWith(u8, bytes, magic) and !std.mem.startsWith(u8, bytes, magic_v6) and !std.mem.startsWith(u8, bytes, magic_v5) and !std.mem.startsWith(u8, bytes, magic_v4) and !std.mem.startsWith(u8, bytes, magic_v3) and !std.mem.startsWith(u8, bytes, magic_v2) and !std.mem.startsWith(u8, bytes, magic_v1))) return error.InvalidProject;
     if (@import("checksum.zig").hash(bytes[0 .. bytes.len - 4]) != std.mem.readInt(u32, bytes[bytes.len - 4 ..][0..4], .little)) return error.ProjectChecksumMismatch;
-    const version_seven = std.mem.startsWith(u8, bytes, magic);
+    const version_seven = version_eight or std.mem.startsWith(u8, bytes, magic);
     const version_six = version_seven or std.mem.startsWith(u8, bytes, magic_v6);
     const version_five = version_six or std.mem.startsWith(u8, bytes, magic_v5);
     const version_four = version_five or std.mem.startsWith(u8, bytes, magic_v4);
@@ -175,6 +184,12 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
         next_id = try cursor.integer(u32);
         const length = try cursor.integer(u32);
         if (length > 0) try document.assignIcc(try cursor.take(length));
+    }
+    if (version_eight) {
+        const layer_id = try cursor.integer(u32);
+        const length = try cursor.integer(u32);
+        if (length == 0 or length > 32 * 1024 * 1024) return error.InvalidProject;
+        try document.setVector(layer_id, try cursor.take(length));
     }
     if (version_seven) {
         document.frame_count = try cursor.integer(u16);

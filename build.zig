@@ -170,9 +170,11 @@ pub fn build(builder: *std.Build) void {
     gui.root_module.linkLibrary(library);
     switch (target.result.os.tag) {
         .windows => {
+            gui.subsystem = .windows;
             gui.root_module.linkSystemLibrary("user32", .{});
             gui.root_module.linkSystemLibrary("gdi32", .{});
             gui.root_module.linkSystemLibrary("dwmapi", .{});
+            gui.root_module.linkSystemLibrary("advapi32", .{});
             gui.root_module.addWin32ResourceFile(.{ .file = builder.path("src/native/windows.rc") });
         },
         .linux => gui.root_module.addRPathSpecial("$ORIGIN/../lib"),

@@ -44,6 +44,9 @@ On Linux, set the same environment variables with `export`, pointing to the
 installed `.so`. Each slot is optional; unset it to use the approved market
 plugin or the built-in behavior. The example changes the accent color and canvas margins, reduces
 pressure for the Soft brush, and provides a one-item wheel in immersive mode.
+
+Radial layouts use `RadialAction` from the Zig SDK; `wand = 10` and
+`eyedropper = 11` are available alongside the existing action IDs.
 To test the encoder, use **Save As** with a path ending in `.y4m` and open the
 result with a Y4M-capable player. Give all animation frames the same duration
 for this example; it rejects variable timing. The example encodes grayscale
@@ -171,13 +174,16 @@ GitHub CLI (`gh` on `PATH`) against github.com. Nothing is fetched on startup.
 The separate `paint-z plugin-market` command only lists repositories.
 
 1. **Token**: leave it empty to use normal `gh` authentication, including
-   `GH_TOKEN` or `gh auth login`. For a temporary override, type or paste
-   (Ctrl+V) a GitHub token. Use minimal read access; public releases need no
-   write permissions. The field is masked. paint-z passes the override to
-   `gh` via its environment, never as a command argument or registry field.
-   It lasts until **Clear** or exit, not just until the panel closes. Clear
-   your clipboard separately. Native plugins share the process; masking is
-   not protection from malicious code.
+   `GH_TOKEN` or `gh auth login`. Type or paste (Ctrl+V) a token and press Enter
+   or **Save** to store it in Windows Credential Manager or Linux Secret Service
+   (`secret-tool`). Only the first and last four characters of a token of at
+   least 16 characters are shown. Use minimal read access; public releases need
+   no write permissions. paint-z passes the override to `gh` via its environment,
+   never as a command argument or registry field. **Clear** removes it from the
+   credential store. If that store is unavailable, the app reports the failure
+   rather than writing the token to a file. Settings exports exclude credentials.
+   Clear your clipboard separately. Masking does not protect against malicious
+   in-process plugins.
 2. **Check limit** reads remaining / limit from `rate_limit.resources.search`.
    Authentication can affect the quota, but another token for the same account
    need not increase it. This is a snapshot, not the core API quota or a

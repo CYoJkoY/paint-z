@@ -16,19 +16,21 @@ default workspace is canvas-first, with a middle-button radial selector
 (default trigger; `Q` cycles middle, back and forward mouse buttons, `F8`
 opens a keyboard-driven wheel), compact tool/size/zoom/color HUD and
 edge-recalled management panels: left layers, right history, top tools, bottom
-document, plus the color panel via `C`. Panels stay open while hovered, dismiss
-after a 220 ms delay once left, and can be pinned with `F10`; `M` switches to
-the full studio layout. Native interface icons share one local SVG sprite
+document, plus the color panel via `C`. Hover previews dismiss after 220 ms;
+explicitly opened or pinned panels share non-overlapping columns when space
+permits, with the timeline below and the focused panel prioritized in compact
+windows. `F10` pins and `M` switches the workspace mode. The layer inspector
+and dock reuse a cached active-layer thumbnail. Native interface icons share one local SVG sprite
 (`src/native/icons.svg`). Each icon uses a 24 × 24 grid and explicit absolute
 `M`, `L`, `C` and `Z` commands with integer coordinates. `src/native/icons.zig`
 compiles the paths to segments for the Windows and X11 drawing backends. The
 wheel adjusts freehand diameter over the workspace, using the same clamped
 value as the zoom-scaled preview. Only Ctrl+middle drag pans; arrows remain
-available for keyboard navigation. The wand (`W`) selects connected pixels in
-the active frame composite (tolerance 24); `Ctrl+D` clears the mask. The UI
-uses `pz_selection_mask` for display only. The eyedropper (`I`) reads committed
-RGBA through `pz_sample_rgba`, excluding onion skin, checkerboard and selection
-feedback. The HUD does not yet expose tool-specific hardness/opacity, wand
+available for keyboard navigation. The wand (`W`) selects connected pixels
+(tolerance 24); `Ctrl+D` clears the mask. The UI uses `pz_selection_mask` for
+display only. The eyedropper (`I`) reads committed RGBA. Both tools default to
+the active layer; Ctrl samples the composite. Neither samples onion skin,
+checkerboard or selection feedback. The HUD does not yet expose tool-specific hardness/opacity, wand
 tolerance or gradient controls, and the native panels are
 basic views rather than the complete management UI. X11 labels use an optional
 fontset with an English fallback; Windows uses UTF-16 GDI text. High-DPI
@@ -67,7 +69,8 @@ tiles until edited. A reversible merge wraps adjacent sibling layers without
 replacing their pixels, names or settings. A default merge composites its
 children in place so their blend modes still see the layers below them. Splitting
 restores the children to the layer stack and removes the wrapper. The project
-codec stores frame and reversible-merge metadata in `PZDOC007`. `History` (`src/history.zig`) stores
+codec stores frame and reversible-merge metadata in `PZDOC007` and embedded SVG
+source in `PZDOC008` when applicable. `History` (`src/history.zig`) stores
 transactional tile patches and preserves alternate redo branches. Tools,
 effects, transforms and codecs operate on the same core types regardless of
 whether the caller is the CLI, native UI or C ABI.
@@ -137,7 +140,8 @@ The GUI's `src/native/market.zig` owns the modal, confirmation state and startup
 slot selection. `market_github.zig` runs one user-initiated `gh api` request at
 a time off the UI thread. Results own their arena; the UI cannot change the
 borrowed request or token until the worker finishes. `market_store.zig` keeps
-the per-user registry separate from credentials. Content-addressed files allow
+the per-user registry separate from credentials. The Windows Credential Manager
+or Linux Secret Service stores explicit marketplace tokens. Content-addressed files allow
 an update to be staged without overwriting a loaded library. A locked revision
 check precedes atomic registry replacement; a stale instance must restart.
 Only explicitly approved versions are eligible for startup. Explicit paths
@@ -216,21 +220,31 @@ the GUI. The CLI, library and C ABI do not depend on language packs. See
 The blend formulas follow the MIT-licensed Paint.NET 3.36 math documented in
 the [paint.c NOTICE](https://github.com/vancevoj/paint.c/blob/d35776d9da210e5e55baf9b9a9c7800d99f10acc/NOTICE).
 
+## Workspace Preferences
+
+`workspace.json` stores local workspace preferences, not credentials. A `.pzset`
+export encrypts that versioned payload with XChaCha20-Poly1305 and a key derived
+from the user's passphrase with Argon2id. Random salt and nonce separate backups.
+Import authenticates and validates before applying any preferences. This is not
+obfuscation or protection from code running in the process. Installed plugins,
+documents and GitHub credentials are outside the backup; `.hex` swatch files
+are deliberately plain text for interchange.
+
 ## SVG fidelity boundary
 
-The local UI artwork follows a restricted icon syntax; the icon compiler is
-not a document parser. There is no SVG vector document representation or SVG
-encoder. The raster decoder rejects XML-shaped UTF-8 inputs before its TGA
-fallback, and `.svg` is rejected on export. The dispatcher test uses SVG with
-text, a transformed group and a referenced gradient, including a BOM variant,
-to prove rejection rather than silent conversion or data loss. This is not a
-lossless round-trip test for an implemented SVG editor.
+The document SVG parser is separate from the UI icon compiler. SVG stores an
+immutable shared source alongside a locked raster preview; project save and undo
+retain the source. The Fill tool on the SVG base replaces a supported shape's
+fill attribute without serializing the rest of the XML. Painting stays in layers
+above the base. Export preserves the XML and appends a transparent PNG overlay
+when needed; reopening separates that overlay from the source. Unsupported
+changes to the base or overlay blending fail instead of flattening the SVG.
 
-Future SVG editing must retain the source tree (including unsupported nodes
-and attributes, IDs, namespaces, references and ordering) independently of
-the raster preview. The document test corpus should check unedited and edited
-exports for preserved structure and verify that a targeted edit changes only
-the intended element. Vector rendering and format fidelity are distinct gates.
+The preview covers common shapes, paths, transforms and embedded PNGs. It is
+not a full SVG renderer: examples of incomplete or unrendered features include
+text, gradients, filters and reference-based shapes. Passive unsupported markup
+may be preserved without preview support; active content, stylesheets and
+external resources are not accepted. This is not an SVG sanitization service.
 
 ## Repository language policy
 

@@ -1,5 +1,6 @@
 const std = @import("std");
 const github = @import("market_github.zig");
+const credentials = @import("credentials.zig");
 const storage = @import("market_store.zig");
 const ui = @import("ui.zig");
 const icons = @import("icons.zig");
@@ -8,7 +9,7 @@ const Key = Catalog.Key;
 const Rect = ui.Rect;
 const Market = @This();
 const Tab = enum { discover, installed, token };
-const Action = enum { close, discover, installed, token, refresh, quota, clear, previous, next, select, check, enable, disable, remove, rollback, download, cancel, confirm };
+const Action = enum { close, discover, installed, token, refresh, quota, clear, save, previous, next, select, check, enable, disable, remove, rollback, download, cancel, confirm };
 const Button = struct { bounds: Rect, action: Action, label: ?Key = null, icon: ?icons.Icon = null, primary: bool = false, index: usize = 0 };
 const Layout = struct {
     bounds: Rect,
@@ -37,6 +38,10 @@ selected: usize = 0,
 status: ?Key = null,
 confirmation: ?Action = null,
 token: github.Token = .{},
+caret: usize = 0,
+select_all: bool = false,
+credential_io: ?std.Io = null,
+vault_error: bool = false,
 quota: ?github.Quota = null,
 job: ?*github.Job = null,
 search: ?*github.Job = null,
@@ -54,6 +59,11 @@ pub fn deinit(self: *Market, io: std.Io) void {
 
 pub fn open(self: *Market, io: std.Io, env: *const std.process.Environ.Map) void {
     self.env = env;
+    self.credential_io = io;
+    credentials.restore(io, &self.token) catch {
+        self.vault_error = true;
+    };
+    self.caret = self.token.len;
     const allocator = std.heap.page_allocator;
     const path = storage.dataPath(allocator, env) catch return self.fail(error.Storage);
     defer allocator.free(path);
@@ -210,7 +220,7 @@ fn fail(self: *Market, err: anyerror) void {
     };
 }
 
-fn start(self: *Market, io: std.Io, request: github.Request) !void {
+fn startJob(self: *Market, io: std.Io, request: github.Request) !void {
     self.job = try github.Job.start(io, self.env orelse return error.Storage, &self.token, request);
     self.status = .market_wait;
 }
@@ -278,16 +288,76 @@ pub fn editing(self: *const Market) bool {
 
 pub fn input(self: *Market, bytes: []const u8) void {
     if (!self.editing()) return;
+    var replacement: github.Token = .{};
+    defer replacement.clear();
+    const start = if (self.select_all) 0 else self.caret;
+    if ((start > 0 and !replacement.append(self.token.bytes[0..start])) or !replacement.append(bytes) or
+        (!self.select_all and self.caret < self.token.len and !replacement.append(self.token.bytes[self.caret..self.token.len])))
+    {
+        self.status = .market_bad_token;
+        return;
+    }
+    self.token = replacement;
+    self.caret = start + bytes.len;
+    self.select_all = false;
     self.quota = null;
-    self.status = if (self.token.append(bytes)) null else .market_bad_token;
+    self.status = null;
 }
 
-pub fn backspace(self: *Market) void {
-    if (!self.editing() or self.token.len == 0) return;
-    self.token.len -= 1;
-    self.token.bytes[self.token.len] = 0;
-    self.status = null;
-    self.quota = null;
+fn persist(self: *Market) void {
+    const io = self.credential_io orelse return;
+    credentials.store(io, &self.token) catch {
+        self.vault_error = true;
+        self.status = .market_vault_error;
+        return;
+    };
+    self.vault_error = false;
+    self.status = .status_saved;
+}
+
+pub fn editKey(self: *Market, code: u32, control: bool) void {
+    if (!self.editing()) return;
+    switch (code) {
+        'A' => {
+            if (control) self.select_all = true;
+            return;
+        },
+        13 => {
+            self.persist();
+            self.select_all = self.token.len > 0;
+            return;
+        },
+        36 => self.caret = 0,
+        35 => self.caret = self.token.len,
+        0x100 => self.caret -|= 1,
+        0x101 => self.caret = @min(self.caret + 1, self.token.len),
+        8, 46 => {
+            if (self.select_all) {
+                self.token.clear();
+                self.caret = 0;
+            } else {
+                if ((code == 8 and self.caret == 0) or (code == 46 and self.caret == self.token.len)) return;
+                if (code == 8) self.caret -= 1;
+                std.mem.copyForwards(u8, self.token.bytes[self.caret..], self.token.bytes[self.caret + 1 .. self.token.len]);
+                self.token.len -= 1;
+                self.token.bytes[self.token.len] = 0;
+            }
+            self.status = null;
+            self.quota = null;
+        },
+        else => return,
+    }
+    self.select_all = false;
+}
+
+fn masked(self: *const Market, buffer: *[256]u8) []const u8 {
+    const text = buffer[0..self.token.len];
+    @memset(text, '*');
+    if (text.len >= 16) {
+        @memcpy(text[0..4], self.token.bytes[0..4]);
+        @memcpy(text[text.len - 4 ..], self.token.bytes[text.len - 4 ..][0..4]);
+    }
+    return text;
 }
 
 fn activate(self: *Market, button: Button) !?github.Request {
@@ -302,12 +372,23 @@ fn activate(self: *Market, button: Button) !?github.Request {
                 else => .token,
             };
             self.selected = 0;
+            if (self.tab == .token) {
+                self.select_all = self.token.len > 0;
+                if (self.vault_error) self.status = .market_vault_error;
+            }
         },
         .select, .previous, .next => self.selected = button.index,
         .refresh => return .discover,
         .quota => return .quota,
+        .save => {
+            self.persist();
+            self.select_all = self.token.len > 0;
+        },
         .clear => {
             self.token.clear();
+            self.caret = 0;
+            self.select_all = false;
+            self.persist();
             self.quota = null;
         },
         .check => return .{ .release = self.repo(self.selected) },
@@ -359,7 +440,7 @@ fn layout(self: *const Market, width: i32, height: i32) Layout {
         .token => .token,
     });
     if (self.tab == .token) {
-        result.row(footer, &.{ .clear, .quota }, &.{ .market_clear, .market_quota }, .quota);
+        result.row(footer, &.{ .clear, .quota, .save }, &.{ .market_clear, .market_quota, .action_save }, .save);
         return result;
     }
     const rows: usize = @intCast(@max(1, @divTrunc(body.height - 234, 60)));
@@ -386,6 +467,22 @@ fn layout(self: *const Market, width: i32, height: i32) Layout {
 pub fn click(self: *Market, app: anytype, canvas: anytype, horizontal: i32, vertical: i32) bool {
     if (canvas.width < ui.min_window_width or canvas.height < ui.min_window_height) return false;
     const plan = self.layout(canvas.width, canvas.height);
+    const field = band(plan.body, 118, 36);
+    if (self.editing() and field.contains(horizontal, vertical)) {
+        var mask: [256]u8 = undefined;
+        const text = self.masked(&mask);
+        if (self.select_all and self.compactMask(canvas, field, text) != null) {
+            self.select_all = false;
+            self.caret = self.token.len;
+            return false;
+        }
+        const visible = self.visibleText(canvas, field, text);
+        const start = @intFromPtr(visible.ptr) - @intFromPtr(text.ptr);
+        self.select_all = false;
+        self.caret = start;
+        while (self.caret < start + visible.len and canvas.textWidth(text[start .. self.caret + 1]) <= horizontal - field.left - 8) self.caret += 1;
+        return false;
+    }
     for (plan.buttons[0..plan.count]) |button| {
         if (!button.bounds.contains(horizontal, vertical)) continue;
         if (button.action == .close) {
@@ -400,10 +497,43 @@ pub fn click(self: *Market, app: anytype, canvas: anytype, horizontal: i32, vert
             self.fail(err);
             return false;
         };
-        if (request) |work| self.start(app.io, work) catch |err| self.fail(err);
+        if (request) |work| self.startJob(app.io, work) catch |err| self.fail(err);
         break;
     }
     return false;
+}
+
+fn visibleText(self: *const Market, canvas: anytype, field: Rect, text: []const u8) []const u8 {
+    var start: usize = 0;
+    while (start < self.caret and canvas.textWidth(text[start..self.caret]) > field.width - 18) start += 1;
+    var end = self.caret;
+    while (end < text.len and canvas.textWidth(text[start .. end + 1]) <= field.width - 18) end += 1;
+    return text[start..end];
+}
+
+fn compactMask(self: *const Market, canvas: anytype, field: Rect, text: []const u8) ?[16]u8 {
+    if (!self.select_all or text.len <= 16 or canvas.textWidth(text) <= field.width - 18) return null;
+    var compact: [16]u8 = @splat('*');
+    @memcpy(compact[0..4], text[0..4]);
+    @memcpy(compact[12..16], text[text.len - 4 ..]);
+    return compact;
+}
+
+test "token editor supports keyboard edits and masks secret bytes" {
+    var market: Market = .{ .tab = .token };
+    defer market.token.clear();
+    var buffer: [256]u8 = undefined;
+    market.input("abcd12345678wxyz");
+    try std.testing.expectEqualStrings("abcd********wxyz", market.masked(&buffer));
+    market.editKey(0x100, false);
+    market.editKey(46, false);
+    market.input("Z");
+    try std.testing.expectEqualStrings("abcd********wxyZ", market.masked(&buffer));
+    market.editKey('A', true);
+    market.editKey('A', false);
+    market.input("short");
+    market.editKey(8, false);
+    try std.testing.expectEqualStrings("****", market.masked(&buffer));
 }
 
 fn label(app: anytype, canvas: anytype, key: Key) []const u8 {
@@ -520,9 +650,14 @@ pub fn draw(self: *const Market, app: anytype, canvas: anytype) void {
         if (self.tab == .token) {
             ui.centerText(canvas, band(body, 88, 24), "GitHub Token", theme.text);
             const field = band(body, 118, 36);
-            ui.card(canvas, field, 8, theme.backdrop, theme.active_outline);
-            const mask: [20]u8 = @splat('*');
-            ui.centerText(canvas, field.inset(5), if (self.token.len == 0) "gh / GH_TOKEN" else mask[0..@min(self.token.len, mask.len)], theme.accent);
+            ui.card(canvas, field, 8, if (self.select_all) theme.active else theme.backdrop, theme.active_outline);
+            var mask: [256]u8 = undefined;
+            const text = self.masked(&mask);
+            const visible = self.visibleText(canvas, field, text);
+            const compact = self.compactMask(canvas, field, text);
+            const start = @intFromPtr(visible.ptr) - @intFromPtr(text.ptr);
+            canvas.text(field.left + 8, ui.textBaseline(canvas, field), if (text.len == 0) "gh / GH_TOKEN" else if (compact) |*value| value else visible, if (text.len == 0) theme.muted else theme.text);
+            if (self.editing() and !self.select_all) canvas.fill(field.left + 8 + canvas.textWidth(text[start..self.caret]), field.top + 9, 1, 18, theme.accent);
             ui.centerWrapped(canvas, band(body, 160, 74), 18, label(app, canvas, .market_token_hint), theme.muted);
             if (self.quota) |quota| {
                 const value = std.fmt.bufPrint(&buffer, "{s}  {d} / {d}", .{ label(app, canvas, .market_remaining), quota.remaining, quota.limit }) catch "";
@@ -537,7 +672,7 @@ pub fn draw(self: *const Market, app: anytype, canvas: anytype) void {
             }
         }
         const status = if (self.store == null and self.status == null) Key.market_storage else self.status;
-        if (status) |key| ui.centerWrapped(canvas, band(body, body.height - 98, 54), 18, label(app, canvas, key), theme.warning);
+        if (status) |message| ui.centerWrapped(canvas, band(body, body.height - 98, 54), 18, label(app, canvas, message), if (message == .status_saved) theme.accent else theme.warning);
     }
     for (plan.buttons[0..plan.count]) |button| {
         const bounds = button.bounds;
