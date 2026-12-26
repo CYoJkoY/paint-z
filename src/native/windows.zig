@@ -229,6 +229,14 @@ pub fn run(app: anytype, smoke: bool) !void {
             if (!instance.dragging) return error.WrongButtonCommitted;
             _ = win.SendMessageW(window, win.WM_RBUTTONUP, 0, end);
             if (instance.dragging or win.GetCapture() == window) return error.RightStrokeCommitFailed;
+            const previous = instance.tool;
+            _ = win.SendMessageW(window, win.WM_KEYDOWN, 'U', 0);
+            if (instance.tool != .tone) return error.ToneShortcutFailed;
+            _ = win.SendMessageW(window, win.WM_RBUTTONDOWN, win.MK_RBUTTON, start);
+            _ = win.GdiFlush();
+            if (!instance.dragging or (pixels[index] & 0xffffff) >= instance.other_color >> 8) return error.BurnPreviewFailed;
+            _ = win.SendMessageW(window, win.WM_RBUTTONUP, 0, start);
+            instance.tool = previous;
         }
 
         fn procedure(window: win.HWND, message: win.UINT, wparam: win.WPARAM, lparam: win.LPARAM) callconv(.winapi) win.LRESULT {

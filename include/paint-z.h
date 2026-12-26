@@ -52,7 +52,7 @@ int pz_stroke_end(pz_context *, int commit);
 
 typedef struct { double horizontal, vertical, pressure; } pz_stroke_sample;
 typedef struct { int32_t left, top, right, bottom; } pz_stroke_region;
-enum pz_stroke_style { PZ_ROUND, PZ_SOFT, PZ_FLAT, PZ_PENCIL, PZ_ERASER };
+enum pz_stroke_style { PZ_ROUND, PZ_SOFT, PZ_FLAT, PZ_PENCIL, PZ_ERASER, PZ_DODGE, PZ_BURN };
 int pz_stroke_begin_styled(pz_context *, uint32_t rgba, double diameter, int style);
 int pz_stroke_begin_tip(pz_context *, uint32_t rgba, double diameter, const uint8_t *alpha, size_t length, uint16_t spacing);
 int pz_stroke_points(pz_context *, const pz_stroke_sample *, size_t count);

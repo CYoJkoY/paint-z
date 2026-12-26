@@ -19,6 +19,7 @@ pub const Operation = enum {
     smudge,
     dodge,
     burn,
+    auto_light,
     liquify,
     add_group,
     color_profile,
@@ -129,7 +130,7 @@ pub const Command = struct {
     convert: bool = false,
     sample_merged: bool = false,
     sample_layer_id: ?u32 = null,
-    strength: f64 = 0.5,
+    strength: ?f64 = null,
     tone_range: core.tools.DodgeBurnRange = .all,
     liquify_mode: core.tools.LiquifyMode = .push,
     gradient_kind: core.tools.GradientKind = .linear,
@@ -302,7 +303,7 @@ pub const Session = struct {
         var local_points: ?[]core.tools.Point = null;
         defer if (local_points) |points| allocator.free(points);
         const local_operation = switch (command.op) {
-            .stroke, .pencil, .erase, .line, .rectangle, .ellipse, .gradient, .flood, .clone_stamp, .heal, .smudge, .dodge, .burn, .liquify, .effect, .clear => true,
+            .stroke, .pencil, .erase, .line, .rectangle, .ellipse, .gradient, .flood, .clone_stamp, .heal, .smudge, .dodge, .burn, .auto_light, .liquify, .effect, .clear => true,
             else => false,
         };
         if (local_operation) {
@@ -366,8 +367,9 @@ pub const Session = struct {
                 try core.tools.cloneStamp(target, source, command.points, horizontal, vertical, brush);
             },
             .heal, .smudge => try core.tools.retouch(try document.editablePixels(), command.points, command.horizontal, command.vertical, brush, command.op == .heal),
-            .dodge, .burn => try core.tools.dodgeBurn(try document.editablePixels(), command.points, if (command.op == .dodge) .dodge else .burn, command.tone_range, command.strength, brush),
-            .liquify => try core.tools.liquify(try document.editablePixels(), command.points, command.liquify_mode, command.strength, brush),
+            .dodge, .burn => try core.tools.dodgeBurn(try document.editablePixels(), command.points, if (command.op == .dodge) .dodge else .burn, command.tone_range, command.strength orelse 0.5, brush),
+            .auto_light => if (!try core.tools.autoLight(try document.editablePixels(), mask, command.strength orelse core.tools.lighting_strength)) return,
+            .liquify => try core.tools.liquify(try document.editablePixels(), command.points, command.liquify_mode, command.strength orelse 0.5, brush),
             .color_profile => {
                 if (rgba.len > 0) try document.assignIcc(rgba) else if (command.convert) try document.convertProfile(command.profile) else {
                     if (document.icc) |old| allocator.free(old);
@@ -755,6 +757,34 @@ test "frontend selection, clipboard, history, locked layer and atomic errors" {
     const rgba = try session.render(std.testing.allocator);
     defer std.testing.allocator.free(rgba);
     try std.testing.expectEqual(8 * 6 * 4, rgba.len);
+}
+
+test "automatic lighting translates the selection and edits only the unlocked active layer in one step" {
+    var session = try Session.init(std.testing.allocator, 16, 16);
+    defer session.deinit();
+    try session.apply(.{ .op = .rectangle, .right = 16, .bottom = 16, .filled = true, .color = "#808080" }, &.{});
+    try session.apply(.{ .op = .add_layer }, &.{});
+    try session.apply(.{ .op = .rectangle, .horizontal = 2, .vertical = 2, .right = 10, .bottom = 10, .filled = true, .color = "#80808080" }, &.{});
+    try session.apply(.{ .op = .layer, .offset_x = 3, .offset_y = 4 }, &.{});
+    try session.apply(.{ .op = .select_rectangle, .horizontal = 5, .vertical = 6, .right = 6, .bottom = 7 }, &.{});
+    const document = &session.editor.document;
+    const original = document.activePixels().get(2, 2);
+    const before = session.editor.current;
+    try session.apply(.{ .op = .auto_light, .strength = 0 }, &.{});
+    try std.testing.expectEqual(before, session.editor.current);
+    try std.testing.expectEqual(original, document.activePixels().get(2, 2));
+    try session.applyJson("{\"op\":\"auto_light\"}", &.{});
+    const lit = document.activePixels().get(2, 2);
+    try std.testing.expect(lit.red > original.red);
+    try std.testing.expectEqual(original.alpha, lit.alpha);
+    try std.testing.expectEqual(original, document.activePixels().get(9, 9));
+    try std.testing.expectEqual(128, document.layers.items[0].pixels.get(0, 0).red);
+    try session.apply(.{ .op = .undo }, &.{});
+    try std.testing.expectEqual(original, document.activePixels().get(2, 2));
+    try session.apply(.{ .op = .redo }, &.{});
+    try std.testing.expectEqual(lit, document.activePixels().get(2, 2));
+    try session.apply(.{ .op = .layer, .locked = true }, &.{});
+    try std.testing.expectError(error.LayerLocked, session.apply(.{ .op = .auto_light }, &.{}));
 }
 
 test "clone stamp samples a hidden reference layer instead of the active layer" {

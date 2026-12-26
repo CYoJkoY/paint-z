@@ -302,7 +302,7 @@ pub fn run(app: anytype, smoke: bool) !void {
     defer if (font) |loaded| api.XFreeFontSet(display, loaded);
     var canvas: Canvas = .{ .api = &api, .display = display, .window = api.XCreatePixmap(display, window, 1100, 820, 24), .screen = screen, .gc = gc, .label_font = if (missing_count == 0) font else null };
     defer _ = api.XFreePixmap(display, canvas.window);
-    const smoke_events = [_][2]c_uint{ .{ 4, 1 }, .{ 5, 1 }, .{ 4, 3 }, .{ 5, 1 }, .{ 5, 3 } };
+    const smoke_events = [_][2]c_uint{ .{ 4, 1 }, .{ 5, 1 }, .{ 4, 3 }, .{ 5, 1 }, .{ 5, 3 }, .{ 4, 3 }, .{ 5, 3 } };
     var smoke_step: usize = 0;
     while (!app.quit) {
         if (app.expirePanel()) canvas.render(app, window);
@@ -420,7 +420,9 @@ pub fn run(app: anytype, smoke: bool) !void {
                 const button = smoke_events[smoke_step - 1];
                 const drawing = button[0] == 4 or smoke_step == 4;
                 if (app.dragging != drawing or app.stroke_right != (smoke_step >= 3)) return error.StrokeButtonFailed;
+                if (smoke_step == 5) app.key('U', false);
                 if (smoke_step == smoke_events.len) {
+                    if (app.tool != .tone) return error.ToneShortcutFailed;
                     if (!app.dirty or app.stroke_color != app.other_color) return error.StrokeCommitFailed;
                     app.key('C', false);
                     canvas.render(app, window);
