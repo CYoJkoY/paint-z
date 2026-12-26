@@ -3,7 +3,9 @@
 paint-z has two separate native plugin contracts. Effects use the original
 `paintz_effect_query` ABI and are applied by `paint-z plugin-effect`. Extensions
 use the version-1 `paintz_extension_query` ABI and cover brush sampling, theme
-palettes, safe workspace insets, radial-menu data and video-encoder messages.
+palettes, safe workspace insets, radial-menu data, video encoding, UI fonts,
+control styling and stroke filtering. The three new slots use IDs 6–8 without
+changing the descriptor or the payloads for slots 1–5.
 Both contracts are Zig implementations using the C calling convention and
 `extern` data structures; neither is a managed Paint.NET plugin API.
 
@@ -22,8 +24,8 @@ zig build extension-example
 zig build
 ```
 
-The smoke step verifies the dynamic ABI and exercises a brush stroke, theme,
-layout, wheel selection and Y4M export through the workspace without opening a
+The smoke step verifies the dynamic ABI and exercises a filtered brush stroke,
+theme, layout, font preset, pressed button, wheel selection and Y4M export without opening a
 window. `extension-example` installs `zig-out/bin/paintz-extensions.dll` on
 Windows or `zig-out/lib/libpaintz-extensions.so` on Linux.
 
@@ -36,6 +38,9 @@ $env:PAINTZ_PLUGIN_THEME = $plugin
 $env:PAINTZ_PLUGIN_LAYOUT = $plugin
 $env:PAINTZ_PLUGIN_RADIAL_MENU = $plugin
 $env:PAINTZ_PLUGIN_VIDEO_ENCODER = $plugin
+$env:PAINTZ_PLUGIN_TYPOGRAPHY = $plugin
+$env:PAINTZ_PLUGIN_CONTROLS = $plugin
+$env:PAINTZ_PLUGIN_STROKE_FILTER = $plugin
 $env:PAINTZ_VIDEO_EXTENSION = 'y4m'
 zig build gui
 ```
@@ -167,6 +172,58 @@ per side, 16 KiB per JSON preset and 256 KiB per SVG. Imported pens are cached
 as `brushes.pzb` beside `workspace.json`, not in `.pzset` backups. Keep your
 source presets for editing and sharing. Reimporting changed pens adds copies.
 
+### Typography (6)
+
+Set `PAINTZ_PLUGIN_TYPOGRAPHY` to a library implementing `.typography`.
+At startup the host sends `FontRequest { platform, maximum_height }` with
+`.windows` (1) or `.linux` (2) and a 16 px limit. Return a `FontStyle`:
+
+- Copy an installed family name into `family` and set `family_length` to its
+  UTF-8 byte count (1–96, not including a terminator). ASCII control bytes,
+  commas, hyphens, `*` and `?` are not allowed in a family name.
+- Set `pixel_height` to 10 through `maximum_height`, `weight` to 400–700,
+  `italic` to 0 or 1 and `reserved` to 0.
+
+The host copies the result and unloads this slot. It requests a system font,
+not a font file. Windows may substitute a face; X11 maps weight 600 and up to
+bold and retries the default font set if the requested set is incomplete.
+The example requests Segoe UI on Windows and DejaVu Sans on Linux. This
+changes UI labels, not text in a drawing.
+
+### Controls (7)
+
+Set `PAINTZ_PLUGIN_CONTROLS` to a library implementing `.controls`. For each
+styled control the host passes `ControlRequest` with `role` (`button`, `tool`,
+`layer`, `brush`, `swatch` or `input`), pixel `width` and `height` (1–16000),
+`state` and the default `surface`, `outline` and `foreground` colors. Test
+state bits independently: enabled = 1, hovered = 2, selected = 4, pressed = 8.
+For example, the reference callback sets `surface` to `0x395b59` when
+`control.state & abi.ControlState.pressed != 0` and otherwise keeps the
+supplied background. Hold a brush-size button to see the difference.
+
+Return `ControlStyle` with three `0xRRGGBB` colors, a radius from 0 through
+`min(6, width / 2, height / 2)` and zero `reserved`. The callback receives
+neither label text nor field contents. The host owns hit testing, geometry,
+actions and drawing. An invalid result uses the native style for that control.
+
+### Stroke filter (8)
+
+Set `PAINTZ_PLUGIN_STROKE_FILTER` to a library implementing `.stroke_filter`.
+The ordinary Brush tool sends `StrokeRequest { point, previous, first,
+reserved }` before smoothing. `point` is the current input. When `first` is 1,
+`previous` equals `point`; reset any per-stroke state. When it is 0, `previous`
+is the previous filtered input. `reserved` is zero. Return a `StrokePoint`
+with finite `f64` canvas coordinates (`abs(x)` and `abs(y)` at most 1e9) and
+pressure in [0, 1]. Each coordinate may move at most 64 canvas pixels from
+the input. Invalid responses leave that input unchanged. The example moves
+one quarter of the way toward `previous`, capped at two pixels per axis.
+
+The built-in path mode runs next, then the selected brush plugin can adjust
+pressure. Pencil, Eraser and tonal strokes bypass this filter. Both controls
+and stroke filters stay loaded and run synchronously on the UI thread. Avoid
+blocking, file I/O and per-call allocation. Failure to load any of slots 6–8
+leaves the built-in behavior available.
+
 ### Theme
 
 Request: `ThemeRequest { dark, high_contrast, reserved }`; boolean bytes must be
@@ -286,7 +343,8 @@ paintz-v1-linux-x86_64-theme.so
 ```
 
 Use the host Zig architecture name (`x86_64` or `aarch64`) and one of `brush`,
-`theme`, `layout`, `radial_menu`, `video_encoder`. Each repository represents
+`theme`, `layout`, `radial_menu`, `video_encoder`, `typography`, `controls`,
+`stroke_filter`. Each repository represents
 one category. For example, build the reference extension on Windows with
 `zig build extension-example`, copy `zig-out/bin/paintz-extensions.dll` to
 `paintz-v1-windows-x86_64-theme.dll`, then in your **own** plugin repository

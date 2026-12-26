@@ -460,7 +460,7 @@ pub fn run(app: anytype, smoke: bool) !void {
                 },
                 else => return win.DefWindowProcW(window, message, wparam, lparam),
             }
-            if (instance.dragging or instance.panning or instance.color_drag != null or (instance.radial_open and instance.radial_keyboard == null)) {
+            if (instance.pressed_control != null or instance.dragging or instance.panning or instance.color_drag != null or (instance.radial_open and instance.radial_keyboard == null)) {
                 if (win.GetCapture() != window) _ = win.SetCapture(window);
             } else if (win.GetCapture() == window) _ = win.ReleaseCapture();
             updatePanelTimer(window);
@@ -468,14 +468,22 @@ pub fn run(app: anytype, smoke: bool) !void {
                 _ = win.DestroyWindow(window);
             } else {
                 _ = win.InvalidateRect(window, null, 0);
-                if (present_stroke_start) _ = win.UpdateWindow(window);
+                if (present_stroke_start or (message == win.WM_LBUTTONDOWN and instance.pressed_control != null)) _ = win.UpdateWindow(window);
             }
             return if (message == win.WM_XBUTTONDOWN or message == win.WM_XBUTTONUP) 1 else 0;
         }
     };
     Handler.instance = app;
     Handler.painted = false;
-    Handler.font = win.CreateFontW(-15, 0, 0, 0, win.FW_NORMAL, 0, 0, 0, win.DEFAULT_CHARSET, win.OUT_DEFAULT_PRECIS, win.CLIP_DEFAULT_PRECIS, win.CLEARTYPE_QUALITY, win.DEFAULT_PITCH, std.unicode.utf8ToUtf16LeStringLiteral("Segoe UI"));
+    var font_family: [97]u16 = undefined;
+    const family = if (app.extensions.font) |*style| style.family[0..style.family_length] else "Segoe UI";
+    const font_length = try std.unicode.utf8ToUtf16Le(&font_family, family);
+    const font_height: i32 = if (app.extensions.font) |style| -@as(i32, style.pixel_height) else -15;
+    const font_weight: i32 = if (app.extensions.font) |style| style.weight else win.FW_NORMAL;
+    font_family[font_length] = 0;
+    const italic = @as(u8, @intFromBool(app.extensions.font != null and app.extensions.font.?.italic != 0));
+    Handler.font = win.CreateFontW(font_height, 0, 0, 0, font_weight, italic, 0, 0, win.DEFAULT_CHARSET, win.OUT_DEFAULT_PRECIS, win.CLIP_DEFAULT_PRECIS, win.CLEARTYPE_QUALITY, win.DEFAULT_PITCH, @ptrCast(&font_family));
+    if (Handler.font == null) Handler.font = win.CreateFontW(-15, 0, 0, 0, win.FW_NORMAL, 0, 0, 0, win.DEFAULT_CHARSET, win.OUT_DEFAULT_PRECIS, win.CLIP_DEFAULT_PRECIS, win.CLEARTYPE_QUALITY, win.DEFAULT_PITCH, std.unicode.utf8ToUtf16LeStringLiteral("Segoe UI"));
     defer if (Handler.font != null) {
         _ = win.DeleteObject(Handler.font);
     };
@@ -505,6 +513,13 @@ pub fn run(app: anytype, smoke: bool) !void {
         defer _ = win.DestroyWindow(window);
         if (!Handler.painted) return error.PaintSmokeFailed;
         if (app.dialog != .market) return error.MarketSmokeFailed;
+        _ = win.SendMessageW(window, win.WM_KEYDOWN, win.VK_ESCAPE, 0);
+        const button_point = (20 << 16) | 24;
+        Handler.painted = false;
+        _ = win.SendMessageW(window, win.WM_LBUTTONDOWN, win.MK_LBUTTON, button_point);
+        if (!Handler.painted or app.pressed_control == null or win.GetCapture() != window) return error.ButtonPressFailed;
+        _ = win.SendMessageW(window, win.WM_LBUTTONUP, 0, button_point);
+        if (app.pressed_control != null or win.GetCapture() == window) return error.ButtonReleaseFailed;
         _ = win.SendMessageW(window, win.WM_KEYDOWN, win.VK_ESCAPE, 0);
         try Handler.checkMouse(window);
         try Handler.checkStroke(window);

@@ -21,6 +21,9 @@ pub const ExtensionKind = enum(u32) {
     layout = 3,
     radial_menu = 4,
     video_encoder = 5,
+    typography = 6,
+    controls = 7,
+    stroke_filter = 8,
 };
 
 pub const ExtensionCall = *const fn (context: ?*anyopaque, request: [*]const u8, request_length: usize, response: [*]u8, response_capacity: usize, response_length: *usize) callconv(.c) u32;
@@ -67,6 +70,72 @@ pub const ThemePalette = extern struct {
 
 pub const LayoutRequest = extern struct { width: u32, height: u32 };
 pub const LayoutInsets = extern struct { left: u16, top: u16, right: u16, bottom: u16 };
+
+pub const StrokePoint = extern struct { x: f64, y: f64, pressure: f64 };
+pub const StrokeRequest = extern struct { point: StrokePoint, previous: StrokePoint, first: u32, reserved: u32 = 0 };
+
+fn validPoint(point: StrokePoint) bool {
+    return @abs(point.x) <= 1e9 and @abs(point.y) <= 1e9 and point.pressure >= 0 and point.pressure <= 1;
+}
+
+pub fn validStrokeRequest(request: StrokeRequest) bool {
+    return request.first <= 1 and request.reserved == 0 and validPoint(request.point) and validPoint(request.previous);
+}
+
+pub fn validStrokeOutput(request: StrokeRequest, result: StrokePoint) bool {
+    return validStrokeRequest(request) and validPoint(result) and @abs(result.x - request.point.x) <= 64 and @abs(result.y - request.point.y) <= 64;
+}
+
+pub const FontPlatform = enum(u32) { windows = 1, linux = 2, _ };
+pub const FontRequest = extern struct { platform: FontPlatform, maximum_height: u32 = 16 };
+pub const FontStyle = extern struct {
+    family: [96]u8 = @splat(0),
+    family_length: u16 = 0,
+    pixel_height: u16 = 14,
+    weight: u16 = 400,
+    italic: u8 = 0,
+    reserved: u8 = 0,
+};
+pub const ControlRole = enum(u32) { button = 1, tool = 2, layer = 3, brush = 4, swatch = 5, input = 6, _ };
+pub const ControlState = struct {
+    pub const enabled: u32 = 1;
+    pub const hovered: u32 = 2;
+    pub const selected: u32 = 4;
+    pub const pressed: u32 = 8;
+};
+pub const ControlRequest = extern struct {
+    role: ControlRole,
+    state: u32,
+    width: u32,
+    height: u32,
+    surface: u32,
+    outline: u32,
+    foreground: u32,
+};
+pub const ControlStyle = extern struct { surface: u32, outline: u32, foreground: u32, radius: u16 = 4, reserved: u16 = 0 };
+
+pub fn validFontRequest(request: FontRequest) bool {
+    if (request.platform != .windows and request.platform != .linux) return false;
+    return request.maximum_height >= 10 and request.maximum_height <= 16;
+}
+
+pub fn validFontStyle(request: FontRequest, style: FontStyle) bool {
+    if (!validFontRequest(request) or style.family_length == 0 or style.family_length > style.family.len or style.reserved != 0 or style.italic > 1) return false;
+    if (style.pixel_height < 10 or style.pixel_height > request.maximum_height or style.weight < 400 or style.weight > 700) return false;
+    const family = style.family[0..style.family_length];
+    if (!std.unicode.utf8ValidateSlice(family)) return false;
+    for (family) |byte| if (byte < 32 or byte == 127 or byte == ',' or byte == '-' or byte == '*' or byte == '?') return false;
+    return true;
+}
+
+pub fn validControlRequest(request: ControlRequest) bool {
+    if (@backingInt(request.role) < 1 or @backingInt(request.role) > 6) return false;
+    return request.state & ~@as(u32, 15) == 0 and request.width > 0 and request.width <= 16000 and request.height > 0 and request.height <= 16000 and request.surface <= 0xffffff and request.outline <= 0xffffff and request.foreground <= 0xffffff;
+}
+
+pub fn validControlStyle(request: ControlRequest, style: ControlStyle) bool {
+    return validControlRequest(request) and style.reserved == 0 and style.surface <= 0xffffff and style.outline <= 0xffffff and style.foreground <= 0xffffff and style.radius <= 6 and 2 * @as(u32, style.radius) <= @min(request.width, request.height);
+}
 
 pub const radial_menu_max_items = 12;
 pub const radial_label_capacity = 48;
@@ -138,6 +207,62 @@ pub fn validRadialMenu(menu: RadialMenu) bool {
         if (std.unicode.utf8ValidateSlice(item.label[0..item.label_length]) == false) return false;
     }
     return true;
+}
+
+test "font settings accept bounded UTF-8 families, not font patterns" {
+    const request: FontRequest = .{ .platform = .linux };
+    var style: FontStyle = .{};
+    try std.testing.expect(!validFontStyle(request, style));
+    for ([_][]const u8{ "\xff", "A\x00B", "A\nB", "A,B", "A-B", "*", "?" }) |invalid| {
+        @memcpy(style.family[0..invalid.len], invalid);
+        style.family_length = @intCast(invalid.len);
+        try std.testing.expect(!validFontStyle(request, style));
+    }
+    const name = "思源黑体";
+    @memcpy(style.family[0..name.len], name);
+    style.family_length = name.len;
+    try std.testing.expect(validFontStyle(request, style));
+    try std.testing.expect(!validFontStyle(.{ .platform = .windows, .maximum_height = 13 }, style));
+    try std.testing.expect(!validFontStyle(.{ .platform = @fromBackingInt(99) }, style));
+    inline for (.{ "family_length", "pixel_height", "weight", "italic", "reserved" }, .{ 97, 9, 701, 2, 1 }) |field, value| {
+        var invalid = style;
+        @field(invalid, field) = value;
+        try std.testing.expect(!validFontStyle(request, invalid));
+    }
+}
+
+test "control styles cannot exceed their bounds or use unknown roles and flags" {
+    const request: ControlRequest = .{ .role = .input, .state = 15, .width = 64, .height = 12, .surface = 0, .outline = 0, .foreground = 0xffffff };
+    var style: ControlStyle = .{ .surface = 0, .outline = 0, .foreground = 0xffffff, .radius = 6 };
+    try std.testing.expect(validControlStyle(request, style));
+    var invalid = request;
+    invalid.height = 11;
+    try std.testing.expect(!validControlStyle(invalid, style));
+    invalid.height = 0;
+    try std.testing.expect(!validControlRequest(invalid));
+    invalid = request;
+    invalid.role = @fromBackingInt(7);
+    try std.testing.expect(!validControlRequest(invalid));
+    invalid = request;
+    invalid.state = 16;
+    try std.testing.expect(!validControlRequest(invalid));
+    style.radius = 7;
+    try std.testing.expect(!validControlStyle(request, style));
+    style.radius = 4;
+    style.surface = 0x1000000;
+    try std.testing.expect(!validControlStyle(request, style));
+}
+
+test "stroke filters allow bounded corrections and reject nonfinite samples" {
+    const point: StrokePoint = .{ .x = 0, .y = 0, .pressure = 1 };
+    const request: StrokeRequest = .{ .point = point, .previous = point, .first = 1 };
+    try std.testing.expect(validStrokeOutput(request, .{ .x = -64, .y = 64, .pressure = 0 }));
+    for ([_]f64{ 64.01, -65, std.math.nan(f64), std.math.inf(f64) }) |offset| {
+        try std.testing.expect(!validStrokeOutput(request, .{ .x = offset, .y = 0, .pressure = 1 }));
+    }
+    for ([_]f64{ -0.1, 1.01, std.math.nan(f64) }) |pressure| {
+        try std.testing.expect(!validStrokeOutput(request, .{ .x = 0, .y = 0, .pressure = pressure }));
+    }
 }
 
 test "category payload validators reject invalid plugin output" {

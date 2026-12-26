@@ -1,6 +1,6 @@
 const abi = @import("plugin_abi");
 
-const names = [_][]const u8{ "Sample brush", "Warm theme", "Inset layout", "Tool wheel", "Grayscale Y4M encoder" };
+const names = [_][]const u8{ "Sample brush", "Warm theme", "Inset layout", "Tool wheel", "Grayscale Y4M encoder", "Compact type", "Quiet controls", "Gentle stabilizer" };
 const EncoderState = struct { delay: u16 = 0 };
 
 export fn paintz_extension_query(host_version: u32, output_size: u32, output: *abi.Extension) callconv(.c) u32 {
@@ -29,6 +29,9 @@ fn callbackFor(kind: abi.ExtensionKind) abi.ExtensionCall {
         .layout => layout,
         .radial_menu => radial,
         .video_encoder => encoder,
+        .typography => typography,
+        .controls => controls,
+        .stroke_filter => filterStroke,
     };
 }
 
@@ -44,6 +47,37 @@ fn readValue(comptime T: type, request: [*]const u8, length: usize) ?T {
     var value: T = undefined;
     @memcpy(@as(*[@sizeOf(T)]u8, @ptrCast(&value)), request[0..length]);
     return value;
+}
+
+fn filterStroke(_: ?*anyopaque, request: [*]const u8, length: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {
+    const sample = readValue(abi.StrokeRequest, request, length) orelse return 0;
+    if (!abi.validStrokeRequest(sample)) return 0;
+    var point = sample.point;
+    if (sample.first == 0) {
+        point.x += std.math.clamp((sample.previous.x - point.x) / 4, -2, 2);
+        point.y += std.math.clamp((sample.previous.y - point.y) / 4, -2, 2);
+    }
+    return if (writeValue(abi.StrokePoint, point, response, capacity, response_length)) abi.success else 0;
+}
+
+fn typography(_: ?*anyopaque, request: [*]const u8, length: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {
+    const settings = readValue(abi.FontRequest, request, length) orelse return 0;
+    var style: abi.FontStyle = .{};
+    const family = if (settings.platform == .windows) "Segoe UI" else "DejaVu Sans";
+    @memcpy(style.family[0..family.len], family);
+    style.family_length = @intCast(family.len);
+    return if (abi.validFontStyle(settings, style) and writeValue(abi.FontStyle, style, response, capacity, response_length)) abi.success else 0;
+}
+
+fn controls(_: ?*anyopaque, request: [*]const u8, length: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {
+    const control = readValue(abi.ControlRequest, request, length) orelse return 0;
+    const style: abi.ControlStyle = .{
+        .surface = if (control.state & abi.ControlState.pressed != 0) 0x395b59 else control.surface,
+        .outline = control.outline,
+        .foreground = control.foreground,
+        .radius = @intCast(@min(4, @min(control.width, control.height) / 2)),
+    };
+    return if (abi.validControlStyle(control, style) and writeValue(abi.ControlStyle, style, response, capacity, response_length)) abi.success else 0;
 }
 
 fn brush(_: ?*anyopaque, request: [*]const u8, length: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {

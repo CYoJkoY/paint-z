@@ -26,6 +26,19 @@ pub fn main(init: std.process.Init) !void {
     try std.testing.expectEqual(@as(u8, 1), menu.count);
     try std.testing.expectEqualStrings("Brush", menu.items[0].label[0..menu.items[0].label_length]);
 
+    var typography = try host.loadExtension(init.io, init.gpa, args[1], .typography);
+    defer typography.deinit();
+    const font = try typography.fontStyle(.{ .platform = .linux });
+    try std.testing.expectEqualStrings("DejaVu Sans", font.family[0..font.family_length]);
+    var controls = try host.loadExtension(init.io, init.gpa, args[1], .controls);
+    defer controls.deinit();
+    const style = try controls.controlStyle(.{ .role = .tool, .width = 90, .height = 27, .state = 9, .surface = 0, .outline = 1, .foreground = 2 });
+    try std.testing.expectEqual(@as(u32, 0x395b59), style.surface);
+    var filter = try host.loadExtension(init.io, init.gpa, args[1], .stroke_filter);
+    defer filter.deinit();
+    const point = try filter.filterStroke(.{ .point = .{ .x = 32, .y = 8, .pressure = 0.75 }, .previous = .{ .x = 0, .y = 12, .pressure = 1 }, .first = 0 });
+    try std.testing.expect(point.x == 30 and point.y == 9 and point.pressure == 0.75);
+
     var encoder = try host.loadExtension(init.io, init.gpa, args[1], .video_encoder);
     defer encoder.deinit();
     const frame = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
