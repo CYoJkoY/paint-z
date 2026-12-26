@@ -5,6 +5,14 @@ tool_pencil,Pencil,铅笔,鉛筆,鉛筆,연필,Crayon,Bleistift,Lápiz,Matita,L�
 brush_round,Round,圆笔,圓筆,丸筆,원형,Rond,Rund,Redondo,Tondo,Redondo,Круглая,Okrągły,Rond
 brush_soft,Soft,柔边,柔邊,ソフト,부드럽게,Doux,Weich,Suave,Morbido,Suave,Мягкая,Miękki,Zacht
 brush_flat,Flat,扁笔,扁筆,平筆,납작,Plat,Flach,Plano,Piatto,Chato,Плоская,Płaski,Plat
+brush_case,Pens,笔袋,筆袋,筆箱,필통,Étui,Stifte,Estuche,Astuccio,Estojo,Пенал,Piórnik,Etui
+brush_italic,Italic,斜锋,斜鋒,斜筆,사선,Italique,Schräg,Itálica,Corsivo,Itálico,Косая,Skośny,Schuin
+brush_rake,Rake,排刷,排刷,熊手,갈퀴,Râteau,Harke,Rastrillo,Rastrello,Ancinho,Грабли,Grabie,Hark
+brush_spray,Spray,喷点,噴點,スプレー,분사,Brume,Spray,Aerosol,Spray,Spray,Аэрозоль,Sprej,Spray
+brush_previous,Previous pens,上一组画笔,上一組畫筆,,,,,,,,,,
+brush_next,Next pens,下一组画笔,下一組畫筆,,,,,,,,,,
+import_brushes,Import brush file or folder,导入笔刷文件或文件夹,匯入筆刷檔案或資料夾,,,,,,,,,,
+brush_import_failed,No new pens. Check format or capacity.,未导入新笔刷，请检查格式或容量。,未匯入新筆刷，請檢查格式或容量。,,,,,,,,,,
 path_direct,Direct,直连,直連,直線,직선,Direct,Direkt,Directo,Diretto,Direto,Прямая,Prosty,Direct
 path_spline,Spline,样条,樣條,曲線,곡선,Courbe,Kurve,Curva,Curva,Curva,Кривая,Krzywa,Kromme
 path_stabilized,Stabilized,防抖,防手震,手ぶれ補正,손떨림 보정,Stabilisé,Stabilisiert,Estabilizado,Stabilizzato,Estabilizado,Стабилизация,Stabilizacja,Gestabiliseerd
@@ -108,6 +116,7 @@ dialog_missing_ffmpeg,MP4 export needs FFmpeg on PATH.,导出 MP4 需要安装 F
 dialog_mp4_failed,FFmpeg failed. Check that it supports H.264.,FFmpeg 导出失败。请确认已包含 H.264 编码器。,FFmpeg 匯出失敗。請確認已包含 H.264 編碼器。,,,,,,,,,,
 dialog_extension_required,Use the required file extension.,请使用所选格式的文件扩展名。,請使用所選格式的副檔名。,,,,,,,,,,
 layer_duplicate,Duplicate layer,复制图层,複製圖層,,,,,,,,,,
+layer_delete,Delete layer,删除图层,刪除圖層,レイヤーを削除,레이어 삭제,Supprimer le calque,Ebene löschen,Eliminar capa,Elimina livello,Excluir camada,Удалить слой,Usuń warstwę,Laag verwijderen
 layer_hide,Hide layer,隐藏图层,隱藏圖層,,,,,,,,,,
 layer_show,Show layer,显示图层,顯示圖層,,,,,,,,,,
 layer_merge_down,Merge with layer below,与下方图层合并,與下方圖層合併,,,,,,,,,,

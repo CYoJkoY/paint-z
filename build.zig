@@ -129,6 +129,7 @@ pub fn build(builder: *std.Build) void {
         .link_libc = true,
         .imports = &.{.{ .name = "paint_z_api", .module = api_translate.createModule() }},
     });
+    gui_module.addImport("paintz", core);
     gui_module.addImport("plugin_host", plugin_host);
     gui_module.addImport("plugin_abi", plugin_abi);
     const generator_module = builder.createModule(.{

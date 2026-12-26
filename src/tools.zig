@@ -27,6 +27,8 @@ pub const Rect = struct {
     }
 };
 
+pub const Tip = [64 * 64]u8;
+
 pub const Brush = struct {
     color: Color = .black,
     diameter: f64 = 8,
@@ -37,8 +39,11 @@ pub const Brush = struct {
     mask: ?*const @import("selection.zig").Selection = null,
     pixelated: bool = false,
     nib_aspect: f64 = 1,
+    tip: ?*const Tip = null,
+    spacing: u16 = 20,
 
     fn validate(self: Brush) !void {
+        if (self.tip != null and (self.spacing == 0 or self.spacing > 1000)) return error.InvalidBrush;
         if (!std.math.isFinite(self.diameter) or self.diameter <= 0 or self.diameter > 32768 or !std.math.isFinite(self.hardness) or self.hardness < 0 or self.hardness > 1 or !std.math.isFinite(self.nib_aspect) or self.nib_aspect <= 0 or self.nib_aspect > 1) return error.InvalidBrush;
     }
 };
@@ -58,6 +63,20 @@ fn distanceSquared(point: Point, start: Point, end: Point) f64 {
     return horizontal * horizontal + vertical * vertical;
 }
 
+fn tipCoverage(tip: *const Tip, column: f64, row: f64, footprint: f64) f64 {
+    if (column < 0 or column >= 64 or row < 0 or row >= 64) return 0;
+    if (footprint < 2) return @as(f64, @floatFromInt(tip[@as(usize, @intFromFloat(row)) * 64 + @as(usize, @intFromFloat(column))])) / 255;
+    const left: usize = @intFromFloat(@max(0, @round(column - footprint / 2)));
+    const right: usize = @intFromFloat(@min(64, @round(column + footprint / 2)));
+    const top: usize = @intFromFloat(@max(0, @round(row - footprint / 2)));
+    const bottom: usize = @intFromFloat(@min(64, @round(row + footprint / 2)));
+    var alpha: usize = 0;
+    for (top..bottom) |line| {
+        for (tip[line * 64 + left .. line * 64 + right]) |value| alpha += value;
+    }
+    return @as(f64, @floatFromInt(alpha)) / @as(f64, @floatFromInt(255 * (right - left) * (bottom - top)));
+}
+
 fn segmentCoverage(point: Point, start: Point, end: Point, brush: Brush) f64 {
     const delta_x = end.horizontal - start.horizontal;
     const delta_y = (end.vertical - start.vertical) / brush.nib_aspect;
@@ -70,6 +89,12 @@ fn segmentCoverage(point: Point, start: Point, end: Point, brush: Brush) f64 {
     const radius = brush.diameter * pressure / 2;
     const residual_x = from_x - delta_x * fraction;
     const residual_y = from_y - delta_y * fraction;
+    if (brush.tip) |tip| {
+        const tip_scale = 32 / @max(0.5, radius);
+        const column = residual_x * tip_scale + 32;
+        const row = residual_y * tip_scale + 32;
+        return pressure * tipCoverage(tip, column, row, tip_scale);
+    }
     const distance = residual_x * residual_x + residual_y * residual_y;
     if (brush.pixelated) return if (distance <= radius * radius) pressure else 0;
     if (brush.hardness == 1) {
@@ -124,6 +149,14 @@ inline fn coverageAt(column: usize, row: usize, start: Point, end: Point, brush:
 pub fn stroke(surface: *Surface, points: []const Point, brush: Brush) !void {
     try brush.validate();
     if (points.len == 0) return;
+    if (brush.tip != null) {
+        var base = try surface.clone();
+        defer base.deinit();
+        var coverage_map = try StrokeCoverage.init(base);
+        defer coverage_map.deinit(surface.allocator);
+        _ = try coverage_map.append(surface, base, brush, points);
+        return;
+    }
     if (points.len > max_stroke_points) return error.TooManyPoints;
     var left = points[0].horizontal;
     var right = left;
@@ -168,6 +201,7 @@ pub const StrokeCoverage = struct {
     count: usize = 0,
     last: Point = undefined,
     dab: ?Rect = null,
+    to_stamp: f64 = 0,
 
     pub fn init(surface: Surface) !StrokeCoverage {
         const tiles = try surface.allocator.alloc(?*Tile, surface.tiles.len);
@@ -194,6 +228,33 @@ pub const StrokeCoverage = struct {
         if (points.len == 0) return null;
         const initial = self.count == 0;
         var dirty: ?Rect = null;
+        if (brush.tip != null) {
+            const step = @max(1, brush.diameter * @as(f64, @floatFromInt(brush.spacing)) / 100);
+            var start = if (initial) points[0] else self.last;
+            if (initial) {
+                try self.addSegment(target, base, brush, start, start, &dirty);
+                self.to_stamp = step;
+            }
+            for (points[if (initial) 1 else 0..]) |end| {
+                const dx = end.horizontal - start.horizontal;
+                const dy = end.vertical - start.vertical;
+                const distance = @sqrt(dx * dx + dy * dy);
+                while (self.to_stamp <= distance and distance > 0) : (self.to_stamp += step) {
+                    const fraction = self.to_stamp / distance;
+                    const stamp: Point = .{
+                        .horizontal = start.horizontal + dx * fraction,
+                        .vertical = start.vertical + dy * fraction,
+                        .pressure = start.pressure + (end.pressure - start.pressure) * fraction,
+                    };
+                    try self.addSegment(target, base, brush, stamp, stamp, &dirty);
+                }
+                self.to_stamp -= distance;
+                start = end;
+            }
+            self.count += points.len;
+            self.last = points[points.len - 1];
+            return dirty;
+        }
         if (self.count == 1) {
             const reset = try base.clone();
             target.deinit();

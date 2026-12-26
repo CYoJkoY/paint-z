@@ -1,0 +1,7 @@
+{
+  "name": "Velvet",
+  "plugin": "Sample brush",
+  "base": "soft",
+  "diameter": 48,
+  "barrel": "barrel.svg"
+}

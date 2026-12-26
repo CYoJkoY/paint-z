@@ -103,6 +103,70 @@ built-in rasterizer; it does not expose the canvas or replace the rasterizer.
 Coordinates are in document pixels. Pencil, eraser and shapes use their built-in
 behavior. A callback error cancels the active stroke.
 
+### Brush case presets
+
+Choose the brush in the tools panel. Use the arrows to browse three pens per
+page. The first two pages hold six built-ins. The loaded brush extension, if
+any, gets its own card before imported pens. Selecting a built-in bypasses
+the extension. The host still loads only one native brush descriptor at a
+time; multiple presets can use that same callback.
+
+Use the folder button to enter the path to a file or directory. Try
+[`lagoon.pzbrush`](../examples/brushes/lagoon.pzbrush) with its four sibling
+SVGs. Copy the folder, change the name and replace any of the parts:
+
+```json
+{
+  "name": "Lagoon",
+  "base": "soft",
+  "diameter": 36,
+  "spacing": 25,
+  "tip": "leaf.svg",
+  "nib": "nib.svg",
+  "grip": "grip.svg",
+  "barrel": "barrel.svg"
+}
+```
+
+- Only `name` is required (UTF-8, displayed name stored up to 96 bytes).
+  `base` is `round` (default), `soft` or `flat`. `diameter` is 1–255 pixels
+  (default 32). `spacing` is 1–1000 percent of diameter (default 20).
+- `tip` supplies the actual stamp instead of the analytic base shape. Use
+  a 64×64 image. Transparency supplies coverage; fully opaque images use
+  inverted luminance (black paints, white does not). A bad or empty stamp
+  invalidates the preset. Spacing applies only to stamps.
+- `nib`, `grip` and `barrel` affect the illustration only, from top to bottom.
+  Design each on a transparent 16×24 canvas. Missing, invalid or completely
+  transparent parts fall back individually to the host drawing. Images must
+  be sibling filenames, not paths or URLs. PNG and simple SVG shapes work;
+  SVG uses the native base-layer renderer, not a browser. Prefer SVG parts
+  when importing directories: standalone PNGs also count as brush tips.
+- To add a custom appearance to a Zig brush, set `plugin` to its exact ABI
+  descriptor name. Load the reference library as described above and import
+  [`velvet.pzbrush`](../examples/brushes/velvet.pzbrush) to try `Sample brush`
+  with a soft base and a custom barrel. Unmatched pens remain disabled.
+  Importing a preset never loads code. Distribute these data files separately
+  from the native plugin binary.
+
+**Compatibility.** Directory import scans regular files one level deep,
+skipping unrecognized files and identical pens. Plain tips receive default
+artwork. The importer extracts static coverage, not the original brush engine:
+
+| Input | What is read |
+| --- | --- |
+| PNG | Alpha or inverted luminance, as above |
+| GIMP GBR v1/v2 | Grayscale or RGBA alpha; v2 spacing |
+| GIMP GIH | Embedded GBR cells as separate pens, not an animated hose |
+| Photoshop ABR | Selected v1/v2 and v6.1/v6.2 `8BIMsamp` records, 8-bit raw or PackBits |
+
+ABR tests use synthetic records, not a survey of commercial libraries. Dynamic
+settings, computed brushes, color textures, Krita KPP and Procreate archives
+are not supported. Export a transparent PNG tip for unsupported presets.
+The case holds up to 256 imported pens. Limits: 32 MiB per file, 4096 pixels
+per side, 16 KiB per JSON preset and 256 KiB per SVG. Imported pens are cached
+as `brushes.pzb` beside `workspace.json`, not in `.pzset` backups. Keep your
+source presets for editing and sharing. Reimporting changed pens adds copies.
+
 ### Theme
 
 Request: `ThemeRequest { dark, high_contrast, reserved }`; boolean bytes must be

@@ -1,0 +1,10 @@
+{
+  "name": "Lagoon",
+  "base": "soft",
+  "diameter": 36,
+  "spacing": 25,
+  "tip": "leaf.svg",
+  "nib": "nib.svg",
+  "grip": "grip.svg",
+  "barrel": "barrel.svg"
+}

@@ -412,8 +412,9 @@ pub const Document = struct {
     pub fn removeLayer(self: *Document, index: usize) !void {
         if (index >= self.layers.items.len) return error.InvalidLayer;
         const frame = self.layers.items[index].frame;
-        var replacement: ?u32 = null;
-        for (self.layers.items, 0..) |layer, slot| if (slot != index and layer.frame == frame) {
+        const sibling = self.adjacentLayer(index, true) orelse self.adjacentLayer(index, false);
+        var replacement: ?u32 = if (sibling) |slot| self.layers.items[slot].id else null;
+        if (replacement == null) for (self.layers.items, 0..) |layer, slot| if (slot != index and layer.frame == frame) {
             replacement = layer.id;
             if (slot > index) break;
         };

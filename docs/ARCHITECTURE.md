@@ -16,11 +16,15 @@ default workspace is canvas-first, with a middle-button radial selector
 (default trigger; `Q` cycles middle, back and forward mouse buttons, `F8`
 opens a keyboard-driven wheel), compact tool/size/zoom/color HUD and
 edge-recalled management panels: left layers, right history, top tools, bottom
-document, plus the color panel via `C`. Hover previews dismiss after 220 ms;
+document, plus the color panel via `C`. The edges accept hover and the center
+of each edge accepts clicks without painting a handle. Hover previews dismiss after 220 ms;
 explicitly opened or pinned panels share non-overlapping columns when space
 permits, with the timeline below and the focused panel prioritized in compact
 windows. `F10` pins and `M` switches the workspace mode. The layer inspector
-and dock reuse a cached active-layer thumbnail. Native interface icons share one local SVG sprite
+caches up to four 32-pixel thumbnails in stack order around the active layer.
+Rows map to document indices, excluding other frames and collapsed children.
+Selection does not add history. A stroke refreshes just the active row, which
+the dock also uses. Native interface icons share one local SVG sprite
 (`src/native/icons.svg`). Each icon uses a 24 × 24 grid and explicit absolute
 `M`, `L`, `C` and `Z` commands with integer coordinates. `src/native/icons.zig`
 compiles the paths to segments for the Windows and X11 drawing backends. The
@@ -28,7 +32,8 @@ wheel adjusts freehand diameter over the workspace, using the same clamped
 value as the zoom-scaled preview. Only Ctrl+middle drag pans; arrows remain
 available for keyboard navigation. The wand (`W`) selects connected pixels
 (tolerance 24); `Ctrl+D` clears the mask. The UI uses `pz_selection_mask` for
-display only. The eyedropper (`I`) reads committed RGBA. Both tools default to
+display only: selected interiors retain their color, edges alternate black and
+white, and a violet overlay marks excluded pixels. The eyedropper (`I`) reads committed RGBA. Both tools default to
 the active layer; Ctrl samples the composite. Neither samples onion skin,
 checkerboard or selection feedback. The HUD does not yet expose tool-specific hardness/opacity, wand
 tolerance or gradient controls, and the native panels are
@@ -171,8 +176,14 @@ X11 adapter. `src/native/win32.h` contains the minimal platform declarations
 needed by the Zig implementation.
 
 The native application currently exposes a hard-edged pixel pencil with its own
-diameter and a brush with round, soft and flat tips plus direct, spline and
+diameter and a brush with analytic and sampled tips plus direct, spline and
 stabilized input, alongside eraser, line, rectangle, ellipse and fill tools.
+`src/native/brush_case.zig` separates pen artwork from coverage. The GUI sends
+the chosen 64×64 alpha mask through `pz_stroke_begin_tip`, which copies all
+4096 bytes into the stroke. `StrokeCoverage` carries the distance to the next
+stamp across input batches, with spacing in percent of diameter (minimum one
+pixel). Preview and commit use the same coverage, selection and undo path.
+See [brush case presets](PLUGINS.md#brush-case-presets) for import limits.
 Freehand previews composite the damaged image region before the stroke commits.
 The Windows adapter paints the first mark during the mouse-down event and
 reuses its DIB backbuffer between paints, reallocating it when the client size
