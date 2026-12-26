@@ -111,7 +111,7 @@ const Canvas = struct {
         var info: win.BITMAPINFO = std.mem.zeroes(win.BITMAPINFO);
         info.bmiHeader = .{ .biSize = @sizeOf(win.BITMAPINFOHEADER), .biWidth = @intCast(width), .biHeight = -@as(i32, @intCast(height)), .biPlanes = 1, .biBitCount = 32, .biCompression = win.BI_RGB, .biSizeImage = 0, .biXPelsPerMeter = 0, .biYPelsPerMeter = 0, .biClrUsed = 0, .biClrImportant = 0 };
         _ = win.SetStretchBltMode(self.dc, win.COLORONCOLOR);
-        _ = win.StretchDIBits(self.dc, left, top, @intFromFloat(@as(f64, @floatFromInt(width)) * zoom), @intFromFloat(@as(f64, @floatFromInt(height)) * zoom), 0, 0, @intCast(width), @intCast(height), pixels.ptr, &info, win.DIB_RGB_COLORS, win.SRCCOPY);
+        _ = win.StretchDIBits(self.dc, left, top, @max(1, @as(i32, @intFromFloat(@as(f64, @floatFromInt(width)) * zoom))), @max(1, @as(i32, @intFromFloat(@as(f64, @floatFromInt(height)) * zoom))), 0, 0, @intCast(width), @intCast(height), pixels.ptr, &info, win.DIB_RGB_COLORS, win.SRCCOPY);
     }
 };
 
@@ -222,6 +222,13 @@ pub fn run(app: anytype, smoke: bool) !void {
             _ = win.SendMessageW(window, win.WM_MOUSEMOVE, 1, end);
             _ = win.SendMessageW(window, win.WM_LBUTTONUP, 0, end);
             if (instance.dragging or !instance.dirty) return error.StrokeCommitSmokeFailed;
+            _ = win.SendMessageW(window, win.WM_RBUTTONDOWN, win.MK_RBUTTON, start);
+            _ = win.GdiFlush();
+            if (!instance.dragging or (pixels[index] & 0xffffff) != instance.other_color >> 8) return error.RightStrokePreviewFailed;
+            _ = win.SendMessageW(window, win.WM_LBUTTONUP, win.MK_RBUTTON, start);
+            if (!instance.dragging) return error.WrongButtonCommitted;
+            _ = win.SendMessageW(window, win.WM_RBUTTONUP, 0, end);
+            if (instance.dragging or win.GetCapture() == window) return error.RightStrokeCommitFailed;
         }
 
         fn procedure(window: win.HWND, message: win.UINT, wparam: win.WPARAM, lparam: win.LPARAM) callconv(.winapi) win.LRESULT {
@@ -303,7 +310,12 @@ pub fn run(app: anytype, smoke: bool) !void {
                 win.WM_LBUTTONUP => {
                     instance.up(coordinate(lparam, 0), coordinate(lparam, 16));
                 },
-                win.WM_RBUTTONDOWN => instance.rightClick(coordinate(lparam, 0), coordinate(lparam, 16)),
+                win.WM_RBUTTONDOWN => {
+                    const was_dragging = instance.dragging;
+                    instance.rightDown(wparam & win.MK_CONTROL != 0, coordinate(lparam, 0), coordinate(lparam, 16));
+                    present_stroke_start = !was_dragging and instance.dragging and instance.tool.freehand();
+                },
+                win.WM_RBUTTONUP => instance.buttonUp(true, coordinate(lparam, 0), coordinate(lparam, 16)),
                 win.WM_MBUTTONDOWN => instance.middleDown(wparam & win.MK_CONTROL != 0, coordinate(lparam, 0), coordinate(lparam, 16)),
                 win.WM_MBUTTONUP => instance.middleUp(wparam & win.MK_CONTROL != 0, coordinate(lparam, 0), coordinate(lparam, 16)),
                 win.WM_XBUTTONDOWN, win.WM_XBUTTONUP => {

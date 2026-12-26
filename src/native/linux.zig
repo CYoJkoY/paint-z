@@ -228,8 +228,8 @@ const Canvas = struct {
     pub fn image(self: Canvas, left: i32, top: i32, width: u32, height: u32, zoom: f64, pixels: []const u32) void {
         const start_x = @max(0, left);
         const start_y = @max(0, top);
-        const end_x = @min(self.width, left + @as(i32, @intFromFloat(@as(f64, @floatFromInt(width)) * zoom)));
-        const end_y = @min(self.height, top + @as(i32, @intFromFloat(@as(f64, @floatFromInt(height)) * zoom)));
+        const end_x = @min(self.width, left + @max(1, @as(i32, @intFromFloat(@as(f64, @floatFromInt(width)) * zoom))));
+        const end_y = @min(self.height, top + @max(1, @as(i32, @intFromFloat(@as(f64, @floatFromInt(height)) * zoom))));
         if (end_x <= start_x or end_y <= start_y) return;
         const columns: usize = @intCast(end_x - start_x);
         const rows: usize = @intCast(end_y - start_y);
@@ -302,6 +302,8 @@ pub fn run(app: anytype, smoke: bool) !void {
     defer if (font) |loaded| api.XFreeFontSet(display, loaded);
     var canvas: Canvas = .{ .api = &api, .display = display, .window = api.XCreatePixmap(display, window, 1100, 820, 24), .screen = screen, .gc = gc, .label_font = if (missing_count == 0) font else null };
     defer _ = api.XFreePixmap(display, canvas.window);
+    const smoke_events = [_][2]c_uint{ .{ 4, 1 }, .{ 5, 1 }, .{ 4, 3 }, .{ 5, 1 }, .{ 5, 3 } };
+    var smoke_step: usize = 0;
     while (!app.quit) {
         if (app.expirePanel()) canvas.render(app, window);
         if (app.panelDelay()) |delay| {
@@ -374,7 +376,7 @@ pub fn run(app: anytype, smoke: bool) !void {
             4 => switch (event.input.button) {
                 1 => if (app.dialog == .none) app.pointerDown(event.input.state & 4 != 0, event.input.x, event.input.y) else app.dialogClick(canvas, event.input.x, event.input.y),
                 2 => app.middleDown(event.input.state & 4 != 0, event.input.x, event.input.y),
-                3 => app.rightClick(event.input.x, event.input.y),
+                3 => app.rightDown(event.input.state & 4 != 0, event.input.x, event.input.y),
                 4, 5 => app.scroll(if (event.input.button == 4) 120 else -120, event.input.x, event.input.y),
                 8 => app.radialDown(.back, event.input.x, event.input.y),
                 9 => app.radialDown(.forward, event.input.x, event.input.y),
@@ -383,6 +385,7 @@ pub fn run(app: anytype, smoke: bool) !void {
             5 => switch (event.input.button) {
                 1 => app.up(event.input.x, event.input.y),
                 2 => app.middleUp(event.input.state & 4 != 0, event.input.x, event.input.y),
+                3 => app.buttonUp(true, event.input.x, event.input.y),
                 4, 5 => continue,
                 8 => app.radialUp(.back, event.input.x, event.input.y),
                 9 => app.radialUp(.forward, event.input.x, event.input.y),
@@ -409,6 +412,26 @@ pub fn run(app: anytype, smoke: bool) !void {
             else => {},
         }
         canvas.render(app, window);
-        if (smoke) return;
+        if (smoke) {
+            if (smoke_step == 0) {
+                if (app.dialog != .market) return error.MarketSmokeFailed;
+                app.key(27, false);
+            } else {
+                const button = smoke_events[smoke_step - 1];
+                const drawing = button[0] == 4 or smoke_step == 4;
+                if (app.dragging != drawing or app.stroke_right != (smoke_step >= 3)) return error.StrokeButtonFailed;
+                if (smoke_step == smoke_events.len) {
+                    if (!app.dirty or app.stroke_color != app.other_color) return error.StrokeCommitFailed;
+                    app.key('C', false);
+                    canvas.render(app, window);
+                    return;
+                }
+            }
+            const push = api.library.lookup(*const fn (*Display, *Event) callconv(.c) c_int, "XPutBackEvent") orelse return error.MissingX11Symbol;
+            const next = smoke_events[smoke_step];
+            event = .{ .input = .{ .kind = @intCast(next[0]), .serial = 0, .send = 1, .display = display, .window = window, .root = api.XRootWindow(display, screen), .subwindow = 0, .time = 0, .x = 550, .y = 410, .root_x = 550, .root_y = 410, .state = 0, .button = next[1], .same_screen = 1 } };
+            _ = push(display, &event);
+            smoke_step += 1;
+        }
     }
 }

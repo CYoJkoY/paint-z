@@ -17,6 +17,16 @@ int main(void) {
     pz_context *second = pz_create(8, 8);
     CHECK(first && second);
     CHECK(pz_width(first) == 32 && pz_height(first) == 24);
+    uint32_t width, height;
+    size_t preview_length = 0;
+    CHECK(pz_layer_thumbnail(first, 0, &width, &height));
+    CHECK(width == 32 && height == 24);
+    CHECK(pz_result(first, &preview_length) && preview_length == 32 * 24 * 4);
+    CHECK(pz_layer_thumbnail_sized(first, 0, 64, &width, &height));
+    CHECK(width == 64 && height == 48);
+    CHECK(pz_result(first, &preview_length) && preview_length == 64 * 48 * 4);
+    CHECK(!pz_layer_thumbnail_sized(first, 0, 0, &width, &height));
+    CHECK(!pz_layer_thumbnail_sized(first, 0, 257, &width, &height));
     CHECK(!pz_apply(first, NULL, 10, NULL, 0));
     CHECK(strcmp(pz_error(first), "NullPointer") == 0);
     CHECK(!command(first, "not json"));

@@ -92,9 +92,72 @@ pub const Disc = struct {
     }
 };
 
+pub const Mode = enum { rgb, hsv };
+
+pub const Channel = enum {
+    red,
+    green,
+    blue,
+    alpha,
+    hue,
+    saturation,
+    brightness,
+
+    pub fn list(mode: Mode) [4]Channel {
+        return if (mode == .rgb) .{ .red, .green, .blue, .alpha } else .{ .hue, .saturation, .brightness, .alpha };
+    }
+
+    pub fn limit(self: Channel) u32 {
+        return switch (self) {
+            .hue => 360,
+            .saturation, .brightness => 100,
+            else => 255,
+        };
+    }
+
+    fn shift(self: Channel) u5 {
+        return switch (self) {
+            .red => 24,
+            .green => 16,
+            .blue => 8,
+            .alpha => 0,
+            else => unreachable,
+        };
+    }
+
+    pub fn read(self: Channel, rgba: u32, hsv: Hsv) u32 {
+        const fraction = switch (self) {
+            .hue => hsv.hue,
+            .saturation => hsv.saturation,
+            .brightness => hsv.value,
+            else => return (rgba >> self.shift()) & 255,
+        };
+        return @intFromFloat(@round(fraction * number(@intCast(self.limit()))));
+    }
+
+    pub fn write(self: Channel, rgba: *u32, hsv: *Hsv, value: u32) void {
+        if (value > self.limit()) return;
+        const fraction = number(@intCast(value)) / number(@intCast(self.limit()));
+        switch (self) {
+            .hue => hsv.hue = fraction,
+            .saturation => hsv.saturation = fraction,
+            .brightness => hsv.value = fraction,
+            else => {
+                const offset = self.shift();
+                rgba.* = (rgba.* & ~(@as(u32, 255) << offset)) | (value << offset);
+                if (self != .alpha) hsv.* = Hsv.fromColor(rgba.*, hsv.*);
+                return;
+            },
+        }
+        rgba.* = hsv.rgb() << 8 | (rgba.* & 255);
+    }
+};
+
 pub const Value = struct {
     bounds: ui.Rect,
     hsv: Hsv,
+    channel: Channel = .brightness,
+    rgba: u32 = 0,
 
     pub fn at(self: Value, horizontal: f32) f32 {
         return std.math.clamp((horizontal - number(self.bounds.left + 5)) / number(self.bounds.width - 10), 0, 1);
@@ -102,20 +165,54 @@ pub const Value = struct {
 
     pub fn sample(self: Value, horizontal: f32, vertical: f32) ui.Paint {
         var hsv = self.hsv;
-        hsv.value = self.at(horizontal);
+        const fraction = self.at(horizontal);
+        var rgba = self.rgba;
+        const rgb = switch (self.channel) {
+            .brightness => blk: {
+                hsv.value = fraction;
+                break :blk hsv.rgb();
+            },
+            .hue => (Hsv{ .hue = fraction, .saturation = 1 }).rgb(),
+            .saturation => (Hsv{ .hue = hsv.hue, .saturation = fraction }).rgb(),
+            .alpha => ui.mix(if ((@as(u32, @intFromFloat(horizontal / 5)) + @as(u32, @intFromFloat(vertical / 5))) % 2 == 0) 0xeeeeee else 0x999999, rgba >> 8, fraction),
+            else => blk: {
+                const offset = self.channel.shift();
+                rgba = (rgba & ~(@as(u32, 255) << offset)) | (@as(u32, @intFromFloat(fraction * 255)) << offset);
+                break :blk rgba >> 8;
+            },
+        };
         const radius = number(self.bounds.height) / 2;
         const center = std.math.clamp(horizontal, number(self.bounds.left) + radius, number(self.bounds.right()) - radius);
         const dx = horizontal - center;
         const dy = vertical - number(self.bounds.top) - radius;
         const distance = @sqrt(dx * dx + dy * dy) - radius;
-        return .{ .rgb = ui.mix(ui.color.outline, hsv.rgb(), ui.coverage(distance + 1)), .alpha = ui.coverage(distance) };
+        return .{ .rgb = ui.mix(ui.color.outline, rgb, ui.coverage(distance + 1)), .alpha = ui.coverage(distance) };
     }
 
     pub fn marker(self: Value) ui.Rect {
-        const horizontal: i32 = @intFromFloat(@round(self.hsv.value * number(self.bounds.width - 10)));
+        const fraction = if (self.channel == .brightness) self.hsv.value else number(@intCast(self.channel.read(self.rgba, self.hsv))) / number(@intCast(self.channel.limit()));
+        const horizontal: i32 = @intFromFloat(@round(fraction * number(self.bounds.width - 10)));
         return .{ .left = self.bounds.left + horizontal, .top = self.bounds.top - 2, .width = 10, .height = self.bounds.height + 4 };
     }
 };
+
+test "HSV endpoints preserve hue through transparent gray and black" {
+    var rgba: u32 = 0;
+    var hsv = Hsv.fromColor(rgba, .{});
+    Channel.hue.write(&rgba, &hsv, 360);
+    Channel.saturation.write(&rgba, &hsv, 100);
+    Channel.brightness.write(&rgba, &hsv, 100);
+    try std.testing.expectEqual(0xff000000, rgba);
+    try std.testing.expectEqual(360, Channel.hue.read(rgba, hsv));
+    Channel.saturation.write(&rgba, &hsv, 0);
+    Channel.alpha.write(&rgba, &hsv, 255);
+    try std.testing.expectEqual(0xffffffff, rgba);
+    try std.testing.expectEqual(360, Channel.hue.read(rgba, hsv));
+    Channel.green.write(&rgba, &hsv, 0);
+    try std.testing.expectEqual(300, Channel.hue.read(rgba, hsv));
+    Channel.blue.write(&rgba, &hsv, 256);
+    try std.testing.expectEqual(0xff00ffff, rgba);
+}
 
 test "HEX accepts exact RGB or RGBA and rejects incomplete and non-hex values" {
     try std.testing.expectEqual(@as(?u32, 0x12ab34ff), parseHex("#12aB34"));
