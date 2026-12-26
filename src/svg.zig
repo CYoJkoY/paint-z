@@ -21,6 +21,8 @@ const View = struct {
     top: f64 = 0,
     sx: f64 = 1,
     sy: f64 = 1,
+    user_width: f64 = 0,
+    user_height: f64 = 0,
     end: usize = 0,
     empty: bool,
     overlay_supported: bool = true,
@@ -36,11 +38,15 @@ const View = struct {
         const height = geometry.number(root, "height", box[3]);
         if (!(width > 0 and width <= 32768 and height > 0 and height <= 32768)) return error.InvalidViewBox;
         var view = View{ .width = @intFromFloat(@ceil(width)), .height = @intFromFloat(@ceil(height)), .empty = root.empty };
+        view.user_width = width;
+        view.user_height = height;
         if (root.get("style")) |text| view.overlay_supported = geometry.InlineStyle.parse(text).overlay_safe;
         for ([_][]const u8{ "transform", "filter", "mask", "clip-path", "display", "visibility", "opacity" }) |key| {
             if (root.get(key) != null) view.overlay_supported = false;
         }
         if (root.get("viewBox") != null) {
+            view.user_width = box[2];
+            view.user_height = box[3];
             view.sx = width / box[2];
             view.sy = height / box[3];
             const aspect = root.get("preserveAspectRatio") orelse "xMidYMid meet";
@@ -126,10 +132,12 @@ const Frame = struct {
 };
 
 fn parse(allocator: Allocator, bytes: []const u8, hit: ?*geometry.Hit) !Parsed {
-    return parseLimited(allocator, bytes, hit, 32768, false);
+    return parseLimited(allocator, bytes, hit, 32768, .current);
 }
 
-fn parseLimited(allocator: Allocator, bytes: []const u8, hit: ?*geometry.Hit, max_side: u32, legacy: bool) !Parsed {
+const Preview = enum { current, flat, legacy };
+
+fn parseLimited(allocator: Allocator, bytes: []const u8, hit: ?*geometry.Hit, max_side: u32, preview: Preview) !Parsed {
     if (bytes.len > max_size) return error.FileTooLarge;
     try xml.validate(bytes);
     var arena = std.heap.ArenaAllocator.init(allocator);
@@ -152,7 +160,15 @@ fn parseLimited(allocator: Allocator, bytes: []const u8, hit: ?*geometry.Hit, ma
     defer for (stack[0..depth]) |*frame| {
         if (frame.isolated) |*surface| surface.deinit();
     };
-    const initial = geometry.Style{ .matrix = .{ .xx = view.sx, .yy = view.sy, .tx = -view.left * view.sx, .ty = -view.top * view.sy }, .legacy = legacy };
+    const gradients: geometry.Gradients = if (preview == .current and std.mem.indexOf(u8, text, "Gradient") != null)
+        try geometry.collectGradients(parser, .{ .horizontal = view.user_width, .vertical = view.user_height })
+    else
+        .empty;
+    const initial = geometry.Style{
+        .matrix = .{ .xx = view.sx, .yy = view.sy, .tx = -view.left * view.sx, .ty = -view.top * view.sy },
+        .legacy = preview == .legacy,
+        .gradients = if (gradients.count() > 0) &gradients else null,
+    };
     var overlay: ?struct { start: usize, end: usize } = null;
     var budget: usize = 200_000_000;
     var count: usize = 0;
@@ -229,19 +245,24 @@ pub fn decode(allocator: Allocator, bytes: []const u8) !Document {
 }
 
 pub fn decodeLimited(allocator: Allocator, bytes: []const u8, max_side: u32) !Document {
-    return (try parseLimited(allocator, bytes, null, max_side, false)).document;
+    return (try parseLimited(allocator, bytes, null, max_side, .current)).document;
 }
 
 fn checkBase(document: Document, parsed: Document) !void {
     const base = document.layers.items[0];
     if (base.id != document.vector.?.layer_id or !base.visible or base.mode != .normal or base.parent != null or base.group or base.opacity != 255 or base.offset_x != 0 or base.offset_y != 0 or base.frame != document.activeFrame() or document.width != parsed.width or document.height != parsed.height) return error.ModifiedSvgBase;
     if (samePreview(base.pixels, parsed.layers.items[0].pixels)) return;
-    var legacy = parseLimited(document.allocator, document.vector.?.bytes, null, 32768, true) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        else => return error.ModifiedSvgBase,
-    };
-    defer legacy.document.deinit();
-    if (!samePreview(base.pixels, legacy.document.layers.items[0].pixels)) return error.ModifiedSvgBase;
+    const source = document.vector.?.bytes;
+    for ([_]Preview{ .flat, .legacy }) |preview| {
+        if (preview == .flat and std.mem.indexOf(u8, source, "Gradient") == null) continue;
+        var old = parseLimited(document.allocator, source, null, 32768, preview) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => continue,
+        };
+        defer old.document.deinit();
+        if (samePreview(base.pixels, old.document.layers.items[0].pixels)) return;
+    }
+    return error.ModifiedSvgBase;
 }
 
 fn samePreview(base: Surface, original: Surface) bool {

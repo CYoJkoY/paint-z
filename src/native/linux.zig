@@ -1,6 +1,8 @@
 const std = @import("std");
 const Catalog = @import("localization.zig");
 const ui = @import("ui.zig");
+const input = @import("input.zig");
+const xinput = @import("xinput.zig");
 const Display = opaque {};
 const Visual = opaque {};
 const Image = opaque {};
@@ -9,6 +11,7 @@ const FontSet = *opaque {};
 const Window = c_ulong;
 const Event = extern union {
     kind: c_int,
+    cookie: xinput.Cookie,
     request: extern struct { kind: c_int, serial: c_ulong, send: c_int, display: *Display, owner: Window, requestor: Window, selection: c_ulong, target: c_ulong, property: c_ulong, time: c_ulong },
     property: extern struct { kind: c_int, serial: c_ulong, send: c_int, display: *Display, window: Window, atom: c_ulong, time: c_ulong, state: c_int },
     selection: extern struct { kind: c_int, serial: c_ulong, send: c_int, display: *Display, requestor: Window, selection: c_ulong, target: c_ulong, property: c_ulong, time: c_ulong },
@@ -343,6 +346,46 @@ fn checkImageClipboard(owner: *ImageClipboard, root: Window) !void {
     }
 }
 
+const Scaling = struct {
+    const Picture = c_ulong;
+    const Format = opaque {};
+    const Matrix = [3][3]i32;
+    format: *Format,
+    create: *const fn (*Display, Window, *Format, c_ulong, ?*anyopaque) callconv(.c) Picture,
+    release: *const fn (*Display, Picture) callconv(.c) void,
+    transform: *const fn (*Display, Picture, *const Matrix) callconv(.c) void,
+    filter: *const fn (*Display, Picture, [*:0]const u8, ?[*]i32, c_int) callconv(.c) void,
+    composite: *const fn (*Display, c_int, Picture, Picture, Picture, c_int, c_int, c_int, c_int, c_int, c_int, c_uint, c_uint) callconv(.c) void,
+
+    fn load(library: *std.DynLib, display: *Display, visual: *Visual) ?Scaling {
+        const version = library.lookup(*const fn (*Display, *c_int, *c_int) callconv(.c) c_int, "XRenderQueryVersion") orelse return null;
+        var major: c_int = 0;
+        var minor: c_int = 0;
+        if (version(display, &major, &minor) == 0 or (major == 0 and minor < 6)) return null;
+        const find = library.lookup(*const fn (*Display, *Visual) callconv(.c) ?*Format, "XRenderFindVisualFormat") orelse return null;
+        return .{
+            .format = find(display, visual) orelse return null,
+            .create = library.lookup(@FieldType(Scaling, "create"), "XRenderCreatePicture") orelse return null,
+            .release = library.lookup(@FieldType(Scaling, "release"), "XRenderFreePicture") orelse return null,
+            .transform = library.lookup(@FieldType(Scaling, "transform"), "XRenderSetPictureTransform") orelse return null,
+            .filter = library.lookup(@FieldType(Scaling, "filter"), "XRenderSetPictureFilter") orelse return null,
+            .composite = library.lookup(@FieldType(Scaling, "composite"), "XRenderComposite") orelse return null,
+        };
+    }
+
+    fn present(self: *const Scaling, canvas: Canvas, window: Window) void {
+        const display = canvas.display;
+        const source = self.create(display, canvas.window, self.format, 0, null);
+        defer self.release(display, source);
+        const destination = self.create(display, window, self.format, 0, null);
+        defer self.release(display, destination);
+        const ratio: i32 = @intCast((96 * 65536 + canvas.dpi / 2) / canvas.dpi);
+        self.transform(display, source, &.{ .{ ratio, 0, 0 }, .{ 0, ratio, 0 }, .{ 0, 0, 65536 } });
+        self.filter(display, source, "bilinear", null, 0);
+        self.composite(display, 1, source, 0, destination, 0, 0, 0, 0, 0, 0, @intCast(input.physical(canvas.width, canvas.dpi)), @intCast(input.physical(canvas.height, canvas.dpi)));
+    }
+};
+
 const Canvas = struct {
     api: *X11,
     display: *Display,
@@ -352,6 +395,12 @@ const Canvas = struct {
     screen: c_int,
     width: i32 = 1100,
     height: i32 = 820,
+    dpi: u32 = 96,
+    scaling: ?*const Scaling = null,
+
+    pub fn logical(self: Canvas, pixel: i32) i32 {
+        return input.logical(pixel, self.dpi);
+    }
 
     const Raster = struct {
         api: *X11,
@@ -450,7 +499,11 @@ const Canvas = struct {
 
     fn render(self: Canvas, app: anytype, window: Window) void {
         app.draw(self);
-        _ = self.api.XCopyArea(self.display, self.window, window, self.gc, 0, 0, @intCast(self.width), @intCast(self.height), 0, 0);
+        if (self.scaling) |scaling| {
+            scaling.present(self, window);
+        } else {
+            _ = self.api.XCopyArea(self.display, self.window, window, self.gc, 0, 0, @intCast(self.width), @intCast(self.height), 0, 0);
+        }
         _ = self.api.XSync(self.display, 0);
     }
 };
@@ -462,14 +515,48 @@ pub fn preferredLocale(environment: *const std.process.Environ.Map, _: []u8) []c
     return "en";
 }
 
+fn mouse(app: anytype, canvas: Canvas, kind: c_int, button: c_uint, control: bool, horizontal: i32, vertical: i32) bool {
+    switch (kind) {
+        4 => switch (button) {
+            1 => if (app.dialog == .none) app.pointerDown(control, horizontal, vertical) else app.dialogClick(canvas, horizontal, vertical),
+            2 => app.middleDown(control, horizontal, vertical),
+            3 => app.rightDown(control, horizontal, vertical),
+            4, 5 => app.scrollWithControl(control, if (button == 4) 120 else -120, horizontal, vertical),
+            8 => app.radialDown(.back, horizontal, vertical),
+            9 => app.radialDown(.forward, horizontal, vertical),
+            else => return false,
+        },
+        5 => switch (button) {
+            1 => app.up(horizontal, vertical),
+            2 => app.middleUp(control, horizontal, vertical),
+            3 => app.buttonUp(true, horizontal, vertical),
+            8 => app.radialUp(.back, horizontal, vertical),
+            9 => app.radialUp(.forward, horizontal, vertical),
+            else => return false,
+        },
+        6 => app.pointerMotion(control, horizontal, vertical),
+        else => return false,
+    }
+    return true;
+}
+
 pub fn run(app: anytype, smoke: bool) !void {
     var api = try X11.open();
     defer api.library.close();
+    var tablet = xinput.Input.open(&api.library);
+    defer if (tablet) |*device| device.library.close();
+    var render_library: ?std.DynLib = null;
+    defer if (render_library) |*library| library.close();
     const display = api.XOpenDisplay(null) orelse return error.NoX11Display;
     defer _ = api.XCloseDisplay(display);
     const screen = api.XDefaultScreen(display);
     if (api.XDefaultDepth(display, screen) != 24) return error.UnsupportedDisplayDepth;
-    const window = api.XCreateSimpleWindow(display, api.XRootWindow(display, screen), 0, 0, 1100, 820, 0, 0, ui.color.backdrop);
+    const resources = api.library.lookup(*const fn (*Display) callconv(.c) ?[*:0]const u8, "XResourceManagerString");
+    const requested = if (smoke) 144 else if (resources) |get| input.resourceDpi(std.mem.span(get(display) orelse "")) else 96;
+    if (requested > 96) render_library = std.DynLib.open("libXrender.so.1") catch null;
+    const scaling = if (render_library) |*library| Scaling.load(library, display, api.XDefaultVisual(display, screen)) else null;
+    const dpi: u32 = if (scaling != null) requested else 96;
+    const window = api.XCreateSimpleWindow(display, api.XRootWindow(display, screen), 0, 0, @intCast(input.physical(1100, dpi)), @intCast(input.physical(820, dpi)), 0, 0, ui.color.backdrop);
     if (window == 0) return error.CreateWindowFailed;
     defer _ = api.XDestroyWindow(display, window);
     const gc = api.XCreateGC(display, window, 0, null);
@@ -477,7 +564,7 @@ pub fn run(app: anytype, smoke: bool) !void {
     _ = api.XSetGraphicsExposures(display, gc, 0);
     var delete_atom = api.XInternAtom(display, "WM_DELETE_WINDOW", 0);
     _ = api.XSetWMProtocols(display, window, @ptrCast(&delete_atom), 1);
-    api.XSetWMNormalHints(display, window, &.{ .flags = 1 << 4, .min_width = ui.min_window_width, .min_height = ui.min_window_height });
+    api.XSetWMNormalHints(display, window, &.{ .flags = 1 << 4, .min_width = input.physical(ui.min_window_width, dpi), .min_height = input.physical(ui.min_window_height, dpi) });
     const legacy_title = comptime Catalog.english(.window_title) ++ "";
     _ = api.XStoreName(display, window, legacy_title);
     const title = app.text(.window_title);
@@ -490,7 +577,9 @@ pub fn run(app: anytype, smoke: bool) !void {
     const paste_property = api.XInternAtom(display, "PAINTZ_PASTE", 0);
     var pending_paste = false;
     _ = api.XChangeProperty(display, window, title_property, utf8_string, 8, 0, title.ptr, @intCast(title.len));
-    _ = api.XSelectInput(display, window, 1 | 2 | 4 | 8 | 32 | 64 | 32768 | 131072 | 2097152 | ImageClipboard.property_change);
+    const extended = if (tablet) |*device| device.select(&api, display, window) else false;
+    const core_pointer: c_long = if (extended) 0 else 4 | 8 | 64;
+    _ = api.XSelectInput(display, window, 1 | 2 | core_pointer | 32 | 32768 | 131072 | 2097152 | ImageClipboard.property_change);
     _ = api.XMapWindow(display, window);
     var missing: ?[*][*:0]u8 = null;
     var missing_count: c_int = 0;
@@ -520,6 +609,8 @@ pub fn run(app: anytype, smoke: bool) !void {
     };
     defer if (selected_font) |loaded| api.XFreeFontSet(display, loaded);
     var canvas: Canvas = .{ .api = &api, .display = display, .window = api.XCreatePixmap(display, window, 1100, 820, 24), .screen = screen, .gc = gc, .label_font = selected_font };
+    canvas.dpi = dpi;
+    canvas.scaling = if (scaling) |*renderer| renderer else null;
     defer _ = api.XFreePixmap(display, canvas.window);
     const smoke_events = [_][2]c_uint{ .{ 4, 1 }, .{ 5, 1 }, .{ 4, 3 }, .{ 5, 1 }, .{ 5, 3 }, .{ 4, 3 }, .{ 5, 3 } };
     var smoke_step: usize = 0;
@@ -613,32 +704,16 @@ pub fn run(app: anytype, smoke: bool) !void {
                 _ = api.XLookupString(&event, &characters, characters.len, &symbol, null);
                 if (symbol == 0xffe3 or symbol == 0xffe4) app.panning = false;
             },
-            4 => switch (event.input.button) {
-                1 => if (app.dialog == .none) app.pointerDown(event.input.state & 4 != 0, event.input.x, event.input.y) else app.dialogClick(canvas, event.input.x, event.input.y),
-                2 => app.middleDown(event.input.state & 4 != 0, event.input.x, event.input.y),
-                3 => app.rightDown(event.input.state & 4 != 0, event.input.x, event.input.y),
-                4, 5 => app.scrollWithControl(event.input.state & 4 != 0, if (event.input.button == 4) 120 else -120, event.input.x, event.input.y),
-                8 => app.radialDown(.back, event.input.x, event.input.y),
-                9 => app.radialDown(.forward, event.input.x, event.input.y),
-                else => {},
-            },
-            5 => switch (event.input.button) {
-                1 => app.up(event.input.x, event.input.y),
-                2 => app.middleUp(event.input.state & 4 != 0, event.input.x, event.input.y),
-                3 => app.buttonUp(true, event.input.x, event.input.y),
-                4, 5 => continue,
-                8 => app.radialUp(.back, event.input.x, event.input.y),
-                9 => app.radialUp(.forward, event.input.x, event.input.y),
-                else => {},
-            },
-            6 => {
-                app.pointerMotion(event.input.state & 4 != 0, event.input.x, event.input.y);
-            },
+            4, 5, 6 => if (!mouse(app, canvas, event.kind, if (event.kind == 6) 0 else event.input.button, event.input.state & 4 != 0, canvas.logical(event.input.x), canvas.logical(event.input.y))) continue,
+            35 => if (!extended or !tablet.?.dispatch(&event.cookie, app, canvas, mouse)) continue,
             8 => app.pointerLeft(),
-            10 => app.cancelStroke(),
+            10 => {
+                if (tablet) |*device| device.contact = null;
+                app.cancelStroke();
+            },
             22 => {
-                const width = @min(16000, event.configure.width);
-                const height = @min(16000, event.configure.height);
+                const width = @min(16000, canvas.logical(event.configure.width - 1) + 1);
+                const height = @min(16000, canvas.logical(event.configure.height - 1) + 1);
                 if (width == canvas.width and height == canvas.height) continue;
                 _ = api.XFreePixmap(display, canvas.window);
                 canvas.window = api.XCreatePixmap(display, window, @intCast(width), @intCast(height), 24);
@@ -673,6 +748,8 @@ pub fn run(app: anytype, smoke: bool) !void {
             const push = api.library.lookup(*const fn (*Display, *Event) callconv(.c) c_int, "XPutBackEvent") orelse return error.MissingX11Symbol;
             const next = smoke_events[smoke_step];
             event = .{ .input = .{ .kind = @intCast(next[0]), .serial = 0, .send = 1, .display = display, .window = window, .root = api.XRootWindow(display, screen), .subwindow = 0, .time = 0, .x = 550, .y = 410, .root_x = 550, .root_y = 410, .state = 0, .button = next[1], .same_screen = 1 } };
+            event.input.x = input.physical(event.input.x, dpi);
+            event.input.y = input.physical(event.input.y, dpi);
             _ = push(display, &event);
             smoke_step += 1;
         }
