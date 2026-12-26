@@ -45,8 +45,8 @@ installed `.so`. Each slot is optional; unset it to use the approved market
 plugin or the built-in behavior. The example changes the accent color and canvas margins, reduces
 pressure for the Soft brush, and provides a one-item wheel in immersive mode.
 
-Radial layouts use `RadialAction` from the Zig SDK; `wand = 10` and
-`eyedropper = 11` are available alongside the existing action IDs.
+Radial layouts use `RadialAction` from the Zig SDK. Use `tone = 12` for the
+tonal brush (left to lighten, right to darken).
 To test the encoder, use **Save As** with a path ending in `.y4m` and open the
 result with a Y4M-capable player. Give all animation frames the same duration
 for this example; it rejects variable timing. The example encodes grayscale
@@ -188,8 +188,9 @@ in place. An invalid response on resize uses zero insets.
 
 Request: a four-byte `u32` reserved request. Response: `RadialMenu` with 1–12
 items. Each item uses an action from `RadialAction` in the ABI: Brush (1),
-Eraser (2), Line (3), Rectangle (4), Ellipse (5), Fill (6), Undo (7), Colors (8)
-or Pencil (9). Set `icon_id` to `0` for the action's icon or to another ID in
+Eraser (2), Line (3), Rectangle (4), Ellipse (5), Fill (6), Undo (7), Colors (8),
+Pencil (9), Wand (10), Eyedropper (11) or Tone (12).
+Set `icon_id` to `0` for the action's icon or to another ID in
 the same list. Supply a 1–48 byte UTF-8 label. The workspace copies the menu
 at startup and uses its order for both pointer and keyboard selection. It
 unloads the library after copying the data.

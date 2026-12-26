@@ -26,9 +26,10 @@ const Tool = enum {
     fill,
     wand,
     eyedropper,
+    tone,
 
     pub fn freehand(self: Tool) bool {
-        return self == .brush or self == .pencil or self == .eraser;
+        return self == .brush or self == .pencil or self == .eraser or self == .tone;
     }
 };
 const brushes = @import("brush_case.zig");
@@ -58,6 +59,7 @@ const wheel = [_]struct { icon: icons.Icon, label: Key }{
     .{ .icon = .rectangle, .label = .wheel_rectangle },
     .{ .icon = .ellipse, .label = .wheel_ellipse },
     .{ .icon = .wand, .label = .tool_wand },
+    .{ .icon = .tone, .label = .wheel_tone },
     .{ .icon = .fill, .label = .wheel_fill },
     .{ .icon = .eyedropper, .label = .tool_eyedropper },
     .{ .icon = .undo, .label = .wheel_undo },
@@ -75,6 +77,7 @@ const tool_entries = [_]struct { tool: Tool, icon: icons.Icon, label: Key }{
     .{ .tool = .fill, .icon = .fill, .label = .tool_fill },
     .{ .tool = .wand, .icon = .wand, .label = .tool_wand },
     .{ .tool = .eyedropper, .icon = .eyedropper, .label = .tool_eyedropper },
+    .{ .tool = .tone, .icon = .tone, .label = .tool_tone },
 };
 const compact_toolbar_width = 590;
 const compact_status_width = 640;
@@ -88,8 +91,8 @@ const edge_gutter = 8;
 const edge_handle_length = 44;
 const brush_size_width = 110;
 const tool_row_step = 24;
-const tool_columns = 5;
-const tool_grid_height: i32 = ((tool_entries.len + tool_columns) / tool_columns) * tool_row_step;
+const tool_columns = 6;
+const tool_grid_height: i32 = ((tool_entries.len + 2 + tool_columns - 1) / tool_columns) * tool_row_step;
 const tool_header_height = 44;
 const Dialog = enum { none, market, open, save, export_gif, export_mp4, frame_duration, confirm_new, confirm_open, confirm_quit, import_palette, export_palette, import_settings, export_settings, unlock, encrypt, import_brushes };
 const Settings = struct {
@@ -254,6 +257,7 @@ const Action = union(enum) {
     panel: RecallPanel,
     tool: Tool,
     deselect,
+    auto_light,
     preset: Preset,
     pen: usize,
     pen_previous,
@@ -315,7 +319,8 @@ const Control = struct {
 };
 
 const Controls = struct {
-    entries: [36]Control = undefined,
+    const toolbar_capacity = 9 + studio_actions.len + tool_entries.len + palette.len;
+    entries: [toolbar_capacity]Control = undefined,
     count: usize = 0,
 
     fn add(self: *Controls, bounds: Rect, action: Action, label: ?Key, icon: icons.Icon) void {
@@ -1306,10 +1311,14 @@ pub const App = struct {
                     const column = @as(i32, @intCast(index % tool_columns)) * cell_width;
                     if (row + 22 <= body.height) controls.add(.{ .left = body.left + column, .top = body.top + row, .width = cell_width - 4, .height = 22 }, .{ .tool = entry.tool }, entry.label, entry.icon);
                 }
-                if (body.height >= tool_grid_height - 2) controls.add(.{ .left = body.left + (tool_columns - 1) * cell_width, .top = body.top + tool_grid_height - tool_row_step, .width = cell_width - 4, .height = 22 }, .deselect, .action_deselect, .deselect);
+                if (body.height >= tool_grid_height - 2) {
+                    const top = body.top + tool_grid_height - tool_row_step;
+                    controls.add(.{ .left = body.left + (tool_columns - 2) * cell_width, .top = top, .width = cell_width - 4, .height = 22 }, .auto_light, .action_auto_light, .auto_light);
+                    controls.add(.{ .left = body.left + (tool_columns - 1) * cell_width, .top = top, .width = cell_width - 4, .height = 22 }, .deselect, .action_deselect, .deselect);
+                }
                 if (body.width >= brush_size_width and body.height >= tool_grid_height + 30) {
                     controls.addBrushSize(body.left, body.top + tool_grid_height);
-                    if (self.tool == .brush) {
+                    if (self.tool == .brush or self.tool == .tone) {
                         const mode = path_modes[@backingInt(self.path_mode)];
                         controls.add(.{ .left = body.left + brush_size_width + 4, .top = body.top + tool_grid_height, .width = body.width - brush_size_width - 4, .height = 30 }, .cycle_path, mode.label, mode.icon);
                     }
@@ -2051,6 +2060,7 @@ pub const App = struct {
             },
             .tool => |tool| self.tool = tool,
             .deselect => self.command("{\"op\":\"select_none\"}"),
+            .auto_light => self.command("{\"op\":\"auto_light\"}"),
             .preset => |preset| {
                 self.preset = preset;
                 self.pen_index = null;
@@ -2283,6 +2293,7 @@ pub const App = struct {
         return switch (self.tool) {
             .pencil => api.PZ_PENCIL,
             .eraser => api.PZ_ERASER,
+            .tone => if (self.stroke_right) api.PZ_BURN else api.PZ_DODGE,
             .brush => switch (self.preset) {
                 .round => api.PZ_ROUND,
                 .soft => api.PZ_SOFT,
@@ -2422,7 +2433,7 @@ pub const App = struct {
         self.last_y = point.y;
         self.dragging = true;
         if (self.tool.freehand()) {
-            self.stroke_input_state = .{ .mode = if (self.tool == .brush) self.path_mode else .direct, .zoom = self.zoom };
+            self.stroke_input_state = .{ .mode = if (self.tool == .brush or self.tool == .tone) self.path_mode else .direct, .zoom = self.zoom };
             if (!self.check(self.beginStroke())) {
                 self.dragging = false;
                 return;
@@ -2938,6 +2949,7 @@ pub const App = struct {
                 'Z' => self.command("{\"op\":\"undo\"}"),
                 'Y' => self.command("{\"op\":\"redo\"}"),
                 'D' => self.activate(.deselect),
+                'U' => self.activate(.auto_light),
                 else => {},
             }
         } else switch (key_code) {
@@ -2950,6 +2962,7 @@ pub const App = struct {
             'F' => self.tool = .fill,
             'W' => self.tool = .wand,
             'I' => self.tool = .eyedropper,
+            'U' => self.tool = .tone,
             'T' => self.activate(.timeline),
             ' ' => if (self.timeline_open) self.activate(.playback),
             '[' => self.changeDiameter(-1),
@@ -3559,6 +3572,55 @@ test "native line commits the dragged endpoints in both directions" {
     try std.testing.expectEqualSlices(u32, drag.before, app.image);
 }
 
+test "automatic lighting, radial tone brush, live cancel and button ownership preserve paint colors" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.command("{\"op\":\"new\",\"width\":80,\"height\":80}");
+    app.command("{\"op\":\"rectangle\",\"horizontal\":10,\"vertical\":10,\"right\":70,\"bottom\":70,\"filled\":true,\"color\":\"#808080\"}");
+    app.showPersistentPanel(.tools);
+    try testClick(&app, app.panelControls(app.panelBounds()), .auto_light);
+    const bright = testPixel(&app, 10, 10);
+    try std.testing.expect(bright > 0x808080 and testPixel(&app, 69, 69) < 0x808080);
+    try std.testing.expectEqual(0x808080, testPixel(&app, 40, 40));
+    app.key('Z', true);
+    try std.testing.expectEqual(0x808080, testPixel(&app, 10, 10));
+    app.key('U', true);
+    try std.testing.expectEqual(bright, testPixel(&app, 10, 10));
+    try testClick(&app, app.panelControls(app.panelBounds()), .{ .tool = .tone });
+    try std.testing.expectEqual(Tool.tone, app.tool);
+    app.key(27, false);
+    app.key('O', false);
+    try std.testing.expectEqual(Tool.ellipse, app.tool);
+    app.key('U', false);
+    const sector = app.radialCurrent() orelse return error.MissingToneSector;
+    app.key('B', false);
+    app.radialDown(.middle, 300, 200);
+    const icon = app.radialFace().iconBounds(sector);
+    app.radialUp(.middle, icon.left + 12, icon.top + 12);
+    try std.testing.expectEqual(Tool.tone, app.tool);
+    const horizontal = app.imageLeft() + 40;
+    const vertical = app.imageTop() + 40;
+    app.setColor(0xff000000);
+    app.editColor(true);
+    app.setColor(0x00ff0080);
+    app.diameter = 16;
+    app.down(horizontal, vertical);
+    try std.testing.expectEqual(0xb2b2b2, testPixel(&app, 40, 40));
+    app.key(27, false);
+    try std.testing.expectEqual(0x808080, testPixel(&app, 40, 40));
+    app.rightDown(false, horizontal, vertical);
+    app.up(horizontal, vertical);
+    try std.testing.expect(app.dragging);
+    try std.testing.expectEqual(0x4e4e4e, testPixel(&app, 40, 40));
+    app.buttonUp(true, horizontal, vertical);
+    app.key('Z', true);
+    try std.testing.expectEqual(0x808080, testPixel(&app, 40, 40));
+    app.key('Y', true);
+    try std.testing.expectEqual(0x4e4e4e, testPixel(&app, 40, 40));
+    try std.testing.expectEqual(0xff000000, app.mouseColor(false));
+    try std.testing.expectEqual(0x00ff0080, app.mouseColor(true));
+}
+
 test "button owns its stroke regardless of editing target or other button releases" {
     var app = try App.init(std.testing.io);
     defer app.deinit();
@@ -3952,7 +4014,7 @@ test "pencil size stays independent while brush tip and path controls switch" {
     app.mode = .studio;
     app.panel = .tools;
     app.tool = .pencil;
-    try std.testing.expectEqual(@as(usize, 14), app.panelControls(app.panelBounds()).count);
+    try std.testing.expectEqual(@as(usize, 16), app.panelControls(app.panelBounds()).count);
     try testClick(&app, app.panelControls(app.panelBounds()), .larger);
     try std.testing.expectEqual(@as(f64, 2), app.pencil_diameter);
     try std.testing.expectEqual(@as(f64, 8), app.diameter);
@@ -4175,7 +4237,7 @@ test "window layout keeps all controls and hints apart at supported boundary siz
                         .layers => 19,
                         .document => 7,
                         .history => 4,
-                        .tools => 21,
+                        .tools => 23,
                         .colors => if (bounds.height < full_palette_height) 20 else 23,
                         .none => unreachable,
                     };

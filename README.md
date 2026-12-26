@@ -8,7 +8,9 @@ paint-z is a desktop painting app for Windows and Linux, written in Zig. Draw on
 
 - The pixel pencil and brush remember their sizes separately. Select the brush and open the brush case in Tools. Use the arrows to browse round, soft, flat, chisel, rake and spray tips. Choose direct, spline or stabilized strokes.
 - Click the folder in the brush case and enter a file or directory path to import PNG, GIMP GBR/GIH, supported Photoshop ABR sampled tips or `.pzbrush` presets. Plain tips get a default pen body. See [brush templates and format limits](docs/PLUGINS.md#brush-case-presets).
-- Scroll over the canvas to change the brush, pencil or eraser diameter. The cursor shows the new size. Hold `Ctrl` and drag with the middle button to pan. The middle button alone opens the radial menu by default.
+- Scroll over the canvas to change the brush, pencil, eraser or tonal brush diameter. The cursor shows the new size. Hold `Ctrl` and drag with the middle button to pan. The middle button alone opens the radial menu by default.
+- Click the sun in Tools or press `Ctrl+U` for **Auto Lighting**. It estimates relief from the active layer's silhouette and lightness, adding highlights toward the upper left and shading toward the lower right.
+- Choose the **Tonal Brush** (`U`) from Tools or the radial menu. Paint with the left button to lighten or the right to darken. Both lighting tools respect the selection and adjust lightness at a default strength of 100/255 without changing hue or alpha. `Esc` cancels a stroke; `Ctrl+Z` undoes an edit.
 - Choose the wand (`W`) or eyedropper (`I`) from Tools or the radial menu. Both sample the active layer, including transparent pixels. Hold `Ctrl` to sample the visible layers of the current frame together. `Ctrl+D` clears the selection.
 - The wand leaves selected pixels in their original colors, outlines them with black and white dashes, and tints the rest purple. This overlay is not exported.
 

@@ -35,6 +35,7 @@ pub const Brush = struct {
     hardness: f64 = 1,
     opacity: u8 = 255,
     erase: bool = false,
+    tone: ?Tone = null,
     selection: ?Rect = null,
     mask: ?*const @import("selection.zig").Selection = null,
     pixelated: bool = false,
@@ -43,6 +44,7 @@ pub const Brush = struct {
     spacing: u16 = 20,
 
     fn validate(self: Brush) !void {
+        if (self.tone) |tone| try validateStrength(tone.strength);
         if (self.tip != null and (self.spacing == 0 or self.spacing > 1000)) return error.InvalidBrush;
         if (!std.math.isFinite(self.diameter) or self.diameter <= 0 or self.diameter > 32768 or !std.math.isFinite(self.hardness) or self.hardness < 0 or self.hardness > 1 or !std.math.isFinite(self.nib_aspect) or self.nib_aspect <= 0 or self.nib_aspect > 1) return error.InvalidBrush;
     }
@@ -116,6 +118,7 @@ fn apply(surface: *Surface, horizontal: i32, vertical: i32, brush: Brush, covera
 }
 
 fn brushResult(original: Color, brush: Brush, opacity: u8) Color {
+    if (brush.tone) |tone| return tone.adjust(original, opacity);
     if (brush.erase) {
         var result = original;
         result.alpha = scale(result.alpha, 255 - @as(u32, scale(opacity, brush.color.alpha)));
@@ -876,39 +879,42 @@ pub fn cloneStamp(destination: *Surface, source: Surface, points: []const Point,
 
 pub const DodgeBurn = enum { dodge, burn };
 pub const DodgeBurnRange = enum { all, highlights, midtones, shadows };
+pub const lighting_strength = 100.0 / 255.0;
+
+fn validateStrength(strength: f64) !void {
+    if (!std.math.isFinite(strength) or strength < 0 or strength > 1) return error.InvalidStrength;
+}
+
+fn lightnessSum(color: Color) u16 {
+    return @as(u16, @max(color.red, color.green, color.blue)) + @min(color.red, color.green, color.blue);
+}
 
 /// Lighten (`dodge`) or darken (`burn`) the painted pixels while preserving
 /// their HSL hue and saturation, keeping alpha untouched. `strength` (0..1) is
 /// the fraction of remaining lightness toward white or black at full coverage.
 pub fn dodgeBurn(destination: *Surface, points: []const Point, mode: DodgeBurn, range: DodgeBurnRange, strength: f64, brush: Brush) !void {
-    try brush.validate();
-    if (!std.math.isFinite(strength) or strength < 0 or strength > 1) return error.InvalidStrength;
-    if (points.len == 0) return;
-    var coverage = try Surface.init(destination.allocator, destination.width, destination.height);
-    defer coverage.deinit();
-    var stencil = brush;
-    stencil.color = .white;
-    stencil.erase = false;
-    try stroke(&coverage, points, stencil);
-    for (0..destination.height) |row| for (0..destination.width) |column| {
-        const horizontal: i32 = @intCast(column);
-        const vertical: i32 = @intCast(row);
-        const weight = coverage.get(horizontal, vertical).alpha;
-        if (weight == 0) continue;
-        const original = destination.get(horizontal, vertical);
-        if (original.alpha == 0) continue;
-        // Paint.NET classifies shadows/midtones/highlights by HSL lightness
-        // (the midpoint of the max and min channels), not perceptual luminance.
-        const lightness = (@as(f64, @floatFromInt(@max(original.red, @max(original.green, original.blue)))) + @as(f64, @floatFromInt(@min(original.red, @min(original.green, original.blue))))) / 510;
-        const tonal_weight = switch (range) {
+    var tonal = brush;
+    tonal.tone = .{ .mode = mode, .range = range, .strength = strength };
+    try stroke(destination, points, tonal);
+}
+
+pub const Tone = struct {
+    mode: DodgeBurn,
+    range: DodgeBurnRange = .all,
+    strength: f64 = lighting_strength,
+
+    fn adjust(self: Tone, original: Color, weight: u8) Color {
+        if (weight == 0 or original.alpha == 0) return original;
+        const lightness = @as(f64, @floatFromInt(lightnessSum(original))) / 510;
+        const tonal_weight = switch (self.range) {
             .all => 1,
             .shadows => 1 - smoothstep(0.18, 0.55, lightness),
             .midtones => smoothstep(0.12, 0.42, lightness) * (1 - smoothstep(0.58, 0.88, lightness)),
             .highlights => smoothstep(0.45, 0.82, lightness),
         };
-        const amount = strength * @as(f64, @floatFromInt(weight)) / 255 * tonal_weight;
-        if (amount == 0) continue;
-        const target = if (mode == .dodge) lightness + (1 - lightness) * amount else lightness * (1 - amount);
+        const amount = self.strength * @as(f64, @floatFromInt(weight)) / 255 * tonal_weight;
+        if (amount == 0) return original;
+        const target = if (self.mode == .dodge) lightness + (1 - lightness) * amount else lightness * (1 - amount);
         const envelope = 1 - @abs(2 * lightness - 1);
         const chroma_scale = if (envelope == 0) 0 else (1 - @abs(2 * target - 1)) / envelope;
         var shaded = original;
@@ -917,8 +923,66 @@ pub fn dodgeBurn(destination: *Surface, points: []const Point, mode: DodgeBurn, 
             const adjusted = 255 * target + (channel - 255 * lightness) * chroma_scale;
             @field(shaded, field) = @intFromFloat(@round(std.math.clamp(adjusted, 0, 255)));
         }
-        try destination.set(horizontal, vertical, shaded);
-    };
+        return shaded;
+    }
+};
+
+const ReliefWindow = struct {
+    sum: i64 = 0,
+    slope: i64 = 0,
+
+    fn slide(self: *ReliefWindow, radius: i32, leaving: i64, entering: i64) void {
+        self.slope += (radius + 1) * leaving + radius * entering - self.sum;
+        self.sum += entering - leaving;
+    }
+};
+
+fn relief(color: Color) i64 {
+    return @as(i64, color.alpha) * (1530 + lightnessSum(color));
+}
+
+pub fn autoLight(destination: *Surface, mask: ?*const @import("selection.zig").Selection, strength: f64) !bool {
+    try validateStrength(strength);
+    if (strength == 0) return false;
+    var source = try destination.clone();
+    defer source.deinit();
+    const radius: i32 = @intCast(std.math.clamp(@min(source.width, source.height) / 24, 2, 48));
+    const side: i64 = 2 * radius + 1;
+    const peak = @divExact(side * (side * side - 1), 6) * relief(.white);
+    const factor = strength / @as(f64, @floatFromInt(peak));
+    const columns = try source.allocator.alloc(ReliefWindow, source.width);
+    defer source.allocator.free(columns);
+    @memset(columns, .{});
+    var changed = false;
+    var vertical = -radius;
+    while (vertical < source.height) : (vertical += 1) {
+        for (columns, 0..) |*column, index| {
+            const horizontal: i32 = @intCast(index);
+            column.slide(radius, relief(source.get(horizontal, vertical - radius - 1)), relief(source.get(horizontal, vertical + radius)));
+        }
+        if (vertical < 0) continue;
+        var window: ReliefWindow = .{};
+        var horizontal = -radius;
+        while (horizontal < source.width) : (horizontal += 1) {
+            const leaving: ReliefWindow = if (horizontal > radius) columns[@intCast(horizontal - radius - 1)] else .{};
+            const entering: ReliefWindow = if (horizontal + radius < source.width) columns[@intCast(horizontal + radius)] else .{};
+            window.slide(radius, leaving.sum, entering.sum);
+            window.slope += entering.slope - leaving.slope;
+            if (horizontal < 0 or window.slope == 0) continue;
+            const original = source.get(horizontal, vertical);
+            if (original.alpha == 0) continue;
+            const weight = if (mask) |selection| selection.coverage(horizontal, vertical) else 255;
+            const tone: Tone = .{
+                .mode = if (window.slope > 0) .dodge else .burn,
+                .strength = factor * @as(f64, @floatFromInt(@abs(window.slope))),
+            };
+            const result = tone.adjust(original, weight);
+            if (result.eql(original)) continue;
+            try destination.setChanged(horizontal, vertical, result);
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 fn smoothstep(edge0: f64, edge1: f64, value: f64) f64 {
@@ -1545,6 +1609,67 @@ test "stroke uses per-sample pressure and retouch tools alter only painted pixel
     try std.testing.expect(!surface.get(12, 6).eql(before));
     try std.testing.expect(surface.get(0, 0).eql(untouched));
 }
+test "automatic lighting matches the directional relief kernel across tiles and a soft selection" {
+    const Selection = @import("selection.zig").Selection;
+    var source = try Surface.init(std.testing.allocator, 39, 14);
+    defer source.deinit();
+    var selection = try Selection.init(std.testing.allocator, source.width, source.height);
+    defer selection.deinit();
+    for (0..source.height) |row| for (0..source.width) |column| {
+        const horizontal: i32 = @intCast(column);
+        const vertical: i32 = @intCast(row);
+        const color = Color.rgba(@intCast(column * 6), 60, 127, if (column < row or column == 32) 0 else if (row < 5) 150 else 255);
+        try source.set(horizontal, vertical, color);
+        if (row != 7) try selection.mask.set(horizontal, vertical, .{ .alpha = if (column < 16) 128 else 255 });
+    };
+    var result = try source.clone();
+    defer result.deinit();
+    try std.testing.expectError(error.InvalidStrength, autoLight(&result, null, std.math.nan(f64)));
+    try std.testing.expect(!try autoLight(&result, null, 0));
+    try std.testing.expect(try autoLight(&result, &selection, lighting_strength));
+    for (0..source.height) |row| for (0..source.width) |column| {
+        const horizontal: i32 = @intCast(column);
+        const vertical: i32 = @intCast(row);
+        var slope: i64 = 0;
+        for (0..5) |offset_y| for (0..5) |offset_x| {
+            const delta_x = @as(i32, @intCast(offset_x)) - 2;
+            const delta_y = @as(i32, @intCast(offset_y)) - 2;
+            slope += (delta_x + delta_y) * relief(source.get(horizontal + delta_x, vertical + delta_y));
+        };
+        const tone: Tone = .{
+            .mode = if (slope > 0) .dodge else .burn,
+            .strength = lighting_strength * @as(f64, @floatFromInt(@abs(slope))) / (20 * 2040 * 255),
+        };
+        const original = source.get(horizontal, vertical);
+        const actual = result.get(horizontal, vertical);
+        try std.testing.expectEqual(tone.adjust(original, selection.coverage(horizontal, vertical)), actual);
+        try std.testing.expectEqual(original.alpha, actual.alpha);
+    };
+    try std.testing.expect(result.get(10, 0).green > source.get(10, 0).green);
+    try std.testing.expect(result.get(38, 13).green < source.get(38, 13).green);
+    try std.testing.expect(result.get(25, 8).red > source.get(25, 8).red);
+}
+
+test "live tone uses peak coverage once and preserves alpha and hidden RGB" {
+    var base = try Surface.init(std.testing.allocator, 8, 5);
+    defer base.deinit();
+    try base.set(2, 2, Color.rgba(0, 0, 0, 128));
+    try base.set(3, 2, Color.rgba(8, 9, 10, 0));
+    try base.set(4, 2, .white);
+    for ([_]DodgeBurn{ .dodge, .burn }) |mode| {
+        var target = try base.clone();
+        defer target.deinit();
+        var coverage = try StrokeCoverage.init(base);
+        defer coverage.deinit(std.testing.allocator);
+        const brush: Brush = .{ .tone = .{ .mode = mode }, .hardness = 0.15, .diameter = 8 };
+        const point: Point = .{ .horizontal = if (mode == .dodge) 2.5 else 4.5, .vertical = 2.5 };
+        for (0..4) |_| _ = try coverage.append(&target, base, brush, &.{point});
+        try std.testing.expectEqual(base.get(3, 2), target.get(3, 2));
+        try std.testing.expectEqual(if (mode == .dodge) Color.rgba(100, 100, 100, 128) else base.get(2, 2), target.get(2, 2));
+        try std.testing.expectEqual(if (mode == .burn) Color.rgba(155, 155, 155, 255) else base.get(4, 2), target.get(4, 2));
+    }
+}
+
 test "dodge and burn change lightness only under the brush" {
     var surface = try Surface.init(std.testing.allocator, 16, 8);
     defer surface.deinit();

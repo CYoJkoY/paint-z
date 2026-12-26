@@ -45,7 +45,7 @@ const Stroke = struct {
     }
 };
 
-const StrokeStyle = enum(c_int) { round, soft, flat, pencil, eraser };
+const StrokeStyle = enum(c_int) { round, soft, flat, pencil, eraser, dodge, burn };
 const StrokeSample = extern struct { horizontal: f64, vertical: f64, pressure: f64 };
 const StrokeRegion = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
 
@@ -259,6 +259,8 @@ fn startStroke(self: *Context, rgba: u32, diameter: f64, style: StrokeStyle) !St
     var edit = try self.session.editor.begin(switch (style) {
         .pencil => "pencil",
         .eraser => "erase",
+        .dodge => "dodge",
+        .burn => "burn",
         else => "stroke",
     });
     errdefer edit.deinit();
@@ -277,7 +279,12 @@ fn startStroke(self: *Context, rgba: u32, diameter: f64, style: StrokeStyle) !St
         .brush = .{
             .color = .{ .red = @truncate(rgba >> 24), .green = @truncate(rgba >> 16), .blue = @truncate(rgba >> 8), .alpha = @truncate(rgba) },
             .diameter = diameter,
-            .hardness = if (style == .soft) 0.15 else 1,
+            .hardness = if (style == .soft or style == .dodge or style == .burn) 0.15 else 1,
+            .tone = switch (style) {
+                .dodge => .{ .mode = .dodge },
+                .burn => .{ .mode = .burn },
+                else => null,
+            },
             .nib_aspect = if (style == .flat) 0.4 else 1,
             .erase = style == .eraser,
             .pixelated = style == .pencil,

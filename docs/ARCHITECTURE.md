@@ -191,6 +191,20 @@ reuses its DIB backbuffer between paints, reallocating it when the client size
 changes. Shared interaction state and document mutations belong in Zig modules
 that can be tested without a window system.
 
+`auto_light` (`Ctrl+U`) estimates 2D relief from the active layer's alpha
+multiplied by `(3 + HSL lightness) / 4`. It reads a copy-on-write snapshot
+and computes a diagonal first moment over a square neighborhood. Sliding
+column and row sums take O(width × height) time and O(width) scratch space.
+The sign selects dodge or burn under an upper-left light. Selection coverage
+in layer coordinates scales the adjustment, not the relief, so selection
+edges do not cast shadows. An unchanged result creates no history entry.
+
+The tonal brush (`U`) uses `PZ_DODGE` on left press and `PZ_BURN` on right
+press. It uses peak coverage against the original pixels for the entire
+stroke, not repeated blending per pointer event. Both tools move HSL lightness
+toward white or black at a default strength of 100/255, preserving hue,
+saturation and alpha. Neither uses the paint color as a tint.
+
 The color editor keeps two RGBA values with independent HSV state. Switching
 RGB/HSV changes the controls without converting the stored color. Both modes
 edit the same alpha byte. A stroke captures its button and color at press time;

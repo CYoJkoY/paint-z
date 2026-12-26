@@ -70,6 +70,17 @@ int main(void) {
     CHECK(pz_stroke_begin_styled(first, 0x000000ff, 3, PZ_PENCIL));
     CHECK(pz_stroke_point(first, 18, 12, 1));
     CHECK(pz_stroke_end(first, 0));
+    CHECK(PZ_ERASER == 4 && PZ_DODGE == 5 && PZ_BURN == 6);
+    CHECK(pz_stroke_begin_styled(first, 0, 8, PZ_DODGE));
+    CHECK(pz_stroke_point(first, 10.5, 5.5, 1));
+    CHECK(pz_render(first));
+    CHECK(pz_result(first, &length)[(5 * 32 + 10) * 4 + 1] == 100);
+    CHECK(pz_stroke_end(first, 0));
+    CHECK(pz_stroke_begin_styled(first, 0, 8, PZ_BURN));
+    CHECK(pz_stroke_point(first, 10.5, 5.5, 1));
+    CHECK(pz_render(first));
+    CHECK(pz_result(first, &length)[(5 * 32 + 10) * 4] == 155);
+    CHECK(pz_stroke_end(first, 0));
     CHECK(!pz_stroke_begin_styled(first, 0, 3, 99));
     CHECK(pz_stroke_begin(first, 0x00ff00ff, 5, 0));
     CHECK(pz_stroke_point(first, 10, 10, 0.5));
