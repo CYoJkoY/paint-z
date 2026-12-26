@@ -1,45 +1,62 @@
 # paint-z
 
-paint-z 是一款用 Zig 构建的 Windows 和 Linux 桌面绘画软件，适合绘制和编辑分层位图、制作逐帧动画，以及在不同图像格式之间转换。除了桌面界面，也提供命令行和用于集成的 C 接口。
+English · [简体中文](README.zh-CN.md)
 
-## 主要功能
+paint-z is a desktop painting app for Windows and Linux, written in Zig. Draw on layers, make frame-by-frame animations, and convert images between formats. A command-line tool and a C API are also available.
 
-- 像素铅笔和画笔各自保留笔径。选择画笔后，在工具面板的笔袋里点击选笔，用左右箭头切换圆头、软头、扁头、斜锋、排刷和喷点；支持样条和平稳运笔。
-- 点击笔袋的文件夹按钮，输入文件或目录路径即可批量导入 PNG、GIMP GBR/GIH、部分 Photoshop ABR 采样笔尖或 `.pzbrush`。普通笔尖自动配上默认笔身；参见[笔身模板和格式限制](docs/PLUGINS.md#brush-case-presets)。
-- 在画布上滚动滚轮调节画笔、铅笔或橡皮的直径，预览圈同步变化。按住 `Ctrl` 拖动鼠标中键平移画布，单独按中键默认打开轮盘。
-- 从轮盘或工具面板选择魔棒（`W`）和取色器（`I`）。两者默认采样当前图层（包括透明像素），按住 `Ctrl` 单击则采样当前帧的可见图层合成结果。`Ctrl+D` 取消选区。
-- 魔棒选区保留原色，黑白虚线勾边，未选部分覆以紫色遮罩。遮罩不会出现在导出图片中。
-- 图层面板同时列出多层的名称、缩略图和可见状态。点选一行即可切换，点击垃圾桶删除当前层，`Ctrl+Z` 撤销。当帧最后一层不能删除；合并组需先拆分，再删除其中的图层。
-- 沉浸模式下靠近窗口左、右、上、下边缘，分别呼出图层、历史、工具和文档面板，边缘不再常驻小条。按 `C` 调色。宽度足够时多个面板可与时间轴同时显示；时间轴支持添加、复制、播放动画帧和洋葱皮。
-- 调色面板支持 HEX 输入；打开「常用色」可添加、移除和翻页浏览，并导入或导出 `.hex` 色板（保留透明度）。界面语言由 CSV 单独生成，运行时只加载选中的语言包。
+## Painting
 
-## 文件格式
+- The pixel pencil and brush remember their sizes separately. Select the brush and open the brush case in Tools. Use the arrows to browse round, soft, flat, chisel, rake and spray tips. Choose direct, spline or stabilized strokes.
+- Click the folder in the brush case and enter a file or directory path to import PNG, GIMP GBR/GIH, supported Photoshop ABR sampled tips or `.pzbrush` presets. Plain tips get a default pen body. See [brush templates and format limits](docs/PLUGINS.md#brush-case-presets).
+- Scroll over the canvas to change the brush, pencil or eraser diameter. The cursor shows the new size. Hold `Ctrl` and drag with the middle button to pan. The middle button alone opens the radial menu by default.
+- Choose the wand (`W`) or eyedropper (`I`) from Tools or the radial menu. Both sample the active layer, including transparent pixels. Hold `Ctrl` to sample the visible layers of the current frame together. `Ctrl+D` clears the selection.
+- The wand leaves selected pixels in their original colors, outlines them with black and white dashes, and tints the rest purple. This overlay is not exported.
 
-| 格式 | 导入 | 导出 |
+## Colors
+
+Press `C` and select **L** or **R** to edit the left or right mouse color. On the canvas, use either button to paint, fill or pick a color for that button. You don't have to switch slots first.
+
+- Switch between **RGB** (0–255 per channel) and **HSV** (hue 0–360°, saturation and value 0–100%). Both modes have an **A** slider for alpha, from 0 (transparent) to 255 (opaque).
+- Drag a slider or click its value, type a number and press `Enter`. You can also use the color wheel or enter `#RRGGBB` or `#RRGGBBAA`. In a compact window, select **HEX** to return to the wheel and hex field.
+- Open Favorites to add, remove or browse swatches. Import and export `.hex` palettes with alpha intact.
+
+## Layers and animation
+
+In immersive mode, move to the left edge for Layers, right for History, top for Tools or bottom for Document. There are no permanent edge handles. Wider windows can show multiple panels alongside the timeline.
+
+Layers shows up to four previews per page. Thumbnails use a 64-pixel long edge and account for pixel coverage and opacity when shrinking fine strokes. Use the header arrows to browse without changing the active layer. Click a preview or name to select it directly. Click the trash button to delete the active layer and `Ctrl+Z` to undo. You can't delete the last layer of a frame. Split a joined group before deleting its members.
+
+Use the timeline to add, duplicate and play frames, or turn on onion skinning. paint-z does not edit video clips or audio tracks.
+
+## File formats
+
+| Format | Import | Export |
 | --- | --- | --- |
-| PZDOC | 图层、帧和编辑数据 | 保留项目结构，推荐作为工作文件 |
-| OpenRaster（ORA）、Paint.NET（PDN）、Photoshop（PSD） | 支持部分图层和属性 | 导出当前帧；不保证目标软件的所有特性往返保留 |
-| PNG、JPEG、BMP、TGA、PPM、WebP、DDS、TIFF | 静态位图；WebP 支持无损模式，DDS 和 TIFF 支持部分变体 | 静态位图；多帧项目导出当前帧 |
-| GIF | 动画帧与帧时长 | 循环逐帧动画 |
-| MP4 | 不支持 | 桌面端通过 FFmpeg 导出动画 |
-| SVG | 保留原始矢量结构并预览常见图形 | 未编辑时原样保存；可修改基础形状的填色、叠加绘画；位图以嵌入 PNG 导出 |
+| PZDOC | Layers, frames and editing data | Preserves project structure. Recommended for work in progress. |
+| OpenRaster (ORA), Paint.NET (PDN), Photoshop (PSD) | A subset of layers and properties | Current frame. Some application-specific features may not survive a round trip. |
+| PNG, JPEG, BMP, TGA, PPM, WebP, DDS, TIFF | Still images, including lossless WebP and selected DDS and TIFF variants | Still image of the current frame |
+| GIF | Animation frames and timing | Looping animation |
+| MP4 | Not supported | Animation via FFmpeg in the desktop app |
+| SVG | Preserves source structure and previews common shapes | Unedited files pass through unchanged. Supports basic fill edits and painted overlays. Raster content is embedded as PNG. |
 
-打开 SVG 后，选择 `SVG` 图层并用填充工具（`F`）点击形状，可修改其填色；在 `Paint` 图层自由绘制。保存为 `.svg` 时，原始形状仍是矢量，笔刷内容作为透明 PNG 叠加；用 `.pzdoc` 保留可编辑图层。渐变、文本和其他复杂元素可保留源码，但预览未必完整；不支持完整矢量节点编辑、自动矢量化或外链资源。paint-z 不是视频编辑器，不提供视频剪辑或音轨编辑。
+To change a shape's fill, select the `SVG` layer and click the shape with Fill (`F`). Draw on the `Paint` layer. When saved as `.svg`, the original shapes stay vector and brushwork appears as a transparent PNG overlay. Save a `.pzdoc` to keep the layers editable. Gradients, text and other complex elements may survive in the source without a complete preview. Full node editing, automatic vectorization and external resources are not supported.
 
-## 设置与备份
+## Settings and backups
 
-工作区偏好会在正常退出时保存。通过文档面板的「导出设置」和「导入设置」使用 `.pzset` 备份布局、画笔、轮盘触发方式、时间轴和常用色等。备份需要单独的口令，不包含 GitHub Token、插件文件或绘画项目。丢失口令后无法通过软件恢复备份；安全依赖口令，而不是隐藏加密方式。
+Workspace preferences are saved on normal exit. Use **Export settings** and **Import settings** in Document to back up the layout, brushes, both mouse colors, color mode, radial trigger, timeline and favorites in a `.pzset` file. Backups use a separate passphrase and exclude GitHub tokens, plugin files and artwork. Choose a strong passphrase and keep it safe: the app can't recover a lost one.
 
-## 插件
+Interface translations are built from CSV into separate language packs. Only the selected language is loaded at runtime.
 
-从顶部工具栏打开**插件市场**，搜索、安装、更新或卸载 Zig 原生笔刷、主题、画布布局、轮盘和视频编码器。先安装 GitHub CLI，运行 `gh auth login`，或在「令牌」页键入或粘贴 Token 并按回车保存。常规长度的 Token 只显示首尾各四个字符。Token 由系统凭据库保存，重启后自动读入；Linux 需要 `secret-tool` 和可用的 Secret Service。该页也可查询 GitHub 实际剩余搜索额度。
+## Plugins
 
-下载后默认停用。在「已安装」中核对来源，确认信任并重启后才会运行。原生插件在进程内执行，没有沙箱。参阅[插件开发指南](docs/PLUGINS.md)了解发布包、存储目录和版本还原。`paint-z plugin-market` 只列出仓库；`paint-z plugin-effect <输入> <输出> <插件路径>` 对活动图层应用本地效果插件。
+Open the **Plugin Marketplace** from the top toolbar to find, install, update or remove native Zig brushes, themes, canvas layouts, radial menus and video encoders. Install GitHub CLI, then run `gh auth login` or type or paste a token on the Token tab and press `Enter`. The tab shows the remaining GitHub search quota and masks all but the first and last four characters of normal-length tokens. Tokens are stored in the system credential store and reloaded at startup. Linux requires `secret-tool` and a running Secret Service.
 
-部分 Paint.NET 经典效果和 FileType 插件可通过独立的 Windows .NET 桥接运行。托管 DLL 不能当作原生效果插件加载。插件 ABI、所有权、安全边界和 GUI 接入边界见[原生 Zig 插件指南](docs/PLUGINS.md)。
+Newly downloaded plugins are disabled by default. Check the source under Installed, mark the plugin as trusted and restart to run it. Native plugins run in-process without a sandbox. The [plugin guide](docs/PLUGINS.md) covers packaging, storage, rollback, the ABI, ownership and GUI integration. `paint-z plugin-market` only lists repositories. `paint-z plugin-effect <input> <output> <plugin-path>` applies a local effect to the active layer.
 
-## 构建
+Some classic Paint.NET effects and FileType plugins can run through a separate Windows .NET bridge. Managed DLLs cannot be loaded as native effects.
 
-使用 Zig 0.17.1 执行 `zig build`。运行 `zig build gui` 启动桌面界面（Linux 需要 X11），或运行 `zig build run -- help` 查看命令行用法。
+## Build
 
-许可证见 [LICENSE](LICENSE)。
+Use Zig 0.17.1 and run `zig build`. Launch the desktop app with `zig build gui` (X11 required on Linux), or run `zig build run -- help` for command-line usage.
+
+See [LICENSE](LICENSE) for licensing terms.

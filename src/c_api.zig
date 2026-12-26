@@ -175,13 +175,18 @@ pub export fn pz_render_frame(context: ?*Context, frame: usize) c_int {
 }
 
 pub export fn pz_layer_thumbnail(context: ?*Context, index: usize, width: *u32, height: *u32) c_int {
+    return pz_layer_thumbnail_sized(context, index, 32, width, height);
+}
+
+pub export fn pz_layer_thumbnail_sized(context: ?*Context, index: usize, maximum: u32, width: *u32, height: *u32) c_int {
     const self = context orelse return 0;
+    if (maximum == 0 or maximum > 256) return self.fail(error.InvalidDimensions);
     const document = self.session.editor.document;
     if (index >= document.layers.items.len) return self.fail(error.InvalidLayer);
     const layer = document.layers.items[index];
     var group = if (layer.group) document.compositeGroupContents(index) catch |err| return self.fail(err) else null;
     defer if (group) |*pixels| pixels.deinit();
-    var thumbnail = core.transform.thumbnail(group orelse layer.pixels, 32) catch |err| return self.fail(err);
+    var thumbnail = core.transform.thumbnail(group orelse layer.pixels, maximum) catch |err| return self.fail(err);
     defer thumbnail.deinit();
     const rgba = frontend.surfaceToRgba(allocator, thumbnail) catch |err| return self.fail(err);
     width.* = thumbnail.width;

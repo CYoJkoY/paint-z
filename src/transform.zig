@@ -359,7 +359,55 @@ pub fn thumbnail(source: Surface, maximum: u32) !Surface {
     const longest = @max(source.width, source.height);
     const width = @max(1, (@as(u64, source.width) * maximum + longest / 2) / longest);
     const height = @max(1, (@as(u64, source.height) * maximum + longest / 2) / longest);
+    if (maximum < longest) {
+        var result = try Surface.init(source.allocator, @intCast(width), @intCast(height));
+        errdefer result.deinit();
+        for (0..result.height) |row| for (0..result.width) |column| {
+            const pixel = areaSample(source, column, row, result.width, result.height);
+            if (pixel.alpha != 0) try result.set(@intCast(column), @intCast(row), pixel);
+        };
+        return result;
+    }
     return surface(source, .{ .resize = .{ .width = @intCast(width), .height = @intCast(height) } });
+}
+
+fn areaSample(source: Surface, column: usize, row: usize, width: usize, height: usize) Color {
+    const side = @import("surface.zig").tile_side;
+    const left = column * source.width;
+    const right = left + source.width;
+    const top = row * source.height;
+    const bottom = top + source.height;
+    const first_x = left / width;
+    const first_y = top / height;
+    const end_x = (right - 1) / width + 1;
+    const end_y = (bottom - 1) / height + 1;
+    var red: u64 = 0;
+    var green: u64 = 0;
+    var blue: u64 = 0;
+    var alpha: u64 = 0;
+    for (first_y / side..(end_y - 1) / side + 1) |tile_y| {
+        for (first_x / side..(end_x - 1) / side + 1) |tile_x| {
+            const tile = tile_y * source.columns + tile_x;
+            if (!source.hasAllocatedTile(tile)) continue;
+            const start = @max(first_x, tile_x * side);
+            const length = @min(end_x, (tile_x + 1) * side) - start;
+            for (@max(first_y, tile_y * side)..@min(end_y, (tile_y + 1) * side)) |vertical| {
+                const coverage_y = @min(bottom, (vertical + 1) * height) - @max(top, vertical * height);
+                for (source.readRowSlice(tile, vertical % side, start % side, length), start..) |pixel, horizontal| {
+                    if (pixel.alpha == 0) continue;
+                    const coverage_x = @min(right, (horizontal + 1) * width) - @max(left, horizontal * width);
+                    const weight = @as(u64, pixel.alpha) * coverage_x * coverage_y;
+                    alpha += weight;
+                    red += weight * pixel.red;
+                    green += weight * pixel.green;
+                    blue += weight * pixel.blue;
+                }
+            }
+        }
+    }
+    if (alpha == 0) return .transparent;
+    const area = source.width * source.height;
+    return Color.rgba(@intCast((red + alpha / 2) / alpha), @intCast((green + alpha / 2) / alpha), @intCast((blue + alpha / 2) / alpha), @intCast((alpha + area / 2) / area));
 }
 
 pub fn document(source: *Document, operation: Operation) !void {
@@ -565,6 +613,19 @@ test "thumbnail fits inside its box while preserving aspect ratio" {
     defer enlarged.deinit();
     try std.testing.expectEqual(@as(u32, 16), enlarged.width);
     try std.testing.expectEqual(@as(u32, 11), enlarged.height);
+}
+
+test "thumbnail integrates thin strokes across sparse tiles and ignores transparent RGB" {
+    var source = try Surface.init(std.testing.allocator, 129, 1);
+    defer source.deinit();
+    try source.set(0, 0, Color.rgba(255, 0, 0, 255));
+    try source.set(1, 0, Color.rgba(0, 255, 0, 0));
+    try source.set(64, 0, Color.rgba(0, 0, 255, 128));
+    var preview = try thumbnail(source, 2);
+    defer preview.deinit();
+    try std.testing.expectEqual(1, preview.height);
+    try std.testing.expectEqual(Color.rgba(204, 0, 51, 5), preview.get(0, 0));
+    try std.testing.expectEqual(Color.rgba(0, 0, 255, 1), preview.get(1, 0));
 }
 
 test "three by three grid warp keeps an undistorted image unchanged" {

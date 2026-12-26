@@ -21,10 +21,11 @@ of each edge accepts clicks without painting a handle. Hover previews dismiss af
 explicitly opened or pinned panels share non-overlapping columns when space
 permits, with the timeline below and the focused panel prioritized in compact
 windows. `F10` pins and `M` switches the workspace mode. The layer inspector
-caches up to four 32-pixel thumbnails in stack order around the active layer.
-Rows map to document indices, excluding other frames and collapsed children.
-Selection does not add history. A stroke refreshes just the active row, which
-the dock also uses. Native interface icons share one local SVG sprite
+caches a page of up to four 64-pixel thumbnails in stack order. Rows map to
+document indices, excluding other frames and collapsed children. Paging does
+not change the active layer; the dock keeps its preview in a separate slot
+when off-page. Selection does not add history. A stroke refreshes just the
+active row. Native interface icons share one local SVG sprite
 (`src/native/icons.svg`). Each icon uses a 24 × 24 grid and explicit absolute
 `M`, `L`, `C` and `Z` commands with integer coordinates. `src/native/icons.zig`
 compiles the paths to segments for the Windows and X11 drawing backends. The
@@ -190,9 +191,18 @@ reuses its DIB backbuffer between paints, reallocating it when the client size
 changes. Shared interaction state and document mutations belong in Zig modules
 that can be tested without a window system.
 
-The animation dock and active-layer card use frame metadata and a static
-32-pixel thumbnail from the C ABI, regenerated on workspace refresh or stroke
-commit, not on each pointer movement. Playback selects existing frames without
+The color editor keeps two RGBA values with independent HSV state. Switching
+RGB/HSV changes the controls without converting the stored color. Both modes
+edit the same alpha byte. A stroke captures its button and color at press time;
+only the matching release commits it. Version 1 preferences keep the left
+color in `color` and default missing secondary color and mode to white and RGB.
+
+The animation dock and active-layer card use frame metadata and static previews,
+regenerated on workspace refresh, page change or stroke commit, not on each
+pointer movement. `pz_layer_thumbnail` keeps its 32-pixel limit while
+`pz_layer_thumbnail_sized` accepts a longest edge of 1–256 pixels. Reduction
+averages premultiplied channels over the source footprint and returns straight
+RGBA8, skipping unallocated tiles. Playback selects existing frames without
 creating undo entries. Onion skinning composites tinted neighboring frames only
 for the canvas preview. GIF uses the shared Zig format dispatcher; the GUI's
 optional MP4 adapter (`src/native/motion.zig`) streams rendered frames to FFmpeg

@@ -96,6 +96,9 @@ const Settings = struct {
     version: u8,
     tool: Tool,
     color: u32,
+    secondary_color: u32 = palette[1],
+    color_mode: picker.Mode = .rgb,
+    editing_right: bool = false,
     diameter: f64,
     pencil_diameter: f64,
     preset: Preset,
@@ -142,31 +145,46 @@ const dialog_line_height = 20;
 const dialog_button_height = 2 * status_line_height;
 const palette = [_]u32{ 0x202020ff, 0xffffffff, 0xe34a4aff, 0xf39430ff, 0xf2d04fff, 0x44b86aff, 0x38b9cfff, 0x447ae0ff, 0x9854cfff, 0xe55d9bff };
 const palette_height = 154;
+const full_palette_height = 294;
 
 const PaletteLayout = struct {
     disc: Rect,
     value: Rect,
-    preview: Rect,
     hex: Rect,
     apply: Rect,
-    hint: Rect,
     swatches: Rect,
+    channels: [4]Rect,
+    tabs: Rect,
+    compact: bool,
 
     fn init(bounds: Rect) ?PaletteLayout {
         if (bounds.height < palette_height or bounds.width < 220) return null;
         const left = bounds.left + 12;
         const right = bounds.right() - 12;
         const top = bounds.top;
-        const fields = left + 82;
+        const compact = bounds.height < full_palette_height;
+        const fields = left + @as(i32, if (compact) 60 else 82);
+        const tab_top = top + @as(i32, if (compact) 45 else 154);
+        const pitch: i32 = if (compact) 20 else 26;
+        var channels: [4]Rect = undefined;
+        for (&channels, 0..) |*channel, index| channel.* = .{ .left = left, .top = tab_top + pitch + 4 + @as(i32, @intCast(index)) * pitch, .width = right - left, .height = pitch - 2 };
+        const side: i32 = if (compact) 49 else 73;
+        const disc_top = top + @as(i32, if (compact) 74 else 49);
         return .{
-            .disc = .{ .left = left + 2, .top = top + 48, .width = 73, .height = 73 },
-            .preview = .{ .left = fields, .top = top + 53, .width = 22, .height = 19 },
-            .value = .{ .left = fields + 29, .top = top + 55, .width = right - fields - 29, .height = 15 },
-            .hex = .{ .left = fields, .top = top + 80, .width = right - fields - 28, .height = 27 },
-            .apply = .{ .left = right - 24, .top = top + 80, .width = 24, .height = 27 },
-            .hint = .{ .left = fields, .top = top + 108, .width = right - fields, .height = 16 },
+            .disc = .{ .left = left + 2, .top = disc_top, .width = side, .height = side },
+            .value = .{ .left = fields, .top = disc_top + 2, .width = right - fields, .height = 15 },
+            .hex = .{ .left = fields, .top = disc_top + 23, .width = right - fields - 28, .height = 26 },
+            .apply = .{ .left = right - 24, .top = disc_top + 23, .width = 24, .height = 26 },
             .swatches = .{ .left = left, .top = top + 129, .width = right - left, .height = 18 },
+            .channels = channels,
+            .tabs = .{ .left = left, .top = tab_top, .width = right - left, .height = pitch },
+            .compact = compact,
         };
+    }
+
+    fn track(self: PaletteLayout, index: usize) Rect {
+        const row = self.channels[index];
+        return .{ .left = row.left + 20, .top = row.top + @divTrunc(row.height - 12, 2), .width = row.width - 69, .height = 12 };
     }
 
     fn swatch(self: PaletteLayout, index: usize) Rect {
@@ -178,7 +196,7 @@ const PaletteLayout = struct {
     }
 };
 
-const ColorDrag = enum { disc, value };
+const ColorDrag = union(enum) { disc, value, channel: usize };
 
 const RadialFace = struct {
     horizontal: i32,
@@ -242,6 +260,9 @@ const Action = union(enum) {
     pen_next,
     cycle_path,
     swatch: usize,
+    edit_right: bool,
+    color_mode: ?picker.Mode,
+    channel: picker.Channel,
     library,
     add_color,
     remove_color,
@@ -258,6 +279,7 @@ const Action = union(enum) {
     add_layer,
     delete_layer,
     layer_row: usize,
+    layer_page: bool,
     previous_layer,
     next_layer,
     duplicate_layer,
@@ -329,6 +351,9 @@ const studio_actions = [_]struct { action: Action, label: Key, icon: icons.Icon 
 };
 
 pub const App = struct {
+    const page_size = 4;
+    const preview_size = 64;
+
     context: *api.pz_context,
     io: std.Io,
     catalog: Catalog = .{},
@@ -338,6 +363,14 @@ pub const App = struct {
     insets: plugin_abi.LayoutInsets = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 },
     tool: Tool = .brush,
     color: u32 = palette[0],
+    other_color: u32 = palette[1],
+    other_hsv: picker.Hsv = .{},
+    editing_right: bool = false,
+    stroke_right: bool = false,
+    stroke_color: u32 = palette[0],
+    color_mode: picker.Mode = .rgb,
+    compact_channels: bool = false,
+    editing_channel: ?picker.Channel = null,
     favorites: preferences.Swatches = .{},
     library: bool = false,
     color_page: usize = 0,
@@ -389,31 +422,33 @@ pub const App = struct {
     layer_position: usize = 0,
     previous_layer: ?usize = null,
     next_layer: ?usize = null,
-    rows: [4]struct {
+    layer_page: usize = 0,
+    rows: [page_size + 1]struct {
         index: usize = 0,
         visible: bool = true,
         name: [192]u8 = undefined,
         length: usize = 0,
-        pixels: [32 * 32]u32 = undefined,
+        pixels: [preview_size * preview_size]u32 = undefined,
         width: u32 = 0,
         height: u32 = 0,
 
         fn refresh(self: *@This(), context: *api.pz_context) void {
             self.width = 0;
             self.height = 0;
-            if (api.pz_layer_thumbnail(context, self.index, &self.width, &self.height) == 0) return;
+            if (api.pz_layer_thumbnail_sized(context, self.index, preview_size, &self.width, &self.height) == 0) return;
             var length: usize = 0;
             const rgba = api.pz_result(context, &length);
             for (self.pixels[0 .. length / 4], 0..) |*pixel, offset| {
-                pixel.* = App.displayPixel(rgba[offset * 4 ..][0..4].*, offset % self.width, offset / self.width);
+                const checker: u32 = if ((offset % self.width / 5 + offset / self.width / 5) % 2 == 0) 0xe6e6e6 else 0xc0c0c0;
+                pixel.* = App.overPixel(rgba[offset * 4 ..][0..4].*, checker);
             }
         }
 
         fn draw(self: *const @This(), canvas: anytype, thumb: Rect) void {
             if (self.width == 0 or self.height == 0) return;
             const zoom = @as(f64, @floatFromInt(@min(thumb.width, thumb.height) - 4)) / @as(f64, @floatFromInt(@max(self.width, self.height)));
-            const width: i32 = @intFromFloat(@as(f64, @floatFromInt(self.width)) * zoom);
-            const height: i32 = @intFromFloat(@as(f64, @floatFromInt(self.height)) * zoom);
+            const width = @max(1, @as(i32, @intFromFloat(@as(f64, @floatFromInt(self.width)) * zoom)));
+            const height = @max(1, @as(i32, @intFromFloat(@as(f64, @floatFromInt(self.height)) * zoom)));
             canvas.image(thumb.left + @divTrunc(thumb.width - width, 2), thumb.top + @divTrunc(thumb.height - height, 2), self.width, self.height, zoom, self.pixels[0 .. self.width * self.height]);
         }
     } = @splat(.{}),
@@ -540,6 +575,14 @@ pub const App = struct {
     }
 
     fn refreshWorkspace(self: *App) void {
+        self.loadLayerPage(null);
+    }
+
+    fn pageCount(self: *const App) usize {
+        return (self.layer_count + page_size - 1) / page_size;
+    }
+
+    fn loadLayerPage(self: *App, requested: ?usize) void {
         if (self.dragging or !self.check(api.pz_workspace_state(self.context))) return;
         const Layer = struct { id: u32, parent: ?u32, name: []const u8, frame: usize, visible: bool, joined: bool, mode: Blend };
         const State = struct {
@@ -592,11 +635,14 @@ pub const App = struct {
         self.layer_visible = layer.visible;
         self.layer_joined = layer.joined;
         self.layer_blend = layer.mode;
-        const count = @min(self.rows.len, self.layer_count);
-        const first = @min(self.layer_position -| 1, self.layer_count - count);
-        self.active_row = first + count - 1 - self.layer_position;
-        for (self.rows[0..count], 0..) |*row, slot| {
-            const index = indices[first + count - 1 - slot];
+        const active = self.layer_count - 1 - self.layer_position;
+        self.layer_page = @min(requested orelse active / page_size, self.pageCount() - 1);
+        const first = self.layer_page * page_size;
+        const count = @min(page_size, self.layer_count - first);
+        self.active_row = if (active / page_size == self.layer_page) active % page_size else page_size;
+        for (&self.rows, 0..) |*row, slot| {
+            if (slot >= count and slot != self.active_row) continue;
+            const index = if (slot == page_size) self.active_layer else indices[self.layer_count - 1 - first - slot];
             const item = state.layers[index];
             row.index = index;
             row.visible = item.visible;
@@ -1066,7 +1112,7 @@ pub const App = struct {
     fn drawBrushPreview(self: *const App, canvas: anytype) void {
         const preview = self.brushPreview() orelse return;
         if (preview.width <= 2 or preview.height <= 2) {
-            canvas.fill(preview.left, preview.top, preview.width, preview.height, 0x40d0ff);
+            if (!self.dragging) canvas.fill(preview.left, preview.top, preview.width, preview.height, 0x40d0ff);
             return;
         }
         canvas.ellipse(preview.left, preview.top, preview.width, preview.height, 0xffffff);
@@ -1206,6 +1252,10 @@ pub const App = struct {
         const body: Rect = .{ .left = bounds.left + 12, .top = bounds.top + body_top, .width = bounds.width - 24, .height = @max(0, bounds.height - body_top - body_padding) };
         switch (panel) {
             .layers => {
+                if (self.layer_count > page_size) {
+                    controls.add(.{ .left = bounds.left + 8, .top = bounds.top + 8, .width = 26, .height = 28 }, .{ .layer_page = false }, .layers_previous_page, .previous);
+                    controls.add(.{ .left = bounds.right() - 135, .top = bounds.top + 8, .width = 26, .height = 28 }, .{ .layer_page = true }, .layers_next_page, .next);
+                }
                 controls.add(.{ .left = bounds.right() - 104, .top = bounds.top + 8, .width = 29, .height = 28 }, .delete_layer, .layer_delete, .trash);
                 const entries = [_]struct { action: Action, label: Key, icon: icons.Icon }{
                     .{ .action = .previous_layer, .label = .action_previous_layer, .icon = .previous },
@@ -1225,11 +1275,16 @@ pub const App = struct {
                     controls.add(.{ .left = body.left, .top = body.top + 27, .width = 27, .height = 24 }, .blend_previous, .blend_previous, .previous);
                     controls.add(.{ .left = body.right() - 27, .top = body.top + 27, .width = 27, .height = 24 }, .blend_next, .blend_next, .next);
                 }
-                const count = @min(self.rows.len, self.layer_count, @as(usize, @intCast(@divTrunc(@max(0, body.height - 54), 24))));
-                if (count > 0) {
-                    const first = @min(self.active_row -| (count / 2), @min(self.layer_count, self.rows.len) - count);
-                    const pitch = @min(40, @divTrunc(body.height - 54, @as(i32, @intCast(count))));
-                    for (0..count) |slot| controls.add(.{ .left = body.left, .top = body.top + 54 + @as(i32, @intCast(slot)) * pitch, .width = body.width, .height = pitch - 2 }, .{ .layer_row = first + slot }, null, .eye);
+                const count = @min(page_size, self.layer_count - self.layer_page * page_size);
+                if (count > 0 and body.height >= 102) {
+                    const columns: i32 = if (body.height - 54 < 44 * @as(i32, count) and count > 2) 2 else 1;
+                    const row_count = @divTrunc(@as(i32, @intCast(count)) + columns - 1, columns);
+                    const pitch = @min(72, @divTrunc(body.height - 54, row_count));
+                    const cell = @divTrunc(body.width + 4, columns);
+                    for (0..count) |slot| {
+                        const cell_index: i32 = @intCast(slot);
+                        controls.add(.{ .left = body.left + @mod(cell_index, columns) * cell, .top = body.top + 54 + @divTrunc(cell_index, columns) * pitch, .width = cell - 4, .height = pitch - 2 }, .{ .layer_row = slot }, null, .eye);
+                    }
                 }
             },
             .history, .document => {
@@ -1277,6 +1332,9 @@ pub const App = struct {
                 }
             },
             .colors => if (PaletteLayout.init(bounds)) |layout| {
+                const slot_width = @divTrunc(bounds.width - 118, 2);
+                controls.add(.{ .left = bounds.left + 8, .top = bounds.top + 8, .width = slot_width - 4, .height = 28 }, .{ .edit_right = false }, .color_left, .colors);
+                controls.add(.{ .left = bounds.left + 8 + slot_width, .top = bounds.top + 8, .width = slot_width - 4, .height = 28 }, .{ .edit_right = true }, .color_right, .colors);
                 controls.add(.{ .left = bounds.right() - 104, .top = bounds.top + 8, .width = 29, .height = 28 }, .library, .favorites, .colors);
                 if (self.library) {
                     const actions = [_]Action{ .prev_page, .add_color, .remove_color, .{ .backup = .import_palette }, .{ .backup = .export_palette }, .next_page };
@@ -1290,6 +1348,19 @@ pub const App = struct {
                         controls.add(.{ .left = cell.left, .top = body.top + @as(i32, @intCast(index % 20 / 10)) * 33, .width = cell.width, .height = 29 }, .{ .swatch = palette.len + index }, null, .check);
                     }
                     return controls;
+                }
+                const tab_width = @divTrunc(layout.tabs.width + 3, @as(i32, if (layout.compact) 3 else 2));
+                for ([_]?picker.Mode{ .rgb, .hsv, null }, 0..) |mode, index| {
+                    if (mode == null and !layout.compact) break;
+                    var tab = layout.tabs.shift(tab_width * @as(i32, @intCast(index)), 0);
+                    tab.width = tab_width - 3;
+                    controls.add(tab, .{ .color_mode = mode }, null, .colors);
+                }
+                if (!layout.compact or self.compact_channels) {
+                    for (layout.channels, picker.Channel.list(self.color_mode)) |row, channel| {
+                        controls.add(.{ .left = row.right() - 44, .top = row.top, .width = 44, .height = row.height }, .{ .channel = channel }, null, .check);
+                    }
+                    if (layout.compact) return controls;
                 }
                 controls.add(layout.hex, .hex_edit, null, .check);
                 controls.add(layout.apply, .hex_apply, .color_hex_apply, .check);
@@ -1305,7 +1376,8 @@ pub const App = struct {
         if (bounds.height < 40 or bounds.width < 74) return;
         ui.rounded(canvas, bounds.shift(0, 5), 12, ui.color.shadow);
         ui.card(canvas, bounds, 12, theme.surface, if (self.isPinned(panel)) theme.active_outline else theme.outline);
-        ui.rounded(canvas, .{ .left = bounds.left + 12, .top = bounds.top + 15, .width = 3, .height = 14 }, 1, theme.accent);
+        const paging = panel == .layers and self.layer_count > page_size;
+        if (panel != .colors and !paging) ui.rounded(canvas, .{ .left = bounds.left + 12, .top = bounds.top + 15, .width = 3, .height = 14 }, 1, theme.accent);
         const reserved: i32 = switch (panel) {
             .layers => 185,
             .tools => if (self.tool == .brush) 193 else 99,
@@ -1314,13 +1386,13 @@ pub const App = struct {
             else => 99,
         };
         const title = if (panel == .tools and self.tool == .brush) Key.brush_case else if (panel == .colors and self.library) Key.favorites else panelTitle(panel);
-        self.fitLabel(canvas, bounds.left + 23, ui.textBaseline(canvas, .{ .top = bounds.top + 8, .height = 28 }), bounds.width - reserved, title, theme.text);
+        if (panel != .colors and !paging) self.fitLabel(canvas, bounds.left + 23, ui.textBaseline(canvas, .{ .top = bounds.top + 8, .height = 28 }), bounds.width - reserved, title, theme.text);
         canvas.fill(bounds.left + 12, bounds.top + 41, bounds.width - 24, 1, theme.divider);
         if (panel == .layers) {
             var buffer: [32]u8 = undefined;
-            const count = std.fmt.bufPrint(&buffer, "{d} / {d}", .{ self.layer_position + 1, self.layer_count }) catch "";
-            const count_width = canvas.textWidth(count);
-            if (count_width <= 50) canvas.text(bounds.right() - 111 - count_width, ui.textBaseline(canvas, .{ .top = bounds.top + 8, .height = 28 }), count, theme.accent);
+            const count = if (paging) std.fmt.bufPrint(&buffer, "{d}/{d}", .{ self.layer_page + 1, self.pageCount() }) catch "" else std.fmt.bufPrint(&buffer, "{d} / {d}", .{ self.layer_position + 1, self.layer_count }) catch "";
+            const indicator: Rect = if (paging) .{ .left = bounds.left + 36, .top = bounds.top + 8, .width = bounds.width - 173, .height = 28 } else .{ .left = bounds.right() - 161, .top = bounds.top + 8, .width = 50, .height = 28 };
+            ui.centerText(canvas, indicator, count, theme.accent);
             if (bounds.height >= 101) {
                 const message = self.layer_blend.label();
                 ui.centerText(canvas, .{ .left = bounds.left + 44, .top = bounds.top + 71, .width = bounds.width - 88, .height = 24 }, canvas.labelText(self.text(message), Catalog.english(message)), theme.accent);
@@ -1337,23 +1409,25 @@ pub const App = struct {
 
     fn drawPalette(self: *const App, canvas: anytype, layout: PaletteLayout) void {
         const theme = self.extensions.theme;
+        if (!layout.compact or self.compact_channels) {
+            const labels = if (self.color_mode == .rgb) "RGBA" else "HSVA";
+            for (layout.channels, picker.Channel.list(self.color_mode), 0..) |row, channel, index| {
+                ui.centerText(canvas, .{ .left = row.left, .top = row.top, .width = 16, .height = row.height }, labels[index..][0..1], theme.text);
+                const slider: picker.Value = .{ .bounds = layout.track(index), .channel = channel, .hsv = self.hsv, .rgba = self.color };
+                canvas.raster(slider.bounds, slider);
+                ui.card(canvas, slider.marker(), 5, theme.text, theme.backdrop);
+            }
+            if (layout.compact) return;
+        }
         const disc: picker.Disc = .{ .bounds = layout.disc };
         const value: picker.Value = .{ .bounds = layout.value, .hsv = self.hsv };
         canvas.raster(layout.disc, disc);
         canvas.raster(layout.value, value);
         ui.card(canvas, disc.marker(self.hsv), 5, self.hsv.rgb(), theme.text);
         ui.card(canvas, value.marker(), 5, self.hsv.rgb(), theme.text);
-        const opacity = ui.number(@intCast(self.color & 255)) / 255;
-        ui.card(canvas, layout.preview, 5, ui.mix(theme.backdrop, self.color >> 8, opacity), theme.outline);
-        if (opacity < 1) {
-            const chip = layout.preview.inset(3);
-            const half = @divTrunc(chip.width, 2);
-            const bright = ui.mix(theme.muted, self.color >> 8, opacity);
-            canvas.fill(chip.left, chip.top, half, @divTrunc(chip.height, 2), bright);
-            canvas.fill(chip.left + half, chip.top + @divTrunc(chip.height, 2), half, chip.height - @divTrunc(chip.height, 2), bright);
-        }
-        const message: Key = if (self.hex_error) .color_hex_invalid else .color_hex_hint;
-        ui.centerText(canvas, layout.hint, canvas.labelText(self.text(message), Catalog.english(message)), if (self.hex_error) theme.warning else theme.muted);
+        const invalid_hex = self.hex_error and self.editing_channel == null;
+        const message: Key = if (invalid_hex) .color_hex_invalid else .color_hex_hint;
+        if (!layout.compact) ui.centerText(canvas, .{ .left = layout.hex.left, .top = layout.hex.bottom() + 3, .width = layout.value.width, .height = 20 }, canvas.labelText(self.text(message), Catalog.english(message)), if (invalid_hex) theme.warning else theme.muted);
     }
 
     fn radialCount(self: *const App) usize {
@@ -1441,15 +1515,21 @@ pub const App = struct {
     fn drawControl(self: *const App, canvas: anytype, control: Control) void {
         const theme = self.extensions.theme;
         const bounds = control.bounds;
-        if (control.action == .hex_edit) {
+        if (control.action == .hex_edit or control.action == .channel) {
+            const channel = if (control.action == .channel) control.action.channel else null;
+            const editing = self.hex_editing and self.editing_channel == channel;
             var buffer: [9]u8 = undefined;
-            const label = if (self.hex_editing) self.hex_buffer[0..self.hex_len] else self.hexLabel(&buffer);
-            const outline = if (self.hex_error) theme.warning else if (self.hex_editing) theme.accent else theme.outline;
-            ui.card(canvas, bounds, 7, if (self.hex_selected) theme.active else theme.backdrop, outline);
-            const content = bounds.inset(4);
+            const label = if (editing) self.hex_buffer[0..self.hex_len] else if (channel) |component| std.fmt.bufPrint(&buffer, "{d}{s}", .{ component.read(self.color, self.hsv), switch (component.limit()) {
+                360 => "°",
+                100 => "%",
+                else => "",
+            } }) catch unreachable else self.hexLabel(&buffer);
+            const outline = if (editing and self.hex_error) theme.warning else if (editing) theme.accent else theme.outline;
+            ui.card(canvas, bounds, 7, if (editing and self.hex_selected) theme.active else theme.backdrop, outline);
+            const content = bounds.inset(if (channel != null) 1 else 4);
             if (canvas.textWidth(label) <= content.width) {
                 ui.centerText(canvas, content, label, theme.text);
-                if (self.hex_editing and !self.hex_selected) {
+                if (editing and !self.hex_selected) {
                     const start = bounds.left + @divTrunc(bounds.width - canvas.textWidth(label), 2);
                     const caret = start + canvas.textWidth(label[0..self.hex_caret]);
                     canvas.fill(caret, bounds.top + 6, 1, bounds.height - 12, theme.accent);
@@ -1464,6 +1544,8 @@ pub const App = struct {
             ui.centerText(canvas, .{ .left = bounds.right(), .top = bounds.top, .width = brush_size_width - 2 * bounds.width, .height = bounds.height }, size, theme.muted);
         }
         const selected = switch (control.action) {
+            .edit_right => |right| right == self.editing_right,
+            .color_mode => |mode| if (mode) |model| self.color_mode == model and (self.compact_channels or self.boundsFor(.colors).?.height >= full_palette_height) else !self.compact_channels,
             .layer_row => |slot| self.active_row == slot,
             .panel => |panel| self.boundsFor(panel) != null,
             .tool => |tool| self.tool == tool,
@@ -1484,6 +1566,26 @@ pub const App = struct {
         const outline = if (selected) theme.active_outline else if (hovered) theme.muted else theme.outline;
         const foreground = if (!self.available(control.action)) theme.muted else if (selected) theme.accent else theme.text;
         ui.card(canvas, bounds, 8, surface, outline);
+        if (control.action == .color_mode) {
+            const label = if (control.action.color_mode) |mode| if (mode == .rgb) "RGB" else "HSV" else "HEX";
+            ui.centerText(canvas, bounds, label, foreground);
+            return;
+        }
+        if (control.action == .edit_right) {
+            const right = control.action.edit_right;
+            const rgba = self.mouseColor(right);
+            const opacity = ui.number(@intCast(rgba & 255)) / 255;
+            ui.centerText(canvas, .{ .left = bounds.left, .top = bounds.top, .width = 21, .height = bounds.height }, if (right) "R" else "L", foreground);
+            const chip: Rect = .{ .left = bounds.left + 21, .top = bounds.top + 5, .width = bounds.width - 26, .height = 18 };
+            ui.card(canvas, chip, 4, ui.mix(0xaaaaaa, rgba >> 8, opacity), theme.outline);
+            if (opacity < 1) {
+                const half = @divTrunc(chip.width - 4, 2);
+                const bright = ui.mix(0xeeeeee, rgba >> 8, opacity);
+                canvas.fill(chip.left + 2, chip.top + 2, half, 7, bright);
+                canvas.fill(chip.left + 2 + half, chip.top + 9, half, 7, bright);
+            }
+            return;
+        }
         if (control.action == .preset or control.action == .pen) {
             const extra = control.action == .pen;
             const pen = if (extra) self.penAt(control.action.pen) else null;
@@ -1501,11 +1603,16 @@ pub const App = struct {
         }
         if (control.action == .layer_row) {
             const row = &self.rows[control.action.layer_row];
-            const thumb: Rect = .{ .left = bounds.left + 6, .top = bounds.top + 1, .width = 36, .height = bounds.height - 2 };
+            const side = @min(bounds.height - 2, bounds.width - 66);
+            const thumb: Rect = .{ .left = bounds.left + 6, .top = bounds.top + @divTrunc(bounds.height - side, 2), .width = side, .height = side };
             row.draw(canvas, thumb);
             if (selected) ui.rounded(canvas, .{ .left = bounds.left + 2, .top = bounds.top + 4, .width = 3, .height = bounds.height - 8 }, 1, theme.accent);
             icons.draw(canvas, if (row.visible) .eye else .eye_off, bounds.right() - 23, bounds.top + @divTrunc(bounds.height - 16, 2), 16, if (row.visible) foreground else theme.muted);
-            ui.centerText(canvas, .{ .left = thumb.right() + 3, .top = bounds.top, .width = bounds.width - 74, .height = bounds.height }, canvas.labelText(row.name[0..row.length], self.text(.layer)), foreground);
+            const label: Rect = .{ .left = thumb.right() + 3, .top = bounds.top, .width = bounds.width - side - 36, .height = bounds.height };
+            var number_buffer: [16]u8 = undefined;
+            const number = std.fmt.bufPrint(&number_buffer, "{d}", .{self.layer_count - self.layer_page * page_size - control.action.layer_row}) catch "";
+            const name = canvas.labelText(row.name[0..row.length], number);
+            ui.centerText(canvas, label, if (canvas.textWidth(name) <= label.width) name else number, foreground);
             return;
         }
         if (control.action == .frame and control.label == null) {
@@ -1751,11 +1858,11 @@ pub const App = struct {
 
     fn heightFor(self: *const App, panel: RecallPanel) i32 {
         return switch (panel) {
-            .layers => @min(264, @max(154, self.statusTop() - self.canvasTop() - 80)),
+            .layers => std.math.clamp(self.statusTop() - self.canvasTop() - 80, 154, 392),
             .history => 129,
             .tools => if (self.tool == .brush) std.math.clamp(self.statusTop() - self.canvasTop() - 40, 154, 236) else tool_header_height + tool_grid_height + 36,
             .document => 151,
-            .colors => palette_height,
+            .colors => if (self.library or self.statusTop() - self.canvasTop() < full_palette_height + 60) palette_height else full_palette_height,
             .none => 0,
         };
     }
@@ -1814,10 +1921,25 @@ pub const App = struct {
             std.fmt.bufPrint(buffer, "#{X:0>8}", .{self.color}) catch unreachable;
     }
 
-    fn beginHexEdit(self: *App) void {
-        if (self.hex_editing) return;
+    fn mouseColor(self: *const App, right: bool) u32 {
+        return if (right == self.editing_right) self.color else self.other_color;
+    }
+
+    fn editColor(self: *App, right: bool) void {
+        self.endHexEdit();
+        if (self.editing_right == right) return;
+        self.editing_right = right;
+        std.mem.swap(u32, &self.color, &self.other_color);
+        std.mem.swap(picker.Hsv, &self.hsv, &self.other_hsv);
+    }
+
+    fn beginHexEdit(self: *App, channel: ?picker.Channel) void {
+        if (self.hex_editing and self.editing_channel == channel) return;
+        self.endHexEdit();
+        self.editing_channel = channel;
+        self.compact_channels = channel != null;
         var buffer: [9]u8 = undefined;
-        const label = self.hexLabel(&buffer);
+        const label = if (channel) |component| std.fmt.bufPrint(&buffer, "{d}", .{component.read(self.color, self.hsv)}) catch unreachable else self.hexLabel(&buffer);
         @memcpy(self.hex_buffer[0..label.len], label);
         self.hex_len = label.len;
         self.hex_caret = label.len;
@@ -1827,6 +1949,7 @@ pub const App = struct {
     }
 
     fn endHexEdit(self: *App) void {
+        self.editing_channel = null;
         self.hex_editing = false;
         self.hex_selected = false;
         self.hex_error = false;
@@ -1840,6 +1963,19 @@ pub const App = struct {
 
     fn applyHex(self: *App) void {
         if (!self.hex_editing) return;
+        if (self.editing_channel) |channel| {
+            const value = std.fmt.parseInt(u32, self.hex_buffer[0..self.hex_len], 10) catch {
+                self.hex_error = true;
+                return;
+            };
+            if (value > channel.limit()) {
+                self.hex_error = true;
+                return;
+            }
+            channel.write(&self.color, &self.hsv, value);
+            self.endHexEdit();
+            return;
+        }
         const rgba = picker.parseHex(self.hex_buffer[0..self.hex_len]) orelse {
             self.hex_error = true;
             return;
@@ -1888,6 +2024,12 @@ pub const App = struct {
         switch (drag) {
             .disc => self.hsv = (picker.Disc{ .bounds = layout.disc }).pick(self.hsv, x, y),
             .value => self.hsv.value = (picker.Value{ .bounds = layout.value, .hsv = self.hsv }).at(x),
+            .channel => |index| {
+                const channel = picker.Channel.list(self.color_mode)[index];
+                const slider: picker.Value = .{ .bounds = layout.track(index), .hsv = self.hsv };
+                channel.write(&self.color, &self.hsv, @intFromFloat(@round(slider.at(x) * ui.number(@intCast(channel.limit())))));
+                return;
+            },
         }
         self.color = self.hsv.rgb() << 8 | (self.color & 255);
     }
@@ -1923,6 +2065,12 @@ pub const App = struct {
                 .stabilized => .direct,
             },
             .swatch => |index| self.setColor(self.swatchColor(index)),
+            .edit_right => |right| self.editColor(right),
+            .color_mode => |mode| {
+                self.endHexEdit();
+                self.compact_channels = mode != null;
+                if (mode) |model| self.color_mode = model;
+            },
             .library => {
                 self.endHexEdit();
                 self.library = !self.library;
@@ -1941,7 +2089,8 @@ pub const App = struct {
                 self.path.clearRetainingCapacity();
                 if (dialog != .import_brushes) self.path.appendSlice(allocator, if (dialog == .import_palette or dialog == .export_palette) "palette.hex" else "settings.pzset") catch {};
             },
-            .hex_edit => self.beginHexEdit(),
+            .hex_edit => self.beginHexEdit(null),
+            .channel => |channel| self.beginHexEdit(channel),
             .hex_apply => self.applyHex(),
             .new => self.newDocument(),
             .open => self.openDialog(),
@@ -1951,6 +2100,7 @@ pub const App = struct {
             .add_layer => self.command("{\"op\":\"add_layer\"}"),
             .delete_layer => self.command("{\"op\":\"delete_layer\"}"),
             .layer_row => |slot| self.selectLayerIndex(self.rows[slot].index),
+            .layer_page => |next| self.loadLayerPage(if (next) self.layer_page + 1 else self.layer_page - 1),
             .previous_layer => self.selectLayer(false),
             .next_layer => self.selectLayer(true),
             .duplicate_layer => self.command("{\"op\":\"duplicate_layer\"}"),
@@ -2023,6 +2173,7 @@ pub const App = struct {
             .remove_color => std.mem.findScalar(u32, self.favorites.colors[0..self.favorites.len], self.color) != null,
             .backup => |dialog| dialog != .export_palette or self.favorites.len > 0,
             .previous_layer => self.previous_layer != null,
+            .layer_page => |next| if (next) self.layer_page + 1 < self.pageCount() else self.layer_page > 0,
             .delete_layer => self.layer_count > 1 and !self.layer_joined,
             .next_layer => self.next_layer != null,
             .merge_up => self.can_join_up,
@@ -2046,12 +2197,28 @@ pub const App = struct {
         if (self.check(api.pz_apply(self.context, json.ptr, json.len, null, 0))) self.refresh();
     }
 
-    pub fn rightClick(self: *App, horizontal: i32, vertical: i32) void {
-        if (self.panning) return;
-        if (self.dragging or self.dialog != .none or self.radial_open) return;
+    pub fn rightDown(self: *App, control: bool, horizontal: i32, vertical: i32) void {
+        if (self.panning or self.dragging or self.dialog != .none or self.radial_open or self.color_drag != null) return;
         const controls = self.dockControls();
-        const action = controls.hit(horizontal, vertical) orelse return;
-        if (action == .panel and action.panel == .layers) self.showPersistentPanel(.layers);
+        if (controls.hit(horizontal, vertical)) |action| {
+            if (action == .panel and action.panel == .layers) self.showPersistentPanel(.layers);
+            return;
+        }
+        if (self.panelAt(horizontal, vertical) == .colors or vertical < self.canvasTop()) {
+            const colors = if (vertical < self.canvasTop()) self.toolbar() else self.controlsFor(.colors, self.boundsFor(.colors).?);
+            if (colors.hit(horizontal, vertical)) |action| {
+                if (action == .swatch) {
+                    self.editColor(true);
+                    self.activate(action);
+                }
+            }
+            return;
+        }
+        if (!self.overWorkspace(horizontal, vertical) or self.tool == .wand) return;
+        self.pointer_x = horizontal;
+        self.pointer_y = vertical;
+        self.endHexEdit();
+        self.canvasDown(true, control, horizontal, vertical);
     }
 
     fn toolDiameter(self: *const App) f64 {
@@ -2106,10 +2273,10 @@ pub const App = struct {
     fn beginStroke(self: *App) c_int {
         if (self.tool == .brush) if (self.pen_index) |index| {
             if (self.penAt(index)) |pen| {
-                if (pen.textured != 0) return api.pz_stroke_begin_tip(self.context, self.color, self.diameter, &pen.tip, pen.tip.len, pen.spacing());
+                if (pen.textured != 0) return api.pz_stroke_begin_tip(self.context, self.stroke_color, self.diameter, &pen.tip, pen.tip.len, pen.spacing());
             }
         };
-        return api.pz_stroke_begin_styled(self.context, self.color, self.toolDiameter(), self.strokeStyle());
+        return api.pz_stroke_begin_styled(self.context, self.stroke_color, self.toolDiameter(), self.strokeStyle());
     }
 
     fn strokeStyle(self: *const App) c_int {
@@ -2171,7 +2338,7 @@ pub const App = struct {
     }
 
     pub fn pointerDown(self: *App, control: bool, horizontal: i32, vertical: i32) void {
-        if (self.dialog != .none or self.dragging or self.radial_open or self.panning) return;
+        if (self.dialog != .none or self.dragging or self.radial_open or self.panning or self.color_drag != null) return;
         self.pointer_x = horizontal;
         self.pointer_y = vertical;
         const hit_panel = self.panelAt(horizontal, vertical);
@@ -2181,10 +2348,17 @@ pub const App = struct {
             if (self.panel == .colors and !self.library) {
                 if (PaletteLayout.init(bounds)) |layout| {
                     const disc: picker.Disc = .{ .bounds = layout.disc };
-                    if (disc.contains(horizontal, vertical) or disc.marker(self.hsv).contains(horizontal, vertical)) {
-                        self.color_drag = .disc;
-                    } else if ((picker.Value{ .bounds = layout.value, .hsv = self.hsv }).marker().contains(horizontal, vertical) or layout.value.contains(horizontal, vertical)) {
-                        self.color_drag = .value;
+                    if (!layout.compact or !self.compact_channels) {
+                        if (disc.contains(horizontal, vertical) or disc.marker(self.hsv).contains(horizontal, vertical)) {
+                            self.color_drag = .disc;
+                        } else if ((picker.Value{ .bounds = layout.value, .hsv = self.hsv }).marker().contains(horizontal, vertical) or layout.value.contains(horizontal, vertical)) {
+                            self.color_drag = .value;
+                        }
+                    }
+                    if (!layout.compact or self.compact_channels) {
+                        for (layout.channels, 0..) |row, index| {
+                            if (row.contains(horizontal, vertical) and horizontal < row.right() - 46) self.color_drag = .{ .channel = index };
+                        }
                     }
                     if (self.color_drag != null) {
                         self.endHexEdit();
@@ -2215,6 +2389,10 @@ pub const App = struct {
                 return;
             }
         }
+        self.canvasDown(false, control, horizontal, vertical);
+    }
+
+    fn canvasDown(self: *App, right_button: bool, control: bool, horizontal: i32, vertical: i32) void {
         if (!self.panel_pinned and !self.panel_hold) self.closePanel();
         if (!self.documentClip().contains(horizontal, vertical)) return;
         self.stopPlayback();
@@ -2224,6 +2402,7 @@ pub const App = struct {
             var rgba: u32 = undefined;
             const sample = if (control) &api.pz_sample_rgba else &api.pz_sample_active_rgba;
             if (self.check(sample(self.context, point.x, point.y, &rgba))) {
+                self.editColor(right_button);
                 self.setColor(rgba);
                 var label: [9]u8 = undefined;
                 self.tell(self.hexLabel(&label));
@@ -2235,6 +2414,8 @@ pub const App = struct {
             self.command(std.fmt.bufPrint(&buffer, "{{\"op\":\"select_wand\",\"sample_merged\":{},\"horizontal\":{d},\"vertical\":{d}}}", .{ control, point.x, point.y }) catch unreachable);
             return;
         }
+        self.stroke_color = self.mouseColor(right_button);
+        self.stroke_right = right_button;
         self.start_x = point.x;
         self.start_y = point.y;
         self.last_x = point.x;
@@ -2247,7 +2428,7 @@ pub const App = struct {
                 return;
             }
             _ = self.appendStroke(horizontal, vertical);
-        } else if (self.tool == .fill) self.up(horizontal, vertical);
+        } else if (self.tool == .fill) self.buttonUp(right_button, horizontal, vertical);
     }
 
     pub fn dialogClick(self: *App, canvas: anytype, horizontal: i32, vertical: i32) void {
@@ -2296,13 +2477,18 @@ pub const App = struct {
     }
 
     pub fn up(self: *App, horizontal: i32, vertical: i32) void {
+        self.buttonUp(false, horizontal, vertical);
+    }
+
+    pub fn buttonUp(self: *App, right_button: bool, horizontal: i32, vertical: i32) void {
         if (self.color_drag != null) {
+            if (right_button) return;
             _ = self.move(horizontal, vertical);
             self.color_drag = null;
             self.updatePanelDismissal(horizontal, vertical, self.nowMs());
             return;
         }
-        if (!self.dragging) return;
+        if (!self.dragging or self.stroke_right != right_button) return;
         if (!self.move(horizontal, vertical)) return;
         if (self.tool.freehand()) {
             var samples: [16]api.pz_stroke_sample = undefined;
@@ -2316,13 +2502,13 @@ pub const App = struct {
             self.dragging = false;
             var buffer: [512]u8 = undefined;
             const json = if (self.tool == .line)
-                std.fmt.bufPrint(&buffer, "{{\"op\":\"line\",\"points\":[{{\"horizontal\":{d},\"vertical\":{d},\"pressure\":1}},{{\"horizontal\":{d},\"vertical\":{d},\"pressure\":1}}],\"diameter\":{d},\"color\":\"#{x:0>8}\"}}", .{ self.start_x, self.start_y, self.last_x, self.last_y, self.diameter, self.color }) catch unreachable
+                std.fmt.bufPrint(&buffer, "{{\"op\":\"line\",\"points\":[{{\"horizontal\":{d},\"vertical\":{d},\"pressure\":1}},{{\"horizontal\":{d},\"vertical\":{d},\"pressure\":1}}],\"diameter\":{d},\"color\":\"#{x:0>8}\"}}", .{ self.start_x, self.start_y, self.last_x, self.last_y, self.diameter, self.stroke_color }) catch unreachable
             else blk: {
                 const left = @min(self.start_x, self.last_x);
                 const top = @min(self.start_y, self.last_y);
                 const right = @max(self.start_x, self.last_x) + 1;
                 const bottom = @max(self.start_y, self.last_y) + 1;
-                break :blk std.fmt.bufPrint(&buffer, "{{\"op\":\"{s}\",\"horizontal\":{d},\"vertical\":{d},\"right\":{d},\"bottom\":{d},\"diameter\":{d},\"color\":\"#{x:0>8}\"}}", .{ if (self.tool == .fill) "flood" else @tagName(self.tool), left, top, right, bottom, self.diameter, self.color }) catch unreachable;
+                break :blk std.fmt.bufPrint(&buffer, "{{\"op\":\"{s}\",\"horizontal\":{d},\"vertical\":{d},\"right\":{d},\"bottom\":{d},\"diameter\":{d},\"color\":\"#{x:0>8}\"}}", .{ if (self.tool == .fill) "flood" else @tagName(self.tool), left, top, right, bottom, self.diameter, self.stroke_color }) catch unreachable;
             };
             self.command(json);
         }
@@ -2461,7 +2647,10 @@ pub const App = struct {
         return std.json.Stringify.valueAlloc(allocator, Settings{
             .version = 1,
             .tool = self.tool,
-            .color = self.color,
+            .color = self.mouseColor(false),
+            .secondary_color = self.mouseColor(true),
+            .editing_right = self.editing_right,
+            .color_mode = self.color_mode,
             .diameter = self.diameter,
             .pencil_diameter = self.pencil_diameter,
             .preset = self.preset,
@@ -2488,7 +2677,14 @@ pub const App = struct {
         var favorites: preferences.Swatches = .{};
         for (value.favorites.colors[0..value.favorites.len]) |color| _ = try favorites.add(color);
         self.tool = value.tool;
+        self.editing_right = false;
+        self.hsv = .{};
         self.setColor(value.color);
+        self.other_color = value.secondary_color;
+        self.other_hsv = picker.Hsv.fromColor(self.other_color, .{});
+        self.editColor(value.editing_right);
+        self.color_mode = value.color_mode;
+        self.compact_channels = false;
         self.diameter = value.diameter;
         self.pencil_diameter = value.pencil_diameter;
         self.preset = value.preset;
@@ -2771,6 +2967,7 @@ pub const App = struct {
         }
         if (self.dialog == .none and self.hex_editing) {
             if (codepoint < 32 or codepoint >= 127) return;
+            if (self.editing_channel != null and (!std.ascii.isDigit(@intCast(codepoint)) or (!self.hex_selected and self.hex_len >= 3))) return;
             if (self.hex_selected) self.removeHex(0, self.hex_len);
             if (self.hex_len == self.hex_buffer.len) return;
             const remaining = self.hex_len - self.hex_caret;
@@ -2985,8 +3182,10 @@ test "visible layer cards switch actual indices and delete only the selected lay
     app.showPersistentPanel(.layers);
     try std.testing.expectEqualStrings("Ink", app.rows[0].name[0..app.rows[0].length]);
     try std.testing.expectEqualStrings("底色", app.rows[1].name[0..app.rows[1].length]);
-    try std.testing.expectEqual(0xff3311, app.rows[1].pixels[8 * 32 + 8]);
-    try std.testing.expect(app.rows[0].pixels[8 * 32 + 8] != app.rows[1].pixels[8 * 32 + 8]);
+    try std.testing.expectEqual(64, app.rows[1].width);
+    const offset = 16 * app.rows[1].width + 16;
+    try std.testing.expectEqual(0xff3311, app.rows[1].pixels[offset]);
+    try std.testing.expect(app.rows[0].pixels[offset] != app.rows[1].pixels[offset]);
     app.dirty = false;
     try testClick(&app, app.panelControls(app.panelBounds()), .{ .layer_row = 1 });
     try std.testing.expect(!app.dirty);
@@ -3014,6 +3213,19 @@ test "visible layer cards switch actual indices and delete only the selected lay
     try std.testing.expectEqual(3, app.layer_count);
     for (0..4) |_| app.activate(.add_layer);
     try std.testing.expectEqual(7, app.layer_count);
+    app.resize(ui.min_window_width, ui.min_window_height);
+    app.mode = .studio;
+    app.dirty = false;
+    const active = app.active_layer;
+    try testClick(&app, app.panelControls(app.panelBounds()), .{ .layer_page = true });
+    try std.testing.expectEqual(active, app.active_layer);
+    try std.testing.expectEqual(active, app.rows[app.active_row].index);
+    try std.testing.expect(!app.available(.{ .layer_page = true }));
+    try testClick(&app, app.panelControls(app.panelBounds()), .{ .layer_row = 2 });
+    try std.testing.expectEqual(0, app.layer_position);
+    try std.testing.expectEqual(1, app.layer_page);
+    try std.testing.expect(!app.dirty);
+    try testClick(&app, app.panelControls(app.panelBounds()), .{ .layer_page = false });
     try testClick(&app, app.panelControls(app.panelBounds()), .{ .layer_row = 3 });
     try std.testing.expectEqual(3, app.layer_position);
 }
@@ -3034,7 +3246,7 @@ test "minimum workspace can draw across frames and manage a joined layer" {
         app.down(horizontal, vertical);
         app.up(horizontal, vertical);
         const row = &app.rows[app.active_row];
-        try std.testing.expect(row.pixels[8 * row.width + 8] != App.displayPixel(.{ 0, 0, 0, 0 }, 8, 8));
+        try std.testing.expect(row.pixels[16 * row.width + 16] != App.displayPixel(.{ 0, 0, 0, 0 }, 16, 16));
         try testClick(&app, app.dockControls(), .timeline);
         const dock = app.dockControls();
         for (dock.items(), 0..) |control, index| {
@@ -3053,7 +3265,7 @@ test "minimum workspace can draw across frames and manage a joined layer" {
         try testClick(&app, app.dockControls(), .{ .frame = 0 });
         try std.testing.expectEqual(0, app.active_frame);
         const layer_card = app.dockControls().entries[1].bounds;
-        app.rightClick(layer_card.left + 1, layer_card.top + 1);
+        app.rightDown(false, layer_card.left + 1, layer_card.top + 1);
         try std.testing.expectEqual(RecallPanel.layers, app.panel);
         const bounds = app.panelBounds();
         for (app.dockControls().items()) |control| try std.testing.expect(!bounds.overlaps(control.bounds));
@@ -3136,6 +3348,9 @@ test "settings dialog protects backups and restores workspace across starts" {
     app.resize(1100, 900);
     app.showPersistentPanel(.colors);
     app.activate(.timeline);
+    app.setColor(0x131415ff);
+    app.editColor(true);
+    app.color_mode = .hsv;
     app.setColor(0x891234aa);
     _ = try app.favorites.add(app.color);
     app.zoom = 2;
@@ -3152,6 +3367,8 @@ test "settings dialog protects backups and restores workspace across starts" {
     defer reopened.deinit();
     try reopened.restoreSettings(saved);
     try std.testing.expectEqual(app.color, reopened.color);
+    try std.testing.expectEqual(0x131415ff, reopened.mouseColor(false));
+    try std.testing.expect(reopened.editing_right and reopened.color_mode == .hsv);
     try std.testing.expectEqual(app.tool, reopened.tool);
     try std.testing.expect(reopened.timeline_open and reopened.parked.contains(.colors));
     try std.testing.expectEqual(0, reopened.market.token.len);
@@ -3185,6 +3402,8 @@ test "settings dialog protects backups and restores workspace across starts" {
     app.key(13, false);
     try std.testing.expectEqual(Dialog.none, app.dialog);
     try std.testing.expectEqual(0x891234aa, app.color);
+    try std.testing.expectEqual(0x131415ff, app.mouseColor(false));
+    try std.testing.expect(app.editing_right and app.color_mode == .hsv);
     try std.testing.expectEqual(2, app.zoom);
     try std.testing.expect(app.timeline_open and app.parked.contains(.colors));
     try std.testing.expectEqual(1, app.favorites.len);
@@ -3338,6 +3557,54 @@ test "native line commits the dragged endpoints in both directions" {
     try testUnchanged(drag.before, &app, 4, 10);
     app.command("{\"op\":\"undo\"}");
     try std.testing.expectEqualSlices(u32, drag.before, app.image);
+}
+
+test "button owns its stroke regardless of editing target or other button releases" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.command("{\"op\":\"new\",\"width\":80,\"height\":80}");
+    app.setColor(0xaa1122ff);
+    app.editColor(true);
+    app.setColor(0x2288ccff);
+    const left = app.imageLeft();
+    const top = app.imageTop();
+    app.diameter = 5;
+    app.down(left + 10, top + 10);
+    app.rightDown(false, left + 10, top + 10);
+    app.buttonUp(true, left + 10, top + 10);
+    try std.testing.expect(app.dragging);
+    app.up(left + 10, top + 10);
+    try std.testing.expectEqual(0xaa1122, testPixel(&app, 10, 10));
+    app.editColor(false);
+    for ([_]Tool{ .pencil, .brush, .line, .rectangle }, 0..) |tool, index| {
+        app.tool = tool;
+        const row: i32 = 20 + 10 * @as(i32, @intCast(index));
+        app.rightDown(false, left + 10, top + row);
+        app.up(left + 20, top + row);
+        try std.testing.expect(app.dragging);
+        app.buttonUp(true, left + 25, top + row);
+        try std.testing.expect(!app.dragging);
+        try std.testing.expectEqual(0x2288cc, testPixel(&app, 15, row));
+    }
+    app.tool = .fill;
+    app.rightDown(false, left + 70, top + 70);
+    try std.testing.expect(!app.dragging);
+    try std.testing.expectEqual(0x2288cc, testPixel(&app, 70, 70));
+    app.tool = .eyedropper;
+    app.rightDown(true, left + 10, top + 10);
+    try std.testing.expectEqual(0xaa1122ff, app.mouseColor(true));
+    app.activate(.add_layer);
+    app.tool = .pencil;
+    app.setColor(0x12cd3480);
+    app.rightDown(false, left + 8, top + 8);
+    app.cancelStroke();
+    var sample: u32 = undefined;
+    try std.testing.expectEqual(1, api.pz_sample_active_rgba(app.context, 8, 8, &sample));
+    try std.testing.expectEqual(0, sample);
+    app.rightDown(false, left + 8, top + 8);
+    app.buttonUp(true, left + 8, top + 8);
+    try std.testing.expectEqual(1, api.pz_sample_active_rgba(app.context, 8, 8, &sample));
+    try std.testing.expectEqual(0x12cd3480, sample);
 }
 
 test "native rectangle, ellipse, fill and eraser commit their geometry" {
@@ -3893,7 +4160,7 @@ test "narrow toolbar keeps drawer entries reachable without overlapping" {
 test "window layout keeps all controls and hints apart at supported boundary sizes" {
     var app = try App.init(std.testing.io);
     defer app.deinit();
-    for (0..3) |_| app.activate(.add_layer);
+    for (0..4) |_| app.activate(.add_layer);
     for ([_]i32{ ui.min_window_width, 320, 589, 590, 639, 640, 849, 850, 1100, 1600 }) |width| {
         for ([_]i32{ ui.min_window_height, 480, 820 }) |height| {
             app.resize(width, height);
@@ -3905,11 +4172,11 @@ test "window layout keeps all controls and hints apart at supported boundary siz
                     const bounds = app.panelBounds();
                     const controls = app.panelControls(bounds);
                     const count: usize = switch (panel) {
-                        .layers => 13 + @as(usize, @intCast(std.math.clamp(@divTrunc(bounds.height - 104, 24), 2, 4))),
+                        .layers => 19,
                         .document => 7,
                         .history => 4,
                         .tools => 21,
-                        .colors => 15,
+                        .colors => if (bounds.height < full_palette_height) 20 else 23,
                         .none => unreachable,
                     };
                     try std.testing.expectEqual(count, controls.count);
@@ -3946,6 +4213,72 @@ test "window layout keeps all controls and hints apart at supported boundary siz
                 }
             }
         }
+    }
+}
+
+test "version one settings with only a primary color still restore" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.editColor(true);
+    app.setColor(0xff000080);
+    try app.restoreSettings(
+        \\{"version":1,"tool":"brush","color":1234,"diameter":8,"pencil_diameter":2,
+        \\"preset":"round","path_mode":"spline","mode":"studio","timeline_open":false,
+        \\"onion_enabled":false,"pinned":[false,false,false,false,false],"favorites":{}}
+    );
+    try std.testing.expect(!app.editing_right and app.color_mode == .rgb);
+    try std.testing.expectEqual(1234, app.mouseColor(false));
+    try std.testing.expectEqual(palette[1], app.mouseColor(true));
+}
+
+test "RGB and HSV fields, sliders and alpha target just one mouse button at both panel sizes" {
+    var app = try App.init(std.testing.io);
+    defer app.deinit();
+    app.mode = .studio;
+    app.showPersistentPanel(.colors);
+    for ([_][2]i32{ .{ 240, 400 }, .{ 1100, 900 } }) |size| {
+        app.resize(size[0], size[1]);
+        const bounds = app.panelBounds();
+        const layout = PaletteLayout.init(bounds).?;
+        try testClick(&app, app.panelControls(bounds), .{ .edit_right = true });
+        app.setColor(0x000000ff);
+        try testClick(&app, app.panelControls(bounds), .{ .color_mode = .rgb });
+        const controls = app.panelControls(bounds);
+        try std.testing.expectEqual(if (layout.compact) @as(usize, 12) else 23, controls.count);
+        for (controls.items(), 0..) |control, index| {
+            try std.testing.expect(bounds.contains(control.bounds.right() - 1, control.bounds.bottom() - 1));
+            for (controls.items()[index + 1 ..]) |other| try std.testing.expect(!control.bounds.overlaps(other.bounds));
+            for (0..4) |row| try std.testing.expect(!control.bounds.overlaps(layout.track(row)));
+        }
+        const track = layout.track(0);
+        app.down(track.left, track.top);
+        app.buttonUp(true, track.left, track.top);
+        try std.testing.expect(app.color_drag != null);
+        app.up(track.right() - 1, track.top);
+        try std.testing.expectEqual(0xff0000ff, app.color);
+        try testClick(&app, app.panelControls(bounds), .{ .channel = .alpha });
+        for ("128") |digit| app.character(digit);
+        app.key(13, false);
+        try std.testing.expectEqual(0xff000080, app.color);
+        try testClick(&app, app.panelControls(bounds), .{ .color_mode = .hsv });
+        try std.testing.expectEqual(0xff000080, app.color);
+        try testClick(&app, app.panelControls(bounds), .{ .channel = .hue });
+        for ("361") |digit| app.character(digit);
+        app.key(13, false);
+        try std.testing.expect(app.hex_error and app.hex_editing);
+        app.key('A', true);
+        for ("120") |digit| app.character(digit);
+        app.key(13, false);
+        try std.testing.expectEqual(0x00ff0080, app.color);
+        const alpha = layout.track(3);
+        app.down(alpha.right() - 1, alpha.top);
+        app.up(alpha.left, alpha.top);
+        try std.testing.expectEqual(0x00ff0000, app.color);
+        if (layout.compact) try testClick(&app, app.panelControls(bounds), .{ .color_mode = null });
+        try testClick(&app, app.panelControls(bounds), .{ .edit_right = false });
+        try std.testing.expectEqual(palette[0], app.color);
+        try std.testing.expectEqual(0x00ff0000, app.mouseColor(true));
+        try std.testing.expect(!app.dirty and !app.dragging);
     }
 }
 
@@ -3988,6 +4321,10 @@ test "HEX drafts and color drags keep the active color synchronized without pain
     var buffer: [9]u8 = undefined;
     try std.testing.expectEqualStrings("#00000080", app.hexLabel(&buffer));
     const swatch = layout.swatch(7);
+    app.rightDown(false, swatch.left + 5, swatch.top + 5);
+    try std.testing.expectEqual(palette[7], app.mouseColor(true));
+    try std.testing.expectEqual(0x00000080, app.mouseColor(false));
+    app.editColor(false);
     app.down(swatch.left + 5, swatch.top + 5);
     try std.testing.expectEqual(palette[7], app.color);
     try std.testing.expectEqual(app.color >> 8, app.hsv.rgb());

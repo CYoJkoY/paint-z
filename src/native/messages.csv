@@ -1,4 +1,8 @@
 key,en,zh-CN,zh-TW,ja,ko,fr,de,es,it,pt-BR,ru,pl,nl
+layers_previous_page,Previous layer page,上一页图层,上一頁圖層,前のレイヤーページ,이전 레이어 페이지,Page de calques précédente,Vorherige Ebenenseite,Página de capas anterior,Pagina livelli precedente,Página anterior de camadas,Предыдущая страница слоёв,Poprzednia strona warstw,Vorige pagina met lagen
+layers_next_page,Next layer page,下一页图层,下一頁圖層,次のレイヤーページ,다음 레이어 페이지,Page de calques suivante,Nächste Ebenenseite,Página de capas siguiente,Pagina livelli successiva,Próxima página de camadas,Следующая страница слоёв,Następna strona warstw,Volgende pagina met lagen
+color_left,Left mouse color,鼠标左键颜色,滑鼠左鍵顏色,左クリックの色,왼쪽 버튼 색상,Couleur du bouton gauche,Farbe der linken Maustaste,Color del botón izquierdo,Colore del pulsante sinistro,Cor do botão esquerdo,Цвет левой кнопки мыши,Kolor lewego przycisku myszy,Kleur linkermuisknop
+color_right,Right mouse color,鼠标右键颜色,滑鼠右鍵顏色,右クリックの色,오른쪽 버튼 색상,Couleur du bouton droit,Farbe der rechten Maustaste,Color del botón derecho,Colore del pulsante destro,Cor do botão direito,Цвет правой кнопки мыши,Kolor prawego przycisku myszy,Kleur rechtermuisknop
 window_title,paint-z | Native Zig workspace,paint-z | 原生 Zig 工作区,paint-z | 原生 Zig 工作區,paint-z | Zig ネイティブ作業領域,paint-z | Zig 네이티브 작업 공간,paint-z | Espace de travail Zig natif,paint-z | Native Zig-Arbeitsfläche,paint-z | Espacio de trabajo nativo en Zig,paint-z | Area di lavoro nativa in Zig,paint-z | Área de trabalho nativa em Zig,paint-z | Рабочая область на Zig,paint-z | Natywny obszar roboczy Zig,paint-z | Native Zig-werkruimte
 tool_brush,Brush,画笔,畫筆,ブラシ,브러시,Pinceau,Pinsel,Pincel,Pennello,Pincel,Кисть,Pędzel,Penseel
 tool_pencil,Pencil,铅笔,鉛筆,鉛筆,연필,Crayon,Bleistift,Lápiz,Matita,Lápis,Карандаш,Ołówek,Potlood
