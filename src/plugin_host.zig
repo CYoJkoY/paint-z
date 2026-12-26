@@ -103,6 +103,46 @@ pub const LoadedExtension = struct {
         return result;
     }
 
+    pub fn commandSpec(self: LoadedExtension) !abi.CommandSpec {
+        try self.requireKind(.command);
+        const label = self.descriptor.name.?[0..self.descriptor.name_length];
+        if (!std.unicode.utf8ValidateSlice(label)) return error.InvalidCommandName;
+        for (label) |byte| if (std.ascii.isControl(byte)) return error.InvalidCommandName;
+        const spec = try self.invokeValue(abi.CommandRequest, .{ .execute = 0 }, abi.CommandSpec);
+        if (!spec.valid()) return error.InvalidCommandSpec;
+        return spec;
+    }
+
+    pub fn runCommand(self: LoadedExtension, value: u32) !abi.CommandResult {
+        const spec = try self.commandSpec();
+        if (value < spec.minimum or value > spec.maximum) return error.InvalidCommandValue;
+        const result = try self.invokeValue(abi.CommandRequest, .{ .execute = 1, .value = value }, abi.CommandResult);
+        if (std.enums.fromInt(abi.CommandOp, result.operation) == null or result.value > 255) return error.InvalidCommandResult;
+        return result;
+    }
+
+    pub fn imageFormat(self: LoadedExtension) !abi.ImageFormat {
+        try self.requireKind(.image_format);
+        const format = try self.invokeValue(abi.ImageRequest, .{ .operation = .describe }, abi.ImageFormat);
+        if (!format.valid()) return error.InvalidImageFormat;
+        return format;
+    }
+
+    pub fn convertImage(self: LoadedExtension, memory: std.mem.Allocator, encode: bool, bytes: []const u8) ![]u8 {
+        try self.requireKind(.image_format);
+        const signature = "\x89PNG\r\n\x1a\n";
+        if (encode and !std.mem.startsWith(u8, bytes, signature)) return error.InvalidImagePayload;
+        var request: abi.ImageRequest = .{ .operation = if (encode) .encode_size else .decode_size, .data = bytes.ptr, .length = bytes.len };
+        const count = try self.invokeValue(abi.ImageRequest, request, usize);
+        if (count == 0 or count > 512 * 1024 * 1024) return error.InvalidImageSize;
+        const output = try memory.alloc(u8, count);
+        errdefer memory.free(output);
+        request.operation = if (encode) .encode else .decode;
+        const result = try self.invoke(std.mem.asBytes(&request), output);
+        if (result.len != count or (!encode and !std.mem.startsWith(u8, result, signature))) return error.InvalidImagePayload;
+        return output;
+    }
+
     pub fn filterStroke(self: LoadedExtension, request: abi.StrokeRequest) !abi.StrokePoint {
         try self.requireKind(.stroke_filter);
         if (!abi.validStrokeRequest(request)) return error.InvalidStrokeRequest;
@@ -311,11 +351,45 @@ test "style and stroke slots reject mismatched, malformed and out-of-range data"
     try std.testing.expectError(error.InvalidStrokeRequest, filter.filterStroke(.{ .point = point, .previous = point, .first = 2 }));
 }
 
+test "commands and codecs reject unknown operations, reserved suffixes and unsafe sizes" {
+    const command = testExtension(.command, ExtensionProbe.invalidCommand);
+    try std.testing.expectError(error.InvalidCommandResult, command.runCommand(50));
+    try std.testing.expect(!((abi.CommandSpec{ .step = 0 }).valid()));
+    try std.testing.expect(!((abi.CommandSpec{ .initial = 101 }).valid()));
+    const codec = testExtension(.image_format, ExtensionProbe.invalidCodec);
+    try std.testing.expectError(error.InvalidImageFormat, codec.imageFormat());
+    try std.testing.expectError(error.InvalidImageSize, codec.convertImage(std.testing.allocator, false, "large"));
+    try std.testing.expectError(error.InvalidImagePayload, codec.convertImage(std.testing.allocator, false, "short"));
+    try std.testing.expectError(error.InvalidImagePayload, codec.convertImage(std.testing.allocator, true, "not PNG"));
+}
+
 fn testExtension(kind: abi.ExtensionKind, callback: abi.ExtensionCall) LoadedExtension {
     return .{ .library = undefined, .descriptor = .{ .kind = kind, .name = "contract-test", .name_length = 13, .invoke = callback } };
 }
 
 const ExtensionProbe = struct {
+    const input = CategoryProbe.input;
+    const copyOutput = CategoryProbe.copyOutput;
+
+    fn invalidCommand(_: ?*anyopaque, request: [*]const u8, length: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {
+        const query = input(abi.CommandRequest, request, length) orelse return 0;
+        const ok = if (query.execute == 0) copyOutput(abi.CommandSpec, .{}, response, capacity, response_length) else copyOutput(abi.CommandResult, .{ .operation = 0, .value = 10 }, response, capacity, response_length);
+        return if (ok) abi.success else 0;
+    }
+
+    fn invalidCodec(_: ?*anyopaque, request: [*]const u8, length: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {
+        const query = input(abi.ImageRequest, request, length) orelse return 0;
+        var format = abi.ImageFormat{ .length = 5 };
+        @memcpy(format.suffix[0..5], "PzDoc");
+        const ok = switch (query.operation) {
+            .describe => copyOutput(abi.ImageFormat, format, response, capacity, response_length),
+            .decode_size => copyOutput(usize, if (query.data.?[0] == 'l') std.math.maxInt(usize) else 64, response, capacity, response_length),
+            .decode => copyOutput(u8, 0, response, capacity, response_length),
+            else => false,
+        };
+        return if (ok) abi.success else 0;
+    }
+
     fn invalidStyle(_: ?*anyopaque, _: [*]const u8, _: usize, response: [*]u8, capacity: usize, response_length: *usize) callconv(.c) u32 {
         @memset(response[0..capacity], 0xff);
         response_length.* = capacity;

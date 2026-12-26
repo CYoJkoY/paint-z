@@ -2,6 +2,7 @@ const std = @import("std");
 const api = @import("paint_z_api");
 const preferences = @import("preferences.zig");
 const motion = @import("motion.zig");
+const Extension = @import("plugin_host").LoadedExtension;
 const allocator = std.heap.page_allocator;
 
 pub const Job = struct {
@@ -10,12 +11,13 @@ pub const Job = struct {
     delays: []u16,
     layer: bool,
     replace: bool,
+    codec: ?Extension = null,
     future: ?std.Io.Future(void) = null,
     done: std.atomic.Value(bool) = .init(false),
     cancelled: std.atomic.Value(bool) = .init(false),
     result: anyerror!void = {},
 
-    pub fn start(io: std.Io, context: *api.pz_context, path: []const u8, delays: []const u16, layer: bool, replace: bool) !*Job {
+    pub fn start(io: std.Io, context: *api.pz_context, path: []const u8, delays: []const u16, layer: bool, replace: bool, codec: ?Extension) !*Job {
         const snapshot = api.pz_snapshot(context) orelse return error.SnapshotFailed;
         errdefer api.pz_destroy(snapshot);
         const owned_path = try allocator.dupe(u8, path);
@@ -24,7 +26,7 @@ pub const Job = struct {
         errdefer allocator.free(owned_delays);
         const self = try allocator.create(Job);
         errdefer allocator.destroy(self);
-        self.* = .{ .context = snapshot, .path = owned_path, .delays = owned_delays, .layer = layer, .replace = replace };
+        self.* = .{ .context = snapshot, .path = owned_path, .delays = owned_delays, .layer = layer, .replace = replace, .codec = codec };
         self.future = try io.concurrent(run, .{ self, io });
         return self;
     }
@@ -42,13 +44,22 @@ pub const Job = struct {
             if (self.layer) return error.LayerVideoUnsupported;
             return motion.exportMp4Cancellable(io, allocator, self.context, self.path, self.delays, self.replace, &self.cancelled);
         }
-        const encode_fn = if (self.layer) &api.pz_encode_layer else &api.pz_encode;
-        if (encode_fn(self.context, extension.ptr + 1, extension.len - 1) == 0) return error.EncodeFailed;
-        if (self.cancelled.load(.acquire)) return error.Cancelled;
+        return writeImage(io, self.context, self.path, self.layer, self.replace, self.codec, &self.cancelled);
+    }
+
+    pub fn writeImage(io: std.Io, context: *api.pz_context, path: []const u8, layer: bool, replace: bool, codec: ?Extension, cancelled: ?*const std.atomic.Value(bool)) !void {
+        const suffix = if (codec != null) "png" else std.fs.path.extension(path)[1..];
+        const encode_fn = if (layer) &api.pz_encode_layer else &api.pz_encode;
+        if (encode_fn(context, suffix.ptr, suffix.len) == 0) return error.EncodeFailed;
+        if (cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
         try io.checkCancel();
         var length: usize = 0;
-        const data = api.pz_result(self.context, &length) orelse return error.EncodeFailed;
-        try preferences.writeAtomic(io, self.path, data[0..length], self.replace);
+        const data = api.pz_result(context, &length) orelse return error.EncodeFailed;
+        const converted = if (codec) |plugin| try plugin.convertImage(allocator, true, data[0..length]) else null;
+        defer if (converted) |bytes| allocator.free(bytes);
+        if (cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
+        try io.checkCancel();
+        try preferences.writeAtomic(io, path, converted orelse data[0..length], replace);
     }
 
     pub fn cancel(self: *Job) void {

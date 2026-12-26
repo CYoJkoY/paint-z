@@ -67,6 +67,8 @@ Open the **Plugin Marketplace** from the top toolbar to find, install, update or
 
 Newly downloaded plugins are disabled by default. Check the source under Installed, mark the plugin as trusted and restart to run it. Native plugins run in-process without a sandbox. The [plugin guide](docs/PLUGINS.md) covers packaging, storage, rollback, the ABI, ownership and GUI integration. `paint-z plugin-market` only lists repositories. `paint-z plugin-effect <input> <output> <plugin-path>` applies a local effect to the active layer.
 
+With a command plugin installed, open **Tools → Tool parameters → Plugin command** to adjust and apply it. Image format plugins add a suffix to **Save As** and open matching files. [Try both reference plugins](docs/PLUGINS.md#command-9). Only install trusted native libraries; they execute inside the app.
+
 Some classic Paint.NET effects and FileType plugins can run through a separate Windows .NET bridge. Managed DLLs cannot be loaded as native effects.
 
 ## Build

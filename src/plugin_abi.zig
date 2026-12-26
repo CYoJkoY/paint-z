@@ -24,6 +24,43 @@ pub const ExtensionKind = enum(u32) {
     typography = 6,
     controls = 7,
     stroke_filter = 8,
+    command = 9,
+    image_format = 10,
+};
+
+pub const CommandSpec = extern struct {
+    minimum: u32 = 0,
+    maximum: u32 = 100,
+    initial: u32 = 50,
+    step: u32 = 5,
+
+    pub fn valid(self: CommandSpec) bool {
+        return self.minimum <= self.initial and self.initial <= self.maximum and self.maximum <= 65535 and self.step > 0 and self.step <= self.maximum - self.minimum;
+    }
+};
+
+pub const CommandRequest = extern struct { execute: u32, value: u32 = 0 };
+pub const CommandOp = enum(u32) { layer_opacity = 1, auto_light = 2, grow = 3, feather = 4 };
+pub const CommandResult = extern struct { operation: u32, value: u32 };
+
+pub const ImageOp = enum(u32) { describe, decode_size, decode, encode_size, encode };
+pub const ImageRequest = extern struct { operation: ImageOp, data: ?[*]const u8 = null, length: usize = 0 };
+pub const ImageFormat = extern struct {
+    suffix: [8]u8 = @splat(0),
+    length: u32 = 0,
+
+    pub fn name(self: *const ImageFormat) []const u8 {
+        return self.suffix[0..self.length];
+    }
+
+    pub fn valid(self: *const ImageFormat) bool {
+        if (self.length == 0 or self.length > self.suffix.len) return false;
+        for (self.name()) |byte| if (!std.ascii.isAlphanumeric(byte)) return false;
+        for ([_][]const u8{ "png", "jpg", "jpeg", "bmp", "tif", "tiff", "gif", "webp", "ppm", "tga", "dds", "pzdoc", "ora", "psd", "pdn", "svg", "mp4", "pzset" }) |reserved| {
+            if (std.ascii.eqlIgnoreCase(reserved, self.name())) return false;
+        }
+        return true;
+    }
 };
 
 pub const ExtensionCall = *const fn (context: ?*anyopaque, request: [*]const u8, request_length: usize, response: [*]u8, response_capacity: usize, response_length: *usize) callconv(.c) u32;
