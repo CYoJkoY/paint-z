@@ -246,8 +246,6 @@ pub const Editor = struct {
         return result;
     }
 
-    /// Drops the oldest leaf branches until at most `history_limit` nodes
-    /// remain. The current node and its ancestors are never pruned.
     fn prune(self: *Editor) void {
         while (self.nodes.items.len > @max(2, self.history_limit + 1)) {
             var candidate: ?usize = null;
@@ -418,7 +416,7 @@ test "history jumps along the current path and rejects invalid positions" {
     try std.testing.expectError(error.InvalidHistoryPosition, editor.jump(9));
 }
 
-test "history limit keeps the active path even when it exceeds the branch budget" {
+test "history keeps edits within the branch budget" {
     var editor = try Editor.init(std.testing.allocator, 4, 4);
     defer editor.deinit();
     editor.history_limit = 4;
@@ -432,6 +430,40 @@ test "history limit keeps the active path even when it exceeds the branch budget
     try std.testing.expectEqual(4, editor.position());
     try std.testing.expect(try editor.undo());
     try std.testing.expectEqualStrings("three", editor.nodes.items[editor.current].label);
+}
+
+test "history prunes old roots and abandoned leaves while retaining tile contents" {
+    var editor = try Editor.init(std.testing.allocator, 16, 4);
+    defer editor.deinit();
+    editor.history_limit = 3;
+    for (0..8) |column| {
+        var edit = try editor.begin("stroke");
+        defer edit.deinit();
+        try edit.document.activePixels().set(@intCast(column), 0, .black);
+        try edit.commit();
+        try std.testing.expect(editor.nodes.items.len <= 4);
+    }
+    try std.testing.expectEqual(5, editor.nodes.items[0].id);
+    try std.testing.expectError(error.InvalidHistoryPosition, editor.seek(4));
+    for (5..9) |id| {
+        try editor.seek(id);
+        for (0..8) |column| {
+            try std.testing.expectEqual(@as(u8, if (column < id) 255 else 0), editor.document.activePixels().get(@intCast(column), 0).alpha);
+        }
+    }
+    try std.testing.expect(try editor.undo());
+    var branch = try editor.begin("alternate stroke");
+    defer branch.deinit();
+    try branch.document.activePixels().set(12, 1, .white);
+    try branch.commit();
+    try std.testing.expectEqual(4, editor.nodes.items.len);
+    try std.testing.expectError(error.InvalidHistoryPosition, editor.seek(8));
+    const branch_id = editor.nodes.items[editor.current].id;
+    try editor.seek(7);
+    try std.testing.expectEqual(0, editor.document.activePixels().get(12, 1).alpha);
+    try editor.seek(branch_id);
+    try std.testing.expectEqual(255, editor.document.activePixels().get(12, 1).alpha);
+    try std.testing.expectEqual(255, editor.document.activePixels().get(0, 0).alpha);
 }
 
 test "patches record only affected tiles and seek restores abandoned branches" {

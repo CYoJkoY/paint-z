@@ -47,7 +47,7 @@ hud_colors,C Colors,C 颜色,C 色彩,C 色,C 색상,C Coul.,C Farben,C Color,C 
 hud_studio,Studio,工作台,工作台,スタジオ,스튜디오,Studio,Studio,Estudio,Studio,Estúdio,Студия,Studio,Studio
 hud_immersive,Immersive,沉浸模式,沉浸模式,没入モード,몰입 모드,Immersif,Immersiv,Inmersivo,Immersivo,Imersivo,Погружение,Tryb immersyjny,Immersief
 hud_shortcuts,Ctrl+Z undo  Ctrl+S save,Ctrl+Z 撤销  Ctrl+S 保存,Ctrl+Z 復原  Ctrl+S 儲存,Ctrl+Z 元に戻す  Ctrl+S 保存,Ctrl+Z 실행 취소  Ctrl+S 저장,Ctrl+Z annuler  Ctrl+S enregistrer,Ctrl+Z rückgängig  Ctrl+S speichern,Ctrl+Z deshacer  Ctrl+S guardar,Ctrl+Z annulla  Ctrl+S salva,Ctrl+Z desfazer  Ctrl+S salvar,Ctrl+Z отменить  Ctrl+S сохранить,Ctrl+Z cofnij  Ctrl+S zapisz,Ctrl+Z ongedaan  Ctrl+S opslaan
-studio_shortcuts,Scroll: size | +/- zoom | Ctrl+middle drag: pan,滚轮调笔径 | +/- 缩放 | Ctrl+中键拖动平移,滾輪調筆徑 | +/- 縮放 | Ctrl+中鍵拖曳平移,ホイールでサイズ変更 | +/- ズーム | Ctrl+中ドラッグで移動,휠 크기 | +/- 확대/축소 | Ctrl+가운데 버튼 드래그 이동,Molette : taille | +/- zoom | Ctrl+clic milieu glissé : déplacer,Mausrad: Größe | +/- Zoom | Strg+Mitteltaste ziehen: verschieben,Rueda: tamaño | +/- zoom | Ctrl+arrastre central: desplazar,Rotella: dimensione | +/- zoom | Ctrl+trascina col centrale: sposta,Roda: tamanho | +/- zoom | Ctrl+arrastar com botão do meio: mover,Колесо: размер | +/- масштаб | Ctrl+средняя кнопка: сдвиг,Kółko: rozmiar | +/- zoom | Ctrl+przeciągnij środkowym: przesuń,Wiel: grootte | +/- zoom | Ctrl+middelste knop slepen: verschuiven
+studio_shortcuts,Scroll: size | Ctrl+scroll: zoom | Ctrl+middle drag: pan,滚轮调笔径 | Ctrl+滚轮缩放 | Ctrl+中键拖动平移,滾輪調筆徑 | Ctrl+滾輪縮放 | Ctrl+中鍵拖曳平移,ホイールでサイズ | Ctrl+ホイールでズーム | Ctrl+中ドラッグで移動,휠 크기 | Ctrl+휠 확대/축소 | Ctrl+가운데 버튼 드래그 이동,Molette : taille | Ctrl+molette : zoom | Ctrl+clic milieu glissé : déplacer,Mausrad: Größe | Strg+Mausrad: Zoom | Strg+Mitteltaste ziehen: verschieben,Rueda: tamaño | Ctrl+rueda: zoom | Ctrl+arrastre central: desplazar,Rotella: dimensione | Ctrl+rotella: zoom | Ctrl+trascina col centrale: sposta,Roda: tamanho | Ctrl+roda: zoom | Ctrl+arrastar com botão do meio: mover,Колесо: размер | Ctrl+колесо: масштаб | Ctrl+средняя кнопка: сдвиг,Kółko: rozmiar | Ctrl+kółko: zoom | Ctrl+przeciągnij środkowym: przesuń,Wiel: grootte | Ctrl+wiel: zoom | Ctrl+middelste knop slepen: verschuiven
 layer,Layer,图层,圖層,レイヤー,레이어,Calque,Ebene,Capa,Livello,Camada,Слой,Warstwa,Laag
 action_new,New,新建,新增,新規,새로 만들기,Nouveau,Neu,Nuevo,Nuovo,Novo,Новый,Nowy,Nieuw
 action_open,Open,打开,開啟,開く,열기,Ouvrir,Öffnen,Abrir,Apri,Abrir,Открыть,Otwórz,Openen
@@ -88,7 +88,12 @@ dialog_save,"Save path
 .pzdoc, .png, .ora…"
 panel_layers,Layers,图层,圖層,レイヤー,레이어,Calques,Ebenen,Capas,Livelli,Camadas,Слои,Warstwy,Lagen
 dialog_cancel,Cancel,取消,取消,キャンセル,취소,Annuler,Abbrechen,Cancelar,Annulla,Cancelar,Отмена,Anuluj,Annuleren
-color_hex_apply,Apply HEX,应用 HEX,套用 HEX,HEX を適用,HEX 적용,Appliquer HEX,HEX anwenden,Aplicar HEX,Applica HEX,Aplicar HEX,Применить HEX,Zastosuj HEX,HEX toepassen
+dialog_confirm,Confirm,确认,確認,確定,확인,Confirmer,Bestätigen,Confirmar,Conferma,Confirmar,Подтвердить,Potwierdź,Bevestigen
+history_start,Initial state,初始状态,初始狀態,初期状態,초기 상태,État initial,Anfangszustand,Estado inicial,Stato iniziale,Estado inicial,Начальное состояние,Stan początkowy,Begintoestand
+history_dodge,Lighten,提亮,提亮,明るくする,밝게,Éclaircir,Aufhellen,Aclarar,Schiarisci,Clarear,Осветление,Rozjaśnij,Lichter maken
+history_burn,Darken,压暗,壓暗,暗くする,어둡게,Assombrir,Abdunkeln,Oscurecer,Scurisci,Escurecer,Затемнение,Przyciemnij,Donkerder maken
+history_layer,Layer properties,图层属性,圖層屬性,レイヤー属性,레이어 속성,Propriétés du calque,Ebeneneigenschaften,Propiedades de capa,Proprietà livello,Propriedades da camada,Свойства слоя,Właściwości warstwy,Laageigenschappen
+color_hex_apply,Apply HEX,确认色值,確認色碼,HEX を適用,HEX 적용,Appliquer HEX,HEX anwenden,Aplicar HEX,Applica HEX,Aplicar HEX,Применить HEX,Zastosuj HEX,HEX toepassen
 color_hex_hint,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA,RGB / RGBA
 color_hex_invalid,Invalid HEX,HEX 无效,HEX 無效,無効な HEX,잘못된 HEX,HEX invalide,HEX ungültig,HEX no válido,HEX non valido,HEX inválido,Неверный HEX,Błędny HEX,Ongeldige HEX
 dialog_abandon,Discard,放弃更改,捨棄變更,変更を破棄,변경 버리기,Ignorer,Verwerfen,Descartar,Scarta,Descartar,Отбросить,Odrzuć,Verwerpen
